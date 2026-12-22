@@ -19,6 +19,11 @@ pub struct OwnedHandle {
     raw: HANDLE,
 }
 
+// SAFETY: Win32 kernel handles (process, token, waitable timer, named pipe, mutex) are
+// process-wide kernel object table indices rather than thread-local pointers, so transferring
+// unique ownership of an `OwnedHandle` to another thread is sound.
+unsafe impl Send for OwnedHandle {}
+
 impl OwnedHandle {
     /// Wraps a raw Win32 handle if it is valid (non-null and not `INVALID_HANDLE_VALUE`).
     pub fn new(raw: HANDLE, api: &'static str) -> SysResult<Self> {

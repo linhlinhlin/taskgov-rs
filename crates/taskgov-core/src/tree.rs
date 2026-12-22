@@ -196,6 +196,7 @@ mod tests {
             peak_working_set_bytes: 2 * 1024 * 1024,
             private_bytes: 512 * 1024,
             page_fault_count: 0,
+            page_fault_rate_per_sec: 0.0,
             handle_count: 10,
             thread_count: 2,
             io_read_bytes_per_sec: 0,

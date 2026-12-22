@@ -3,7 +3,10 @@
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
-use taskgov_sys::{CoreTier, PortProtocol, TcpState};
+use taskgov_sys::{CoreTier, PartitionMode, PortProtocol, TcpState};
+
+use crate::conformal::ConformalLatencySnapshot;
+use crate::wct_graph::WctDependencyGraph;
 
 /// Unique identity of a Windows process instance.
 ///
@@ -39,6 +42,8 @@ pub struct ProcessSnapshot {
     pub peak_working_set_bytes: u64,
     pub private_bytes: u64,
     pub page_fault_count: u32,
+    #[serde(default)]
+    pub page_fault_rate_per_sec: f64,
     pub handle_count: u32,
     pub thread_count: u32,
     pub io_read_bytes_per_sec: u64,
@@ -144,12 +149,38 @@ pub struct LogicalCoreDto {
     pub tier: CoreTierDto,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartitionModeDto {
+    HybridPE,
+    UniformSmtReserve,
+    SingleCoreNone,
+}
+
+impl From<PartitionMode> for PartitionModeDto {
+    fn from(value: PartitionMode) -> Self {
+        match value {
+            PartitionMode::HybridPE => Self::HybridPE,
+            PartitionMode::UniformSmtReserve => Self::UniformSmtReserve,
+            PartitionMode::SingleCoreNone => Self::SingleCoreNone,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopologyPartitionDto {
+    pub mode: PartitionModeDto,
+    pub physical_core_count: usize,
+    pub interactive_core_ids: Vec<u32>,
+    pub background_pool_ids: Vec<u32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CpuTopologySnapshot {
     pub logical_count: usize,
     pub is_hybrid: bool,
     pub performance_core_count: usize,
     pub efficiency_core_count: usize,
+    pub partition: TopologyPartitionDto,
     pub cores: Vec<LogicalCoreDto>,
 }
 
@@ -183,6 +214,8 @@ pub struct SystemTelemetrySample {
     pub thread_count: usize,
     pub handle_count: u64,
     pub foreground_pid: Option<u32>,
+    #[serde(default)]
+    pub conformal_latency: Option<ConformalLatencySnapshot>,
     pub self_kpi: SelfKpiSnapshot,
 }
 
@@ -192,6 +225,8 @@ pub struct SystemSnapshot {
     pub sample: SystemTelemetrySample,
     pub logical_cpu_count: usize,
     pub processes: Vec<ProcessSnapshot>,
+    #[serde(default)]
+    pub wct_dependency: WctDependencyGraph,
 }
 
 pub fn format_protocol(proto: PortProtocol) -> &'static str {

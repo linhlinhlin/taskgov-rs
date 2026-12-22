@@ -1,0 +1,253 @@
+//! Bounded Windows Local Named Pipe IPC (`\\.\pipe\taskgov-rs-v1`) with RAII handles.
+//!
+//! Enforces `PIPE_REJECT_REMOTE_CLIENTS` (local machine only) and TigerStyle hard upper
+//! bounds (`MAX_IPC_FRAME_BYTES = 1 MiB`) on every length-prefixed frame so malformed or
+//! hostile peers can never trigger unbounded allocations.
+
+use core::ptr;
+
+use windows_sys::Win32::Foundation::{
+    GetLastError, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GENERIC_READ,
+    GENERIC_WRITE,
+};
+use windows_sys::Win32::Storage::FileSystem::{
+    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING,
+    PIPE_ACCESS_DUPLEX,
+};
+use windows_sys::Win32::System::Pipes::{
+    ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW,
+    PIPE_REJECT_REMOTE_CLIENTS, PIPE_WAIT,
+};
+
+use crate::handle::OwnedHandle;
+use crate::{SysError, SysResult};
+
+/// Default local Named Pipe endpoint for the 24/7 TaskGov-RS Windows Service.
+pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\taskgov-rs-v1";
+
+/// TigerStyle hard upper bound on any single IPC request or response frame (1 MiB).
+pub const MAX_IPC_FRAME_BYTES: usize = 1024 * 1024;
+
+const PIPE_BUFFER_BYTES: u32 = 64 * 1024;
+
+fn to_wide_nul(s: &str) -> Vec<u16> {
+    s.encode_utf16().chain(core::iter::once(0)).collect()
+}
+
+fn write_all_raw(handle: &OwnedHandle, mut data: &[u8]) -> SysResult<()> {
+    while !data.is_empty() {
+        let chunk_len = data.len().min(u32::MAX as usize) as u32;
+        let mut written: u32 = 0;
+        let ok = unsafe {
+            WriteFile(
+                handle.as_raw(),
+                data.as_ptr(),
+                chunk_len,
+                &mut written,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(SysError::Win32 {
+                api: "WriteFile(NamedPipe)",
+                code: unsafe { GetLastError() },
+            });
+        }
+        if written == 0 {
+            return Err(SysError::Win32 {
+                api: "WriteFile(NamedPipe:zero_progress)",
+                code: ERROR_BROKEN_PIPE,
+            });
+        }
+        data = &data[written as usize..];
+    }
+    Ok(())
+}
+
+fn read_exact_raw(handle: &OwnedHandle, buf: &mut [u8]) -> SysResult<()> {
+    let mut offset = 0usize;
+    while offset < buf.len() {
+        let remain = (buf.len() - offset).min(u32::MAX as usize) as u32;
+        let mut read_now: u32 = 0;
+        let ok = unsafe {
+            ReadFile(
+                handle.as_raw(),
+                buf[offset..].as_mut_ptr(),
+                remain,
+                &mut read_now,
+                ptr::null_mut(),
+            )
+        };
+        if ok == 0 {
+            return Err(SysError::Win32 {
+                api: "ReadFile(NamedPipe)",
+                code: unsafe { GetLastError() },
+            });
+        }
+        if read_now == 0 {
+            return Err(SysError::Win32 {
+                api: "ReadFile(NamedPipe:eof)",
+                code: ERROR_BROKEN_PIPE,
+            });
+        }
+        offset += read_now as usize;
+    }
+    Ok(())
+}
+
+/// Writes a length-prefixed (`u32 LE`) frame up to [`MAX_IPC_FRAME_BYTES`] and flushes.
+pub fn write_frame(handle: &OwnedHandle, payload: &[u8]) -> SysResult<()> {
+    if payload.len() > MAX_IPC_FRAME_BYTES {
+        return Err(SysError::IpcFrameTooLarge {
+            len: payload.len(),
+            max: MAX_IPC_FRAME_BYTES,
+        });
+    }
+    let header = (payload.len() as u32).to_le_bytes();
+    write_all_raw(handle, &header)?;
+    write_all_raw(handle, payload)?;
+    let _ = unsafe { FlushFileBuffers(handle.as_raw()) };
+    Ok(())
+}
+
+/// Reads a bounded length-prefixed (`u32 LE`) frame up to [`MAX_IPC_FRAME_BYTES`].
+pub fn read_frame(handle: &OwnedHandle) -> SysResult<Vec<u8>> {
+    let mut header = [0u8; 4];
+    read_exact_raw(handle, &mut header)?;
+    let len = u32::from_le_bytes(header) as usize;
+    if len > MAX_IPC_FRAME_BYTES {
+        return Err(SysError::IpcFrameTooLarge {
+            len,
+            max: MAX_IPC_FRAME_BYTES,
+        });
+    }
+    let mut payload = vec![0u8; len];
+    if len > 0 {
+        read_exact_raw(handle, &mut payload)?;
+    }
+    Ok(payload)
+}
+
+/// Local Windows Named Pipe server instance (single request/response cycle per accept).
+#[must_use = "NamedPipeServer closes its pipe handle on Drop"]
+pub struct NamedPipeServer {
+    handle: OwnedHandle,
+}
+
+impl NamedPipeServer {
+    /// Creates a local-only (`PIPE_REJECT_REMOTE_CLIENTS`) duplex byte-mode named pipe.
+    pub fn create(pipe_name: &str) -> SysResult<Self> {
+        let wide = to_wide_nul(pipe_name);
+        let raw = unsafe {
+            CreateNamedPipeW(
+                wide.as_ptr(),
+                PIPE_ACCESS_DUPLEX,
+                PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
+                16,
+                PIPE_BUFFER_BYTES,
+                PIPE_BUFFER_BYTES,
+                1_000,
+                ptr::null(),
+            )
+        };
+        let handle = OwnedHandle::new(raw, "CreateNamedPipeW")?;
+        Ok(Self { handle })
+    }
+
+    /// Blocks until a local client connects, handles a single bounded request/response
+    /// exchange via `handler`, flushes, and disconnects cleanly.
+    pub fn accept_one(
+        &self,
+        handler: impl FnOnce(&[u8]) -> Vec<u8>,
+    ) -> SysResult<()> {
+        let connected = unsafe { ConnectNamedPipe(self.handle.as_raw(), ptr::null_mut()) };
+        if connected == 0 {
+            let err = unsafe { GetLastError() };
+            if err != ERROR_PIPE_CONNECTED {
+                return Err(SysError::Win32 {
+                    api: "ConnectNamedPipe",
+                    code: err,
+                });
+            }
+        }
+
+        let exchange = (|| -> SysResult<()> {
+            let req = read_frame(&self.handle)?;
+            let resp = handler(&req);
+            write_frame(&self.handle, &resp)?;
+            Ok(())
+        })();
+
+        unsafe {
+            let _ = DisconnectNamedPipe(self.handle.as_raw());
+        }
+
+        match exchange {
+            Ok(()) => Ok(()),
+            Err(SysError::Win32 { code, .. })
+                if code == ERROR_BROKEN_PIPE || code == ERROR_NO_DATA =>
+            {
+                Ok(())
+            }
+            Err(e) => Err(e),
+        }
+    }
+}
+
+/// Sends a single bounded request frame to a local Named Pipe server and returns its response.
+pub fn pipe_request(pipe_name: &str, payload: &[u8], timeout_ms: u32) -> SysResult<Vec<u8>> {
+    if payload.len() > MAX_IPC_FRAME_BYTES {
+        return Err(SysError::IpcFrameTooLarge {
+            len: payload.len(),
+            max: MAX_IPC_FRAME_BYTES,
+        });
+    }
+    let wide = to_wide_nul(pipe_name);
+    let _ = unsafe { WaitNamedPipeW(wide.as_ptr(), timeout_ms) };
+    let raw = unsafe {
+        CreateFileW(
+            wide.as_ptr(),
+            GENERIC_READ | GENERIC_WRITE,
+            0,
+            ptr::null(),
+            OPEN_EXISTING,
+            FILE_ATTRIBUTE_NORMAL,
+            ptr::null_mut(),
+        )
+    };
+    let handle = OwnedHandle::new(raw, "CreateFileW(NamedPipe)")?;
+    write_frame(&handle, payload)?;
+    read_frame(&handle)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::thread;
+
+    use super::{pipe_request, NamedPipeServer, MAX_IPC_FRAME_BYTES};
+    use crate::SysError;
+
+    #[test]
+    fn local_named_pipe_round_trip_and_oversized_rejection() {
+        let pipe = format!(r"\\.\pipe\taskgov-rs-unit-{}", std::process::id());
+        let server = NamedPipeServer::create(&pipe).expect("create named pipe");
+
+        let srv_handle = thread::spawn(move || {
+            server
+                .accept_one(|req| {
+                    let mut out = b"echo:".to_vec();
+                    out.extend_from_slice(req);
+                    out
+                })
+                .expect("accept one");
+        });
+
+        let resp = pipe_request(&pipe, b"ping-taskgov", 2_000).expect("pipe request");
+        assert_eq!(resp, b"echo:ping-taskgov");
+        srv_handle.join().expect("server thread");
+
+        let huge = vec![0u8; MAX_IPC_FRAME_BYTES + 1];
+        let err = pipe_request(&pipe, &huge, 100).expect_err("oversized must fail");
+        assert!(matches!(err, SysError::IpcFrameTooLarge { .. }));
+    }
+}

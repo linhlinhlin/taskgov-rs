@@ -68,11 +68,27 @@ pub fn query_processes_with_options(
     scratch: &mut Vec<u8>,
     include_threads: bool,
 ) -> SysResult<Vec<RawProcessEntry>> {
+    query_processes_filtered_threads(scratch, include_threads, None)
+}
+
+/// Queries all running processes in a single `NtQuerySystemInformation` call, decoding
+/// `SYSTEM_THREAD_INFORMATION` entries only when `include_all_threads` is `true` OR
+/// when `thread_pid_filter == Some(pid)` (avoids decoding ~4,000 non-foreground threads
+/// on steady-state governor ticks).
+pub fn query_processes_filtered_threads(
+    scratch: &mut Vec<u8>,
+    include_all_threads: bool,
+    thread_pid_filter: Option<u32>,
+) -> SysResult<Vec<RawProcessEntry>> {
+    const MAX_NT_RETRIES: usize = 8;
+    const MAX_NT_BUFFER_BYTES: usize = 64 * 1024 * 1024;
+
     if scratch.len() < 512 * 1024 {
         scratch.resize(512 * 1024, 0);
     }
 
-    loop {
+    let mut succeeded = false;
+    for _ in 0..MAX_NT_RETRIES {
         let mut return_len: u32 = 0;
         let status = unsafe {
             NtQuerySystemInformation(
@@ -87,6 +103,13 @@ pub fn query_processes_with_options(
             let next_size = (return_len as usize)
                 .saturating_add(128 * 1024)
                 .max(scratch.len().saturating_mul(2));
+            if next_size > MAX_NT_BUFFER_BYTES {
+                return Err(SysError::BufferLimitExceeded {
+                    api: "NtQuerySystemInformation(SystemProcessInformation)",
+                    requested: next_size,
+                    max: MAX_NT_BUFFER_BYTES,
+                });
+            }
             scratch.resize(next_size, 0);
             continue;
         }
@@ -98,7 +121,16 @@ pub fn query_processes_with_options(
             });
         }
 
+        succeeded = true;
         break;
+    }
+
+    if !succeeded {
+        return Err(SysError::BufferLimitExceeded {
+            api: "NtQuerySystemInformation(SystemProcessInformation:retries)",
+            requested: scratch.len(),
+            max: MAX_NT_BUFFER_BYTES,
+        });
     }
 
     let mut processes = Vec::with_capacity(256);
@@ -124,7 +156,8 @@ pub fn query_processes_with_options(
         };
 
         let thread_count = info.number_of_threads;
-        let threads = if include_threads {
+        let decode_threads = include_all_threads || thread_pid_filter == Some(pid);
+        let threads = if decode_threads {
             let threads_offset = offset + core::mem::size_of::<SystemProcessInformation>();
             let thread_struct_size = core::mem::size_of::<SystemThreadInformation>();
             let mut list = Vec::with_capacity(thread_count as usize);

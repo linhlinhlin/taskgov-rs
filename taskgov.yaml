@@ -30,14 +30,23 @@ probalance:
   release_ticks: 3
   target_priority: below-normal
   assign_efficiency_cores: true
+  enable_smt_reserve_on_uniform: true
   enable_eco_qos: true
   protect_foreground_app_group: true
+  protect_foreground_subtree: true
+  enable_wct_priority_inheritance: true
+  upip_lease_secs: 5
+  enable_conformal_gating: true
+  latency_budget_ms: 2.0
 memory_guard:
   enabled: true
   system_memory_threshold_percent: 85
   min_process_rss_mib: 256
   max_process_cpu_percent: 2.0
   cooldown_secs: 120
+  refault_rate_threshold_per_sec: 500.0
+  refault_watch_window_secs: 15
+  max_backoff_multiplier: 16
 power_profiles:
 - name: Heavy Build & Media Encoding
   process_names:
@@ -48,7 +57,7 @@ power_profiles:
   power_plan: high-performance
   min_cpu_percent: 15.0
 rules:
-- name: Background Compilers & Encoders -> E-Cores + EcoQoS
+- name: Background Compilers & Encoders -> Background Pool + EcoQoS
   match_names:
   - rustc.exe
   - cargo.exe
@@ -56,7 +65,7 @@ rules:
   - cl.exe
   - ffmpeg.exe
   priority: below-normal
-  core_tier: efficiency
+  core_tier: background-pool
   affinity_mask: null
   eco_qos: enabled
   exempt_from_probalance: false

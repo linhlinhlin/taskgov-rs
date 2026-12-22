@@ -1,495 +1,24 @@
-//! Interactive 4-tab live TUI dashboard (`wtm tui`) built with `ratatui` + `crossterm`.
-//!
-//! Designed for minimal CPU (< 1%) and memory (< 35 MiB Peak RSS) overhead via reactive
-//! event-driven rendering with a 1-second telemetry refresh cadence.
+//! `ratatui` widget rendering for the TaskGov-RS 4-tab live TUI dashboard.
 
-use std::io::{self, Stdout};
-use std::path::PathBuf;
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
-use crossterm::execute;
-use crossterm::terminal::{
-    disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
-};
-use ratatui::backend::CrosstermBackend;
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 use ratatui::style::{Color, Modifier, Style};
 use ratatui::text::{Line, Span};
 use ratatui::widgets::{
-    Block, Borders, Cell, Clear, Gauge, List, ListItem, Paragraph, Row, Sparkline, Table,
-    TableState, Tabs, Wrap,
+    Block, Borders, Cell, Clear, Gauge, List, ListItem, Paragraph, Row, Sparkline, Table, Tabs,
+    Wrap,
 };
-use ratatui::{Frame, Terminal};
+use ratatui::Frame;
 use taskgov_core::{
-    build_app_groups, build_process_tree, AppGroupSummary, HandleSummary, PortEntry,
-    ProcessSnapshot, ProcessTreeNode, SampleOptions, SystemCollector, SystemSnapshot,
+    build_app_groups, build_process_tree, AppGroupSummary, PartitionModeDto, PortEntry,
+    ProcessTreeNode,
 };
-use taskgov_policy::{
-    DecisionOutcome, GovernorAction, GovernorConfig, GovernorDecision, GovernorRuntime, RuleSource,
-};
-use taskgov_sys::{
-    set_process_default_cpu_sets, set_process_eco_qos, set_process_priority,
-    trim_process_working_set, EcoQosState, PriorityClass,
-};
+use taskgov_policy::{DecisionOutcome, GovernorDecision};
 
-/// Startup options for `wtm tui`.
-#[derive(Debug, Clone)]
-pub struct TuiOptions {
-    pub config: Option<PathBuf>,
-    pub enforce: bool,
-    pub interval_ms: u64,
-    pub no_gpu: bool,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum ActiveTab {
-    Processes,
-    TreeGroups,
-    Ports,
-    Governor,
-}
-
-impl ActiveTab {
-    const fn index(self) -> usize {
-        match self {
-            Self::Processes => 0,
-            Self::TreeGroups => 1,
-            Self::Ports => 2,
-            Self::Governor => 3,
-        }
-    }
-
-    const fn next(self) -> Self {
-        match self {
-            Self::Processes => Self::TreeGroups,
-            Self::TreeGroups => Self::Ports,
-            Self::Ports => Self::Governor,
-            Self::Governor => Self::Processes,
-        }
-    }
-
-    const fn prev(self) -> Self {
-        match self {
-            Self::Processes => Self::Governor,
-            Self::TreeGroups => Self::Processes,
-            Self::Ports => Self::TreeGroups,
-            Self::Governor => Self::Ports,
-        }
-    }
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum TuiSort {
-    Cpu,
-    Mem,
-    Handles,
-    Pid,
-}
-
-impl TuiSort {
-    const fn label(self) -> &'static str {
-        match self {
-            Self::Cpu => "CPU%",
-            Self::Mem => "RSS",
-            Self::Handles => "HANDLES",
-            Self::Pid => "PID",
-        }
-    }
-}
-
-struct InspectModal {
-    pid: u32,
-    name: String,
-    image_path: Option<String>,
-    handles: Option<HandleSummary>,
-    rss_bytes: u64,
-    cpu_percent: f32,
-    threads: u32,
-    handle_count: u32,
-}
-
-/// RAII terminal cleanup guard so raw mode and alternate screen are always restored.
-struct TerminalGuard {
-    terminal: Terminal<CrosstermBackend<Stdout>>,
-}
-
-impl TerminalGuard {
-    fn init() -> io::Result<Self> {
-        enable_raw_mode()?;
-        let mut stdout = io::stdout();
-        execute!(stdout, EnterAlternateScreen)?;
-        let backend = CrosstermBackend::new(stdout);
-        let terminal = Terminal::new(backend)?;
-        Ok(Self { terminal })
-    }
-}
-
-impl Drop for TerminalGuard {
-    fn drop(&mut self) {
-        let _ = disable_raw_mode();
-        let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
-        let _ = self.terminal.show_cursor();
-    }
-}
-
-struct TuiApp {
-    collector: SystemCollector,
-    runtime: GovernorRuntime,
-    sample_opts: SampleOptions,
-    snapshot: SystemSnapshot,
-    ports: Vec<PortEntry>,
-    ports_error: Option<String>,
-    ports_listening_only: bool,
-    active_tab: ActiveTab,
-    sort_by: TuiSort,
-    show_app_groups: bool,
-    filter_mode: bool,
-    filter_query: String,
-    proc_table_state: TableState,
-    tree_scroll: usize,
-    port_scroll: usize,
-    gov_scroll: usize,
-    active_restraints: usize,
-    status_toast: String,
-    inspect_modal: Option<InspectModal>,
-}
+use super::{ActiveTab, TuiApp};
+use crate::format::{compact_action, fmt_mib, fmt_rate, outcome_tag, source_label};
 
 impl TuiApp {
-    fn new(opts: &TuiOptions) -> Result<Self, Box<dyn std::error::Error>> {
-        let mut cfg = match &opts.config {
-            Some(path) => GovernorConfig::load_from_file(path)?,
-            None => GovernorConfig::default_recommended(),
-        };
-        if opts.enforce {
-            cfg.dry_run = false;
-        }
-
-        let mut collector = SystemCollector::new(120)?;
-        let topo = collector.cpu_topology().clone();
-        let runtime = GovernorRuntime::new(cfg, &topo, 200);
-        let sample_opts = SampleOptions::lightweight(!opts.no_gpu);
-
-        // Warm-up + first real tick so CPU% and Net rates are populated immediately.
-        let _ = collector.sample_with_options(sample_opts)?;
-        std::thread::sleep(Duration::from_millis(120));
-        let snapshot = collector.sample_with_options(sample_opts)?;
-
-        let mut proc_table_state = TableState::default();
-        proc_table_state.select(Some(0));
-
-        let mode_label = if runtime.config().dry_run {
-            "DRY-RUN (press 'e' to toggle ENFORCE)"
-        } else {
-            "ENFORCE ACTIVE (press 'e' to switch to DRY-RUN)"
-        };
-
-        Ok(Self {
-            collector,
-            runtime,
-            sample_opts,
-            snapshot,
-            ports: Vec::new(),
-            ports_error: None,
-            ports_listening_only: true,
-            active_tab: ActiveTab::Processes,
-            sort_by: TuiSort::Cpu,
-            show_app_groups: false,
-            filter_mode: false,
-            filter_query: String::new(),
-            proc_table_state,
-            tree_scroll: 0,
-            port_scroll: 0,
-            gov_scroll: 0,
-            active_restraints: 0,
-            status_toast: format!("TaskGov-RS TUI ready | Mode: {mode_label}"),
-            inspect_modal: None,
-        })
-    }
-
-    fn refresh_tick(&mut self) {
-        if let Ok(snap) = self.collector.sample_with_options(self.sample_opts) {
-            let topo = self.collector.cpu_topology().clone();
-            let summary = self.runtime.process_tick(&snap, &topo);
-            self.active_restraints = summary.active_restraints;
-            if let Some(last) = summary.decisions.last() {
-                self.status_toast = format!(
-                    "Governor: {} ({}) -> {:?}",
-                    last.process_name,
-                    last.pid.map(|p| p.to_string()).unwrap_or_else(|| "SYS".into()),
-                    last.outcome
-                );
-            }
-            self.snapshot = snap;
-        }
-        if self.active_tab == ActiveTab::Ports {
-            self.refresh_ports();
-        }
-    }
-
-    fn refresh_ports(&mut self) {
-        match self.collector.snapshot_ports(&self.snapshot.processes) {
-            Ok(p) => {
-                self.ports = p;
-                self.ports_error = None;
-            }
-            Err(e) => {
-                self.ports_error = Some(e.to_string());
-            }
-        }
-    }
-
-    fn filtered_sorted_processes(&self) -> Vec<&ProcessSnapshot> {
-        let q = self.filter_query.trim().to_ascii_lowercase();
-        let mut list: Vec<&ProcessSnapshot> = self
-            .snapshot
-            .processes
-            .iter()
-            .filter(|p| {
-                if q.is_empty() {
-                    true
-                } else {
-                    p.name.to_ascii_lowercase().contains(&q)
-                        || p.identity.pid.to_string().contains(&q)
-                }
-            })
-            .collect();
-
-        match self.sort_by {
-            TuiSort::Cpu => list.sort_by(|a, b| {
-                b.cpu_percent
-                    .total_cmp(&a.cpu_percent)
-                    .then_with(|| b.working_set_bytes.cmp(&a.working_set_bytes))
-            }),
-            TuiSort::Mem => list.sort_by(|a, b| b.working_set_bytes.cmp(&a.working_set_bytes)),
-            TuiSort::Handles => list.sort_by(|a, b| b.handle_count.cmp(&a.handle_count)),
-            TuiSort::Pid => list.sort_by(|a, b| a.identity.pid.cmp(&b.identity.pid)),
-        }
-        list
-    }
-
-    fn selected_process(&self) -> Option<ProcessSnapshot> {
-        let list = self.filtered_sorted_processes();
-        let idx = self.proc_table_state.selected().unwrap_or(0);
-        list.get(idx).map(|p| (*p).clone())
-    }
-
-    fn open_inspect_modal(&mut self) {
-        let Some(p) = self.selected_process() else {
-            return;
-        };
-        let pid = p.identity.pid;
-        let image_path = taskgov_sys::query_process_image_path(pid);
-        let handles = self.collector.inspect_process_handles(pid, 10).ok();
-        self.inspect_modal = Some(InspectModal {
-            pid,
-            name: p.name,
-            image_path,
-            handles,
-            rss_bytes: p.working_set_bytes,
-            cpu_percent: p.cpu_percent,
-            threads: p.thread_count,
-            handle_count: p.handle_count,
-        });
-    }
-
-    fn apply_manual_action(&mut self, action: char) {
-        let Some(p) = self.selected_process() else {
-            self.status_toast = "No process selected".into();
-            return;
-        };
-        let pid = p.identity.pid;
-        let name = p.name;
-
-        let res = match action {
-            'b' => set_process_priority(pid, PriorityClass::BelowNormal)
-                .map(|_| format!("PID {pid} ({name}): Priority -> BelowNormal")),
-            'n' => set_process_priority(pid, PriorityClass::Normal)
-                .map(|_| format!("PID {pid} ({name}): Priority -> Normal")),
-            'k' => {
-                let e_cores = self.runtime.e_core_ids().to_vec();
-                if e_cores.is_empty() {
-                    self.status_toast = "CPU is not hybrid (no E-cores available)".into();
-                    return;
-                }
-                set_process_default_cpu_sets(pid, &e_cores)
-                    .map(|_| format!("PID {pid} ({name}): Placed onto {} E-cores", e_cores.len()))
-            }
-            'a' => set_process_default_cpu_sets(pid, &[])
-                .map(|_| format!("PID {pid} ({name}): CPU Sets cleared (All cores)")),
-            'o' => set_process_eco_qos(pid, EcoQosState::Enabled)
-                .map(|_| format!("PID {pid} ({name}): EcoQoS (Efficiency Mode) -> Enabled")),
-            't' => trim_process_working_set(pid)
-                .map(|_| format!("PID {pid} ({name}): Working set trimmed")),
-            _ => return,
-        };
-
-        self.status_toast = match res {
-            Ok(msg) => msg,
-            Err(err) => format!("PID {pid} ({name}) failed: {err}"),
-        };
-    }
-
-    fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
-        if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
-            return true;
-        }
-
-        if self.inspect_modal.is_some() {
-            if matches!(code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
-                self.inspect_modal = None;
-            }
-            return false;
-        }
-
-        if self.filter_mode {
-            match code {
-                KeyCode::Esc => {
-                    self.filter_mode = false;
-                    self.filter_query.clear();
-                    self.proc_table_state.select(Some(0));
-                }
-                KeyCode::Enter => {
-                    self.filter_mode = false;
-                }
-                KeyCode::Backspace => {
-                    self.filter_query.pop();
-                    self.proc_table_state.select(Some(0));
-                }
-                KeyCode::Char(c) => {
-                    self.filter_query.push(c);
-                    self.proc_table_state.select(Some(0));
-                }
-                _ => {}
-            }
-            return false;
-        }
-
-        match code {
-            KeyCode::Char('q') => return true,
-            KeyCode::Tab => {
-                self.active_tab = self.active_tab.next();
-                if self.active_tab == ActiveTab::Ports {
-                    self.refresh_ports();
-                }
-            }
-            KeyCode::BackTab => {
-                self.active_tab = self.active_tab.prev();
-                if self.active_tab == ActiveTab::Ports {
-                    self.refresh_ports();
-                }
-            }
-            KeyCode::Char('1') => self.active_tab = ActiveTab::Processes,
-            KeyCode::Char('2') => self.active_tab = ActiveTab::TreeGroups,
-            KeyCode::Char('3') => {
-                self.active_tab = ActiveTab::Ports;
-                self.refresh_ports();
-            }
-            KeyCode::Char('4') => self.active_tab = ActiveTab::Governor,
-            KeyCode::Char('e') => {
-                let next_dry = !self.runtime.config().dry_run;
-                self.runtime.set_dry_run(next_dry);
-                self.status_toast = if next_dry {
-                    "Governor switched to safe DRY-RUN mode".into()
-                } else {
-                    "Governor switched to ACTIVE ENFORCE mode".into()
-                };
-            }
-            KeyCode::Char('x') => {
-                let now_ms = unix_now_ms();
-                let restored = self.runtime.restore_all(now_ms);
-                self.active_restraints = 0;
-                self.status_toast = format!(
-                    "Restored {} governor adjustment(s) to OS defaults",
-                    restored.len()
-                );
-            }
-            KeyCode::Char('r') => {
-                self.refresh_tick();
-                self.status_toast = "Manual telemetry refresh complete".into();
-            }
-            KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
-            KeyCode::Up | KeyCode::Char('k') if self.active_tab != ActiveTab::Processes => {
-                self.move_selection(-1);
-            }
-            KeyCode::Up => self.move_selection(-1),
-            KeyCode::PageDown => self.move_selection(10),
-            KeyCode::PageUp => self.move_selection(-10),
-            KeyCode::Char('/') if self.active_tab == ActiveTab::Processes => {
-                self.filter_mode = true;
-            }
-            KeyCode::Char('c') if self.active_tab == ActiveTab::Processes => {
-                self.sort_by = TuiSort::Cpu;
-                self.status_toast = "Sorted processes by CPU%".into();
-            }
-            KeyCode::Char('m') if self.active_tab == ActiveTab::Processes => {
-                self.sort_by = TuiSort::Mem;
-                self.status_toast = "Sorted processes by Memory (RSS)".into();
-            }
-            KeyCode::Char('h') if self.active_tab == ActiveTab::Processes => {
-                self.sort_by = TuiSort::Handles;
-                self.status_toast = "Sorted processes by Handle count".into();
-            }
-            KeyCode::Char('p') if self.active_tab == ActiveTab::Processes => {
-                self.sort_by = TuiSort::Pid;
-                self.status_toast = "Sorted processes by PID".into();
-            }
-            KeyCode::Enter if self.active_tab == ActiveTab::Processes => {
-                self.open_inspect_modal();
-            }
-            KeyCode::Char(c @ ('b' | 'n' | 'k' | 'a' | 'o' | 't'))
-                if self.active_tab == ActiveTab::Processes =>
-            {
-                self.apply_manual_action(c);
-            }
-            KeyCode::Char('g') if self.active_tab == ActiveTab::TreeGroups => {
-                self.show_app_groups = !self.show_app_groups;
-                self.tree_scroll = 0;
-                self.status_toast = if self.show_app_groups {
-                    "Showing App Groups view".into()
-                } else {
-                    "Showing Subtree-Sorted Process Tree view".into()
-                };
-            }
-            KeyCode::Char('l') if self.active_tab == ActiveTab::Ports => {
-                self.ports_listening_only = !self.ports_listening_only;
-                self.port_scroll = 0;
-                self.status_toast = if self.ports_listening_only {
-                    "Ports filter: LISTENING / bound UDP".into()
-                } else {
-                    "Ports filter: ALL endpoints".into()
-                };
-            }
-            _ => {}
-        }
-        false
-    }
-
-    fn move_selection(&mut self, delta: isize) {
-        match self.active_tab {
-            ActiveTab::Processes => {
-                let len = self.filtered_sorted_processes().len();
-                if len == 0 {
-                    self.proc_table_state.select(None);
-                    return;
-                }
-                let cur = self.proc_table_state.selected().unwrap_or(0) as isize;
-                let next = (cur + delta).clamp(0, len.saturating_sub(1) as isize) as usize;
-                self.proc_table_state.select(Some(next));
-            }
-            ActiveTab::TreeGroups => {
-                self.tree_scroll = self.tree_scroll.saturating_add_signed(delta);
-            }
-            ActiveTab::Ports => {
-                self.port_scroll = self.port_scroll.saturating_add_signed(delta);
-            }
-            ActiveTab::Governor => {
-                self.gov_scroll = self.gov_scroll.saturating_add_signed(delta);
-            }
-        }
-    }
-
-    fn render(&mut self, frame: &mut Frame) {
+    pub(super) fn render(&mut self, frame: &mut Frame) {
         let area = frame.area();
         let chunks = Layout::default()
             .direction(Direction::Vertical)
@@ -521,7 +50,7 @@ impl TuiApp {
     fn render_header(&self, frame: &mut Frame, area: Rect) {
         let cols = Layout::default()
             .direction(Direction::Horizontal)
-            .constraints([Constraint::Min(44), Constraint::Length(56)])
+            .constraints([Constraint::Min(44), Constraint::Length(60)])
             .split(area);
 
         let titles = [
@@ -538,7 +67,7 @@ impl TuiApp {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(" TaskGov-RS (Windows Resource Governor) "),
+                    .title(" TaskGov-RS v0.2 (Deterministic Windows Resource Governor) "),
             )
             .select(self.active_tab.index())
             .style(Style::default().fg(Color::Gray))
@@ -556,13 +85,15 @@ impl TuiApp {
         } else {
             ("ENFORCE", Color::LightRed)
         };
-        let cpu_badge = if topo.is_hybrid {
-            format!(
+        let cpu_badge = match topo.partition.mode {
+            PartitionModeDto::HybridPE => format!(
                 "{}P+{}E",
                 topo.performance_core_count, topo.efficiency_core_count
-            )
-        } else {
-            format!("{}C", topo.logical_count)
+            ),
+            PartitionModeDto::UniformSmtReserve => {
+                format!("{}T(SMT-Res)", topo.logical_count)
+            }
+            PartitionModeDto::SingleCoreNone => format!("{}C", topo.logical_count),
         };
 
         let status = Paragraph::new(Line::from(vec![
@@ -609,7 +140,6 @@ impl TuiApp {
             .map(|h| h.memory_load_percent.min(100) as u64)
             .collect();
 
-        // Card 1: CPU Gauge + Sparkline
         let cpu_box = Block::default()
             .borders(Borders::ALL)
             .title(format!(" CPU {:5.1}% ", s.total_cpu_percent));
@@ -641,7 +171,6 @@ impl TuiApp {
             cpu_split[1],
         );
 
-        // Card 2: RAM Gauge + Sparkline
         let ram_used_gib = s.used_phys_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
         let ram_tot_gib = s.total_phys_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
         let ram_box = Block::default()
@@ -675,7 +204,6 @@ impl TuiApp {
             ram_split[1],
         );
 
-        // Card 3: GPU & Disk I/O
         let gpu_line = match s.gpu_percent {
             Some(pct) => {
                 let mem_mib = s
@@ -683,19 +211,26 @@ impl TuiApp {
                     .unwrap_or(0)
                     .max(s.gpu_shared_used_bytes.unwrap_or(0)) as f64
                     / (1024.0 * 1024.0);
-                format!("GPU : {:5.1}% ({:.0} MiB)", pct, mem_mib)
+                format!("GPU : {pct:5.1}% ({mem_mib:.0} MiB)")
             }
             None => "GPU : disabled / n/a".to_string(),
         };
+        let conformal_line = match s.conformal_latency {
+            Some(c) => format!("q_hat: {:.2}ms (b={:.1}ms)", c.conformal_upper_ms, c.budget_ms),
+            None => "q_hat: n/a".to_string(),
+        };
         let io_card = Paragraph::new(vec![
             Line::from(gpu_line),
-            Line::from(format!("Disk R: {}", fmt_rate(s.total_io_read_bps))),
-            Line::from(format!("Disk W: {}", fmt_rate(s.total_io_write_bps))),
+            Line::from(format!(
+                "I/O : R {} / W {}",
+                fmt_rate(s.total_io_read_bps),
+                fmt_rate(s.total_io_write_bps)
+            )),
+            Line::from(Span::styled(conformal_line, Style::default().fg(Color::Cyan))),
         ])
-        .block(Block::default().borders(Borders::ALL).title(" GPU & Disk I/O "));
+        .block(Block::default().borders(Borders::ALL).title(" GPU / Conformal "));
         frame.render_widget(io_card, cards[2]);
 
-        // Card 4: Network & Foreground
         let fg_name = s
             .foreground_pid
             .and_then(|pid| {
@@ -706,15 +241,17 @@ impl TuiApp {
                     .map(|p| format!("{} ({pid})", p.name))
             })
             .unwrap_or_else(|| "-".into());
+        let wct_line = format!(
+            "uPIP: {} blk | {} dlk",
+            self.snapshot.wct_dependency.acyclic_blocker_pids.len(),
+            self.snapshot.wct_dependency.deadlock_cycle_pids.len()
+        );
         let net_card = Paragraph::new(vec![
-            Line::from(format!("Net RX: {}", fmt_rate(s.net_rx_bps))),
-            Line::from(format!("Net TX: {}", fmt_rate(s.net_tx_bps))),
-            Line::from(Span::styled(
-                format!("FG    : {fg_name}"),
-                Style::default().fg(Color::Magenta),
-            )),
+            Line::from(format!("Net : {} / {}", fmt_rate(s.net_rx_bps), fmt_rate(s.net_tx_bps))),
+            Line::from(Span::styled(format!("FG  : {fg_name}"), Style::default().fg(Color::Magenta))),
+            Line::from(Span::styled(wct_line, Style::default().fg(Color::Green))),
         ])
-        .block(Block::default().borders(Borders::ALL).title(" Network & FG "));
+        .block(Block::default().borders(Borders::ALL).title(" Network / uPIP-WCT "));
         frame.render_widget(net_card, cards[3]);
     }
 
@@ -744,7 +281,7 @@ impl TuiApp {
             Cell::from("NAME"),
             Cell::from("CPU %"),
             Cell::from("RSS"),
-            Cell::from("PRIVATE"),
+            Cell::from("PF/s"),
             Cell::from("HANDLES"),
             Cell::from("THRDS"),
             Cell::from("I/O R+W"),
@@ -776,12 +313,11 @@ impl TuiApp {
                     Cell::from(name),
                     Cell::from(format!("{:>5.1}%", p.cpu_percent)),
                     Cell::from(fmt_mib(p.working_set_bytes)),
-                    Cell::from(fmt_mib(p.private_bytes)),
+                    Cell::from(format!("{:>6.0}", p.page_fault_rate_per_sec)),
                     Cell::from(format!("{:>7}", p.handle_count)),
                     Cell::from(format!("{:>5}", p.thread_count)),
                     Cell::from(fmt_rate(
-                        p.io_read_bytes_per_sec
-                            .saturating_add(p.io_write_bytes_per_sec),
+                        p.io_read_bytes_per_sec.saturating_add(p.io_write_bytes_per_sec),
                     )),
                 ])
                 .style(style)
@@ -796,7 +332,7 @@ impl TuiApp {
                 Constraint::Min(22),
                 Constraint::Length(7),
                 Constraint::Length(11),
-                Constraint::Length(11),
+                Constraint::Length(7),
                 Constraint::Length(8),
                 Constraint::Length(6),
                 Constraint::Length(12),
@@ -953,13 +489,9 @@ impl TuiApp {
             .collect();
 
         let title = format!(
-            " Network Endpoints ({}) | Filter: {} ('l' to toggle, 'r' to refresh) ",
+            " Network Endpoints ({}) | Filter: {} ('l' toggle, 'r' refresh) ",
             filtered.len(),
-            if self.ports_listening_only {
-                "LISTENING"
-            } else {
-                "ALL"
-            }
+            if self.ports_listening_only { "LISTENING" } else { "ALL" }
         );
 
         let table = Table::new(
@@ -989,59 +521,43 @@ impl TuiApp {
             Line::from(vec![
                 Span::raw("Mode       : "),
                 Span::styled(
-                    if cfg.dry_run {
-                        "DRY-RUN (safe preview)"
-                    } else {
-                        "ENFORCE (active)"
-                    },
+                    if cfg.dry_run { "DRY-RUN (safe preview)" } else { "ENFORCE (Zero-TOCTOU)" },
                     Style::default()
-                        .fg(if cfg.dry_run {
-                            Color::Yellow
-                        } else {
-                            Color::LightRed
-                        })
+                        .fg(if cfg.dry_run { Color::Yellow } else { Color::LightRed })
                         .add_modifier(Modifier::BOLD),
                 ),
             ]),
-            Line::from(format!("Restrained : {} active", self.active_restraints)),
-            Line::from(format!("Denylist   : {} critical system procs", cfg.denylist.len())),
+            Line::from(format!(
+                "Restrained : {} enforced / {} active",
+                self.enforced_restraints, self.active_restraints
+            )),
+            Line::from(format!(
+                "Partition  : {:?} (bg={})",
+                self.collector.cpu_topology().partition.mode,
+                self.runtime.background_pool_ids().len()
+            )),
+            Line::from(format!(
+                "Conformal  : enabled={} | budget={:.1}ms",
+                cfg.probalance.enable_conformal_gating, cfg.probalance.latency_budget_ms
+            )),
+            Line::from(format!(
+                "uPIP-WCT   : enabled={} | blockers={}",
+                cfg.probalance.enable_wct_priority_inheritance,
+                self.snapshot.wct_dependency.acyclic_blocker_pids.len()
+            )),
             Line::from(""),
             Line::from(Span::styled(
-                "ProBalance Policy:",
+                "SmartTrim v2 (Refault-Aware):",
                 Style::default()
                     .fg(Color::Cyan)
                     .add_modifier(Modifier::BOLD),
             )),
             Line::from(format!(
-                "  Trigger  : Proc >= {:.0}% & Sys >= {:.0}% ({}t)",
-                cfg.probalance.cpu_threshold_percent,
-                cfg.probalance.system_cpu_trigger_percent,
-                cfg.probalance.sustain_ticks
-            )),
-            Line::from(format!(
-                "  Release  : Proc <= {:.0}% ({}t) | FG Instant",
-                cfg.probalance.release_cpu_percent, cfg.probalance.release_ticks
-            )),
-            Line::from(format!(
-                "  Actions  : {:?} | E-Cores={} | EcoQoS={}",
-                cfg.probalance.target_priority,
-                cfg.probalance.assign_efficiency_cores,
-                cfg.probalance.enable_eco_qos
-            )),
-            Line::from(""),
-            Line::from(Span::styled(
-                "SmartTrim Memory Guard:",
-                Style::default()
-                    .fg(Color::Cyan)
-                    .add_modifier(Modifier::BOLD),
-            )),
-            Line::from(format!(
-                "  Trigger  : RAM >= {}% | RSS >= {} MiB | CPU <= {:.1}%",
+                "  RAM>={}% | RSS>={}MiB | PF>{:.0}/s backoff",
                 cfg.memory_guard.system_memory_threshold_percent,
                 cfg.memory_guard.min_process_rss_mib,
-                cfg.memory_guard.max_process_cpu_percent
+                cfg.memory_guard.refault_rate_threshold_per_sec,
             )),
-            Line::from(format!("  Cooldown : {}s", cfg.memory_guard.cooldown_secs)),
             Line::from(""),
             Line::from(Span::styled(
                 format!("Loaded Rules ({}):", cfg.rules.len()),
@@ -1077,25 +593,19 @@ impl TuiApp {
                 .into_iter()
                 .skip(self.gov_scroll)
                 .map(|d| {
-                    let (tag, color) = match d.outcome {
-                        DecisionOutcome::DryRunLogged => ("DRY-RUN", Color::Yellow),
-                        DecisionOutcome::Applied => ("APPLIED", Color::Green),
-                        DecisionOutcome::AccessDeniedBackoff => ("DENIED ", Color::DarkGray),
-                        DecisionOutcome::Planned => ("PLANNED", Color::Cyan),
-                        DecisionOutcome::Failed(_) => ("FAILED ", Color::Red),
+                    let color = match d.outcome {
+                        DecisionOutcome::DryRunLogged => Color::Yellow,
+                        DecisionOutcome::Applied => Color::Green,
+                        DecisionOutcome::DiagnosticOnly => Color::Magenta,
+                        DecisionOutcome::AccessDeniedBackoff => Color::DarkGray,
+                        DecisionOutcome::IdentityMismatchSkipped => Color::LightYellow,
+                        DecisionOutcome::Planned => Color::Cyan,
+                        DecisionOutcome::Failed(_) => Color::Red,
                     };
-                    let src = match &d.source {
-                        RuleSource::ProBalance => "ProBalance".to_string(),
-                        RuleSource::StaticRule(n) => format!("Rule:{n}"),
-                        RuleSource::MemoryGuard => "SmartTrim".to_string(),
-                        RuleSource::PowerProfile(n) => format!("Power:{n}"),
-                        RuleSource::ShutdownRestore => "Restore".to_string(),
-                    };
+                    let tag = outcome_tag(&d.outcome);
+                    let src = source_label(&d.source);
                     let act = compact_action(&d.action);
-                    let pid_s = d
-                        .pid
-                        .map(|p| format!("PID {p}"))
-                        .unwrap_or_else(|| "SYS".into());
+                    let pid_s = d.pid.map(|p| format!("PID {p}")).unwrap_or_else(|| "SYS".into());
                     ListItem::new(Line::from(vec![
                         Span::styled(format!("[{tag}] "), Style::default().fg(color)),
                         Span::styled(
@@ -1119,7 +629,7 @@ impl TuiApp {
     fn render_footer(&self, frame: &mut Frame, area: Rect) {
         let hints = match self.active_tab {
             ActiveTab::Processes => {
-                "[1-4/Tab] Tabs | [↑/↓] Move | [/] Filter | [c/m/h/p] Sort | [Enter] Inspect | [b/n] Prio | [k/a] E-Core/All | [o] Eco | [t] Trim | [e] Mode | [q] Quit"
+                "[1-4/Tab] Tabs | [↑/↓] Move | [/] Filter | [c/m/h/p] Sort | [Enter] Inspect | [b/n] Prio | [k/a] BgPool/All | [o] Eco | [t] Trim | [e] Mode | [q] Quit"
             }
             ActiveTab::TreeGroups => {
                 "[1-4/Tab] Tabs | [↑/↓] Scroll | [g] Toggle Tree/Groups | [e] Dry-Run/Enforce | [x] RestoreAll | [q] Quit"
@@ -1206,39 +716,6 @@ impl TuiApp {
     }
 }
 
-/// Runs the interactive `ratatui` TUI event loop.
-pub fn run_tui(opts: TuiOptions) -> Result<(), Box<dyn std::error::Error>> {
-    let mut app = TuiApp::new(&opts)?;
-    let mut guard = TerminalGuard::init()?;
-
-    let tick_rate = Duration::from_millis(opts.interval_ms.max(250));
-    let mut last_tick = Instant::now();
-
-    loop {
-        guard.terminal.draw(|frame| app.render(frame))?;
-
-        let timeout = tick_rate.saturating_sub(last_tick.elapsed());
-        if event::poll(timeout)? {
-            if let Event::Key(key) = event::read()? {
-                // On Windows, crossterm delivers Press and Release events; react only on Press.
-                if key.kind == KeyEventKind::Press && app.handle_key(key.code, key.modifiers) {
-                    break;
-                }
-            }
-        }
-
-        if last_tick.elapsed() >= tick_rate {
-            app.refresh_tick();
-            last_tick = Instant::now();
-        }
-    }
-
-    // Restore any restrained processes & power plan cleanly before exiting.
-    let _ = app.runtime.restore_all(unix_now_ms());
-    drop(guard);
-    Ok(())
-}
-
 fn flatten_tree_lines(
     node: &ProcessTreeNode,
     prefix: &str,
@@ -1304,28 +781,6 @@ fn flatten_tree_lines(
     }
 }
 
-fn compact_action(action: &GovernorAction) -> String {
-    match action {
-        GovernorAction::RestrainProcess {
-            priority,
-            core_tier,
-            eco_qos,
-        } => format!("Restrain({priority:?}, {core_tier:?}, {eco_qos:?})"),
-        GovernorAction::RestoreProcess { priority, .. } => format!("Restore({priority:?})"),
-        GovernorAction::ApplyStaticRule {
-            priority,
-            core_tier,
-            eco_qos,
-            ..
-        } => format!("Rule(prio={priority:?}, cores={core_tier:?}, eco={eco_qos:?})"),
-        GovernorAction::TrimWorkingSet { rss_bytes, .. } => {
-            format!("SmartTrim({})", fmt_mib(*rss_bytes))
-        }
-        GovernorAction::SwitchPowerPlan { plan_name, .. } => format!("Power({plan_name})"),
-        GovernorAction::RestorePowerPlan { target_guid } => format!("RestorePower({target_guid})"),
-    }
-}
-
 fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
     let vert = Layout::default()
         .direction(Direction::Vertical)
@@ -1343,23 +798,4 @@ fn centered_rect(percent_x: u16, percent_y: u16, r: Rect) -> Rect {
             Constraint::Percentage((100 - percent_x) / 2),
         ])
         .split(vert[1])[1]
-}
-
-fn fmt_mib(bytes: u64) -> String {
-    format!("{:.1} MiB", bytes as f64 / (1024.0 * 1024.0))
-}
-
-fn fmt_rate(bps: u64) -> String {
-    if bps >= 1024 * 1024 {
-        format!("{:.1} MiB/s", bps as f64 / (1024.0 * 1024.0))
-    } else {
-        format!("{:.1} KiB/s", bps as f64 / 1024.0)
-    }
-}
-
-fn unix_now_ms() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
 }

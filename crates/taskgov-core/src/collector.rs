@@ -7,18 +7,20 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 use taskgov_sys::{
     enable_debug_privilege, enumerate_handles, enumerate_network_ports, get_foreground_pid,
     query_cpu_topology, query_network_counters, query_object_type_names, query_process_image_path,
-    query_processes_with_options, query_self_metrics, query_system_memory, query_system_times,
-    query_thread_wait_chain, CoreTier, GpuMonitor, NetworkCountersRaw, OwnedWctSession, SysError,
-    SystemTimesRaw,
+    query_processes_filtered_threads, query_self_metrics, query_system_memory, query_system_times,
+    query_thread_wait_chain, query_thread_wait_chain_fast, CoreTier, GpuMonitor, HighResTimer,
+    NetworkCountersRaw, OwnedWctSession, SysError, SystemTimesRaw, TopologyPartition,
 };
 
+use crate::conformal::{AdaptiveConformalLatency, ConformalLatencySnapshot};
 use crate::model::{
     format_protocol, format_tcp_state, thread_state_name, wait_reason_name, CoreTierDto,
-    CpuTopologySnapshot, HandleEntry, HandleSummary, HandleTypeCount, LogicalCoreDto, PortEntry,
-    ProcessIdentity, ProcessSnapshot, SelfKpiSnapshot, SystemSnapshot, SystemTelemetrySample,
-    ThreadSnapshot, WaitChainNode, WaitChainReport,
+    CpuTopologySnapshot, HandleEntry, HandleSummary, HandleTypeCount, LogicalCoreDto,
+    PartitionModeDto, PortEntry, ProcessIdentity, ProcessSnapshot, SelfKpiSnapshot, SystemSnapshot,
+    SystemTelemetrySample, ThreadSnapshot, TopologyPartitionDto, WaitChainNode, WaitChainReport,
 };
 use crate::ring_buffer::RingBuffer;
+use crate::wct_graph::{compute_wct_dependency_closure, WctDependencyGraph};
 
 /// Controls which optional telemetry collectors run on a sampling tick.
 #[derive(Debug, Clone, Copy)]
@@ -31,6 +33,16 @@ pub struct SampleOptions {
     pub include_network: bool,
     /// Query GPU utilization and dedicated VRAM via Windows PDH (`pdh.dll`).
     pub include_gpu: bool,
+    /// Query Wait Chain Traversal on blocked foreground threads for uPIP priority inheritance.
+    pub include_foreground_wct: bool,
+    /// Run a 1ms high-resolution OS dispatch-jitter probe to drive the Conformal Latency Governor.
+    pub include_dispatch_probe: bool,
+    /// Optional explicit foreground PID override (used by headless benchmarks to target a
+    /// controlled foreground client process without requiring window focus).
+    pub foreground_pid_override: Option<u32>,
+    /// Minimum system CPU% required before invoking kernel Wait Chain Traversal (`GetThreadWaitChain`)
+    /// on steady-state governor ticks (`0.0` = always run WCT when `include_foreground_wct` is true).
+    pub wct_min_system_cpu_percent: f32,
 }
 
 impl SampleOptions {
@@ -41,6 +53,33 @@ impl SampleOptions {
             include_threads: false,
             include_network: true,
             include_gpu,
+            include_foreground_wct: false,
+            include_dispatch_probe: false,
+            foreground_pid_override: None,
+            wct_min_system_cpu_percent: 0.0,
+        }
+    }
+
+    /// Closed-loop diagnostic preset: lightweight telemetry + live foreground WCT dependency
+    /// closure + high-resolution conformal dispatch-jitter sensing (used by MCP & one-shot queries).
+    pub const fn governor(include_gpu: bool) -> Self {
+        Self::governor_with_restraints(include_gpu, true)
+    }
+
+    /// Closed-loop governor preset that arms fast non-COM WCT strictly when at least one
+    /// process is currently restrained (`has_active_restraints == true`). When zero processes
+    /// are restrained, ProBalance-induced priority inversion is impossible, so skipping WCT
+    /// keeps steady-state CPU near ~0.1% and prevents foreground stall coupling.
+    pub const fn governor_with_restraints(include_gpu: bool, has_active_restraints: bool) -> Self {
+        Self {
+            resolve_image_paths: false,
+            include_threads: false,
+            include_network: true,
+            include_gpu,
+            include_foreground_wct: has_active_restraints,
+            include_dispatch_probe: true,
+            foreground_pid_override: None,
+            wct_min_system_cpu_percent: 0.0,
         }
     }
 
@@ -51,6 +90,10 @@ impl SampleOptions {
             include_threads: true,
             include_network: true,
             include_gpu: false,
+            include_foreground_wct: true,
+            include_dispatch_probe: false,
+            foreground_pid_override: None,
+            wct_min_system_cpu_percent: 0.0,
         }
     }
 }
@@ -60,6 +103,7 @@ struct PrevProcessCounters {
     cpu_time_100ns: u64,
     read_bytes: u64,
     write_bytes: u64,
+    page_fault_count: u32,
 }
 
 /// Stateful, low-overhead Windows telemetry collector.
@@ -74,14 +118,21 @@ pub struct SystemCollector {
     history: RingBuffer<SystemTelemetrySample>,
     prev_sys_times: Option<SystemTimesRaw>,
     prev_net_counters: Option<NetworkCountersRaw>,
+    prev_net_tick: Option<Instant>,
     prev_self_cpu_100ns: Option<u64>,
     prev_tick: Option<Instant>,
+    prev_sample_filetime_100ns: Option<i64>,
     prev_procs: HashMap<ProcessIdentity, PrevProcessCounters>,
     next_procs_scratch: HashMap<ProcessIdentity, PrevProcessCounters>,
     path_cache: HashMap<ProcessIdentity, Option<String>>,
     object_type_names: Option<HashMap<u16, String>>,
     gpu_monitor: Option<GpuMonitor>,
     gpu_init_attempted: bool,
+    wct_session: Option<OwnedWctSession>,
+    wct_init_attempted: bool,
+    jitter_timer: Option<HighResTimer>,
+    jitter_init_attempted: bool,
+    conformal_latency: AdaptiveConformalLatency,
     debug_privilege_enabled: bool,
 }
 
@@ -102,16 +153,31 @@ impl SystemCollector {
             history: RingBuffer::with_capacity(history_capacity),
             prev_sys_times: None,
             prev_net_counters: None,
+            prev_net_tick: None,
             prev_self_cpu_100ns: None,
             prev_tick: None,
+            prev_sample_filetime_100ns: None,
             prev_procs: HashMap::with_capacity(384),
             next_procs_scratch: HashMap::with_capacity(384),
             path_cache: HashMap::with_capacity(384),
             object_type_names: None,
             gpu_monitor: None,
             gpu_init_attempted: false,
+            wct_session: OwnedWctSession::open().ok(),
+            wct_init_attempted: true,
+            jitter_timer: HighResTimer::new().ok(),
+            jitter_init_attempted: true,
+            conformal_latency: AdaptiveConformalLatency::with_budget_ms(2.0),
             debug_privilege_enabled,
         })
+    }
+
+    pub fn set_conformal_budget_ms(&mut self, budget_ms: f64) {
+        self.conformal_latency.set_budget_ms(budget_ms);
+    }
+
+    pub fn conformal_snapshot(&self) -> ConformalLatencySnapshot {
+        self.conformal_latency.snapshot()
     }
 
     pub fn debug_privilege_enabled(&self) -> bool {
@@ -133,6 +199,10 @@ impl SystemCollector {
             include_threads: true,
             include_network: true,
             include_gpu: false,
+            include_foreground_wct: false,
+            include_dispatch_probe: false,
+            foreground_pid_override: None,
+            wct_min_system_cpu_percent: 0.0,
         })
     }
 
@@ -150,8 +220,17 @@ impl SystemCollector {
 
         let sys_times = query_system_times()?;
         let sys_mem = query_system_memory()?;
-        let foreground_pid = get_foreground_pid();
-        let raw_procs = query_processes_with_options(&mut self.nt_scratch, options.include_threads)?;
+        let foreground_pid = options.foreground_pid_override.or_else(get_foreground_pid);
+        let fg_thread_filter = if options.include_foreground_wct {
+            foreground_pid
+        } else {
+            None
+        };
+        let raw_procs = query_processes_filtered_threads(
+            &mut self.nt_scratch,
+            options.include_threads,
+            fg_thread_filter,
+        )?;
 
         let elapsed_secs = self
             .prev_tick
@@ -186,17 +265,21 @@ impl SystemCollector {
             _ => None,
         };
 
-        // Aggregate NIC RX/TX throughput (degrades gracefully to 0 if denied by sandbox).
+        // Aggregate NIC RX/TX throughput using its own dedicated delta timestamp (`prev_net_tick`).
         let (net_rx_bps, net_tx_bps) = if options.include_network {
             match query_network_counters() {
                 Ok(curr) => {
+                    let net_elapsed = self
+                        .prev_net_tick
+                        .map(|t| now.duration_since(t).as_secs_f64())
+                        .unwrap_or(0.0);
                     let rates = if let Some(prev) = self.prev_net_counters {
-                        if elapsed_secs > 0.001 {
+                        if net_elapsed > 0.001 {
                             let rx_delta = curr.in_octets.saturating_sub(prev.in_octets);
                             let tx_delta = curr.out_octets.saturating_sub(prev.out_octets);
                             (
-                                (rx_delta as f64 / elapsed_secs) as u64,
-                                (tx_delta as f64 / elapsed_secs) as u64,
+                                (rx_delta as f64 / net_elapsed) as u64,
+                                (tx_delta as f64 / net_elapsed) as u64,
                             )
                         } else {
                             (0, 0)
@@ -205,6 +288,7 @@ impl SystemCollector {
                         (0, 0)
                     };
                     self.prev_net_counters = Some(curr);
+                    self.prev_net_tick = Some(now);
                     rates
                 }
                 Err(_) => (0, 0),
@@ -236,6 +320,24 @@ impl SystemCollector {
             (None, None, None)
         };
 
+        // Optional 1ms high-resolution OS dispatch-jitter probe driving Adaptive Conformal Control.
+        let conformal_latency = if options.include_dispatch_probe {
+            if !self.jitter_init_attempted {
+                self.jitter_init_attempted = true;
+                self.jitter_timer = HighResTimer::new().ok();
+            }
+            if let Some(timer) = self.jitter_timer.as_ref() {
+                match timer.sleep_and_measure_jitter_us(1_000) {
+                    Ok(jitter_us) => Some(self.conformal_latency.observe_ms(jitter_us / 1_000.0)),
+                    Err(_) => Some(self.conformal_latency.snapshot()),
+                }
+            } else {
+                None
+            }
+        } else {
+            None
+        };
+
         // Measure self KPI AFTER any one-time lazy init (e.g., pdh.dll) so steady-state ticks
         // report exact handle stability and true per-tick CPU overhead.
         let self_raw = query_self_metrics()?;
@@ -254,6 +356,7 @@ impl SystemCollector {
         let mut total_handles: u64 = 0;
         let mut total_io_read_bps: u64 = 0;
         let mut total_io_write_bps: u64 = 0;
+        let mut fg_waiting_tids: Vec<u32> = Vec::new();
 
         for raw in raw_procs {
             let identity = ProcessIdentity {
@@ -262,7 +365,7 @@ impl SystemCollector {
             };
             let proc_cpu_100ns = raw.kernel_time_100ns.saturating_add(raw.user_time_100ns);
 
-            let (cpu_percent, io_read_bps, io_write_bps) =
+            let (cpu_percent, io_read_bps, io_write_bps, page_fault_rate_per_sec) =
                 if let Some(prev) = self.prev_procs.get(&identity) {
                     let cpu_pct = if raw.pid == 0 {
                         0.0
@@ -273,19 +376,42 @@ impl SystemCollector {
                         0.0
                     };
 
-                    let (r_bps, w_bps) = if elapsed_secs > 0.001 {
+                    let (r_bps, w_bps, pf_rate) = if elapsed_secs > 0.001 {
                         let read_delta = raw.read_bytes.saturating_sub(prev.read_bytes);
                         let write_delta = raw.write_bytes.saturating_sub(prev.write_bytes);
+                        // PageFaultCount is a 32-bit kernel counter; use wrapping_sub across rollover.
+                        let pf_delta = raw.page_fault_count.wrapping_sub(prev.page_fault_count);
                         (
                             (read_delta as f64 / elapsed_secs) as u64,
                             (write_delta as f64 / elapsed_secs) as u64,
+                            pf_delta as f64 / elapsed_secs,
                         )
                     } else {
-                        (0, 0)
+                        (0, 0, 0.0)
                     };
-                    (cpu_pct, r_bps, w_bps)
+                    (cpu_pct, r_bps, w_bps, pf_rate)
+                } else if let Some(prev_ft) = self.prev_sample_filetime_100ns {
+                    // Only attribute accumulated CPU to this tick if the process was genuinely
+                    // created at/after the previous tick (200ms clock-skew tolerance).
+                    let born_since_prev_tick = raw.pid != 0
+                        && raw.create_time_100ns >= prev_ft.saturating_sub(2_000_000);
+                    if born_since_prev_tick {
+                        let cpu_pct = if let Some(denom) = cpu_denom_100ns {
+                            ((proc_cpu_100ns as f64 / denom) * 100.0).clamp(0.0, 100.0) as f32
+                        } else {
+                            0.0
+                        };
+                        let pf_rate = if elapsed_secs > 0.001 {
+                            raw.page_fault_count as f64 / elapsed_secs
+                        } else {
+                            0.0
+                        };
+                        (cpu_pct, 0, 0, pf_rate)
+                    } else {
+                        (0.0, 0, 0, 0.0)
+                    }
                 } else {
-                    (0.0, 0, 0)
+                    (0.0, 0, 0, 0.0)
                 };
 
             self.next_procs_scratch.insert(
@@ -294,8 +420,21 @@ impl SystemCollector {
                     cpu_time_100ns: proc_cpu_100ns,
                     read_bytes: raw.read_bytes,
                     write_bytes: raw.write_bytes,
+                    page_fault_count: raw.page_fault_count,
                 },
             );
+
+            // Capture blocked foreground thread IDs (bounded to 12) for live WCT uPIP closure.
+            if options.include_foreground_wct && foreground_pid == Some(raw.pid) {
+                for t in &raw.threads {
+                    // Thread state 5 == Waiting in NT kernel. Skip sleeping/IOCP/suspended threads
+                    // (`DelayExecution`, `Suspended`, `WrQueue`) which cannot hold a lock wait-chain.
+                    let lock_wait_candidate = !matches!(t.wait_reason, 4 | 5 | 11 | 12 | 15);
+                    if t.thread_state == 5 && lock_wait_candidate && fg_waiting_tids.len() < 8 {
+                        fg_waiting_tids.push(t.tid);
+                    }
+                }
+            }
 
             let image_path = if options.resolve_image_paths {
                 self.path_cache
@@ -340,6 +479,7 @@ impl SystemCollector {
                 peak_working_set_bytes: raw.peak_working_set_bytes,
                 private_bytes: raw.private_bytes,
                 page_fault_count: raw.page_fault_count,
+                page_fault_rate_per_sec,
                 handle_count: raw.handle_count,
                 thread_count: raw.thread_count,
                 io_read_bytes_per_sec: io_read_bps,
@@ -358,6 +498,61 @@ impl SystemCollector {
         self.prev_sys_times = Some(sys_times);
         self.prev_self_cpu_100ns = Some(self_raw.cpu_time_100ns);
         self.prev_tick = Some(now);
+        const UNIX_TO_FILETIME_100NS: i64 = 116_444_736_000_000_000;
+        self.prev_sample_filetime_100ns = Some(
+            (timestamp_unix_ms as i64)
+                .saturating_mul(10_000)
+                .saturating_add(UNIX_TO_FILETIME_100NS),
+        );
+
+        // Resolve live foreground Wait-Chain Dependency Graph (reusing one persistent HWCT session).
+        // Demand-gated by `wct_min_system_cpu_percent` so idle systems pay zero WCT overhead while
+        // elevated-load or active-restraint ticks run full uPIP-WCT priority inheritance.
+        let run_wct_now = options.include_foreground_wct
+            && !fg_waiting_tids.is_empty()
+            && (options.foreground_pid_override.is_some()
+                || total_cpu_percent >= options.wct_min_system_cpu_percent);
+        let wct_dependency = if run_wct_now {
+            if let Some(fg_pid) = foreground_pid {
+                if !self.wct_init_attempted {
+                    self.wct_init_attempted = true;
+                    self.wct_session = OwnedWctSession::open().ok();
+                }
+                if let Some(session) = self.wct_session.as_ref() {
+                    let mut reports = Vec::with_capacity(fg_waiting_tids.len());
+                    for tid in fg_waiting_tids {
+                        if let Ok(raw) = query_thread_wait_chain_fast(session, tid) {
+                            if raw.nodes.len() > 1 {
+                                reports.push(WaitChainReport {
+                                    thread_id: raw.thread_id,
+                                    is_deadlock_cycle: raw.is_deadlock_cycle,
+                                    nodes: raw
+                                        .nodes
+                                        .into_iter()
+                                        .map(|n| WaitChainNode {
+                                            object_type: n.object_type.to_string(),
+                                            object_status: n.object_status.to_string(),
+                                            process_id: n.process_id,
+                                            thread_id: n.thread_id,
+                                            wait_time: n.wait_time,
+                                            context_switches: n.context_switches,
+                                            lock_name: n.lock_name,
+                                        })
+                                        .collect(),
+                                });
+                            }
+                        }
+                    }
+                    compute_wct_dependency_closure(fg_pid, &reports)
+                } else {
+                    WctDependencyGraph::default()
+                }
+            } else {
+                WctDependencyGraph::default()
+            }
+        } else {
+            WctDependencyGraph::default()
+        };
 
         let used_phys_bytes = sys_mem
             .total_phys_bytes
@@ -380,6 +575,7 @@ impl SystemCollector {
             thread_count: total_threads,
             handle_count: total_handles,
             foreground_pid,
+            conformal_latency,
             self_kpi: SelfKpiSnapshot {
                 cpu_percent: self_cpu_percent,
                 rss_bytes: self_raw.working_set_bytes,
@@ -395,6 +591,7 @@ impl SystemCollector {
             sample,
             logical_cpu_count: self.logical_cpu_count,
             processes,
+            wct_dependency,
         })
     }
 
@@ -541,12 +738,19 @@ fn build_topology_snapshot(cores: &[taskgov_sys::LogicalCoreInfo]) -> CpuTopolog
         .iter()
         .filter(|c| c.tier == CoreTier::Efficiency)
         .count();
+    let raw_part = TopologyPartition::from_cores(cores);
 
     CpuTopologySnapshot {
         logical_count: cores.len(),
         is_hybrid: perf_count > 0 && eff_count > 0,
         performance_core_count: perf_count,
         efficiency_core_count: eff_count,
+        partition: TopologyPartitionDto {
+            mode: PartitionModeDto::from(raw_part.mode),
+            physical_core_count: raw_part.physical_core_count,
+            interactive_core_ids: raw_part.interactive_core_ids,
+            background_pool_ids: raw_part.background_pool_ids,
+        },
         cores: cores
             .iter()
             .map(|c| LogicalCoreDto {

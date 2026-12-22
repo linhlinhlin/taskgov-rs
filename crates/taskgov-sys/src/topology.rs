@@ -125,3 +125,163 @@ pub fn query_cpu_topology() -> SysResult<Vec<LogicalCoreInfo>> {
 
     Ok(cores)
 }
+
+/// Strategy used to partition CPU cores between interactive foreground work and background hogs.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum PartitionMode {
+    /// Hybrid P-core / E-core CPU: reserve P-cores for interactive, confine hogs to E-cores.
+    HybridPE,
+    /// Uniform multi-core / SMT CPU: reserve one complete physical core (all SMT siblings)
+    /// for interactive responsiveness and confine hogs to the remaining C-1 physical cores.
+    UniformSmtReserve,
+    /// Single physical core: spatial core partitioning is impossible.
+    SingleCoreNone,
+}
+
+/// Hardware-universal CPU Set partition derived from `GetSystemCpuSetInformation`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct TopologyPartition {
+    pub mode: PartitionMode,
+    pub physical_core_count: usize,
+    pub interactive_core_ids: Vec<u32>,
+    pub background_pool_ids: Vec<u32>,
+}
+
+impl TopologyPartition {
+    /// Computes the optimal disjoint `(interactive_core_ids, background_pool_ids)` partition
+    /// across both hybrid P/E-core CPUs and uniform multi-core SMT CPUs.
+    ///
+    /// On uniform SMT CPUs (e.g. 4C/8T Core i5-10300H), reserves the **last** unparked physical
+    /// core (and ALL of its SMT siblings) for interactive latency isolation, avoiding Core 0
+    /// ISR/DPC noise while keeping C-1 physical cores (75%+ throughput) for background work.
+    pub fn from_cores(cores: &[LogicalCoreInfo]) -> Self {
+        let mut physical_keys: Vec<(u16, u8)> = Vec::new();
+        for c in cores {
+            let key = (c.group, c.core_index);
+            if !physical_keys.contains(&key) {
+                physical_keys.push(key);
+            }
+        }
+        physical_keys.sort_unstable();
+        let physical_core_count = physical_keys.len();
+
+        let p_ids: Vec<u32> = cores
+            .iter()
+            .filter(|c| c.tier == CoreTier::Performance)
+            .map(|c| c.cpu_set_id)
+            .collect();
+        let e_ids: Vec<u32> = cores
+            .iter()
+            .filter(|c| c.tier == CoreTier::Efficiency)
+            .map(|c| c.cpu_set_id)
+            .collect();
+
+        if !p_ids.is_empty() && !e_ids.is_empty() {
+            return Self {
+                mode: PartitionMode::HybridPE,
+                physical_core_count,
+                interactive_core_ids: p_ids,
+                background_pool_ids: e_ids,
+            };
+        }
+
+        if physical_core_count < 2 {
+            return Self {
+                mode: PartitionMode::SingleCoreNone,
+                physical_core_count,
+                interactive_core_ids: cores.iter().map(|c| c.cpu_set_id).collect(),
+                background_pool_ids: Vec::new(),
+            };
+        }
+
+        // Uniform multi-core CPU: pick the last unparked physical core (avoiding Core 0 ISR/DPC)
+        // and reserve ALL of its SMT siblings so zero background thread shares its L1/L2/ROB.
+        let unparked_phys: Vec<(u16, u8)> = physical_keys
+            .iter()
+            .copied()
+            .filter(|&(g, ci)| {
+                cores
+                    .iter()
+                    .any(|c| c.group == g && c.core_index == ci && !c.parked)
+            })
+            .collect();
+
+        let reserve_key = unparked_phys
+            .last()
+            .copied()
+            .unwrap_or_else(|| *physical_keys.last().expect("physical_core_count >= 2"));
+
+        let mut interactive_core_ids = Vec::new();
+        let mut background_pool_ids = Vec::new();
+        for c in cores {
+            if (c.group, c.core_index) == reserve_key {
+                interactive_core_ids.push(c.cpu_set_id);
+            } else {
+                background_pool_ids.push(c.cpu_set_id);
+            }
+        }
+
+        Self {
+            mode: PartitionMode::UniformSmtReserve,
+            physical_core_count,
+            interactive_core_ids,
+            background_pool_ids,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{CoreTier, LogicalCoreInfo, PartitionMode, TopologyPartition};
+
+    fn make_core(id: u32, core_idx: u8, logical_idx: u8, eff: u8, tier: CoreTier) -> LogicalCoreInfo {
+        LogicalCoreInfo {
+            cpu_set_id: id,
+            group: 0,
+            logical_processor_index: logical_idx,
+            core_index: core_idx,
+            last_level_cache_index: 0,
+            numa_node_index: 0,
+            efficiency_class: eff,
+            parked: false,
+            tier,
+        }
+    }
+
+    #[test]
+    fn uniform_4c8t_reserves_complete_smt_physical_core() {
+        let cores = vec![
+            make_core(256, 0, 0, 0, CoreTier::Uniform),
+            make_core(257, 0, 1, 0, CoreTier::Uniform),
+            make_core(258, 2, 2, 0, CoreTier::Uniform),
+            make_core(259, 2, 3, 0, CoreTier::Uniform),
+            make_core(260, 4, 4, 0, CoreTier::Uniform),
+            make_core(261, 4, 5, 0, CoreTier::Uniform),
+            make_core(262, 6, 6, 0, CoreTier::Uniform),
+            make_core(263, 6, 7, 0, CoreTier::Uniform),
+        ];
+        let part = TopologyPartition::from_cores(&cores);
+        assert_eq!(part.mode, PartitionMode::UniformSmtReserve);
+        assert_eq!(part.physical_core_count, 4);
+        assert_eq!(part.interactive_core_ids, vec![262, 263]);
+        assert_eq!(part.background_pool_ids, vec![256, 257, 258, 259, 260, 261]);
+        // Strictly disjoint
+        for id in &part.interactive_core_ids {
+            assert!(!part.background_pool_ids.contains(id));
+        }
+    }
+
+    #[test]
+    fn hybrid_cpu_partitions_p_vs_e_cores() {
+        let cores = vec![
+            make_core(256, 0, 0, 1, CoreTier::Performance),
+            make_core(257, 0, 1, 1, CoreTier::Performance),
+            make_core(258, 2, 2, 0, CoreTier::Efficiency),
+            make_core(259, 3, 3, 0, CoreTier::Efficiency),
+        ];
+        let part = TopologyPartition::from_cores(&cores);
+        assert_eq!(part.mode, PartitionMode::HybridPE);
+        assert_eq!(part.interactive_core_ids, vec![256, 257]);
+        assert_eq!(part.background_pool_ids, vec![258, 259]);
+    }
+}

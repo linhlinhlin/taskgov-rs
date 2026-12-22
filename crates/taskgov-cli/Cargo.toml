@@ -18,3 +18,6 @@ serde_json.workspace = true
 taskgov-core = { path = "../taskgov-core" }
 taskgov-policy = { path = "../taskgov-policy" }
 taskgov-sys = { path = "../taskgov-sys" }
+
+[lints]
+workspace = true

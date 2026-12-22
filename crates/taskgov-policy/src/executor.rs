@@ -1,34 +1,38 @@
-//! Runtime executor connecting [`GovernorEngine`] decisions to `taskgov-sys` Win32 actuators,
-//! with Dry-Run logging, bounded decision history, and safe restoration on shutdown.
+//! Zero-TOCTOU transactional runtime executor connecting [`GovernorEngine`] decisions
+//! to `taskgov-sys` identity-verified Win32 actuators, with bounded audit history and
+//! confirmation-gated state transitions (`B1`-`B6`, `M1`, `M5`).
 
-use taskgov_core::{CoreTierDto, CpuTopologySnapshot, RingBuffer, SystemSnapshot};
+use std::collections::HashSet;
+
+use taskgov_core::{CoreTierDto, CpuTopologySnapshot, ProcessIdentity, RingBuffer, SystemSnapshot};
 use taskgov_sys::{
-    get_active_power_scheme, get_process_priority, set_active_power_scheme,
-    set_process_affinity_mask, set_process_default_cpu_sets, set_process_eco_qos,
-    set_process_priority, trim_process_working_set, EcoQosState, PowerSchemeGuid, PriorityClass,
-    SysResult,
+    apply_verified_controls, get_active_power_scheme, restore_verified_controls,
+    set_active_power_scheme, trim_verified_working_set, EcoQosState, PowerSchemeGuid,
+    PriorityClass, ProcessControlPatch, SavedProcessState, SysError, SysResult,
 };
 
-use crate::config::{CoreTierTarget, GovernorConfig};
+use crate::config::{CoreTierTarget, EcoQosTarget, GovernorConfig, PriorityTarget};
 use crate::engine::{
     find_process_identity, DecisionOutcome, GovernorAction, GovernorDecision, GovernorEngine,
+    RuleSource,
 };
+use crate::fsm::SavedProcessSnapshot;
 
-/// Summary returned after evaluating and dispatching a single governor tick.
 #[derive(Debug, Clone)]
 pub struct TickSummary {
     pub decisions: Vec<GovernorDecision>,
     pub active_restraints: usize,
+    pub enforced_restraints: usize,
     pub dry_run: bool,
 }
 
-/// Manages the lifecycle of the Resource Governor: policy evaluation, Win32 enforcement
-/// (when `dry_run == false`), bounded audit history, and automatic state restoration.
 pub struct GovernorRuntime {
     engine: GovernorEngine,
     decision_log: RingBuffer<GovernorDecision>,
     p_core_ids: Vec<u32>,
     e_core_ids: Vec<u32>,
+    background_pool_ids: Vec<u32>,
+    interactive_core_ids: Vec<u32>,
 }
 
 impl GovernorRuntime {
@@ -55,6 +59,8 @@ impl GovernorRuntime {
             decision_log: RingBuffer::with_capacity(log_capacity.max(16)),
             p_core_ids,
             e_core_ids,
+            background_pool_ids: topology.partition.background_pool_ids.clone(),
+            interactive_core_ids: topology.partition.interactive_core_ids.clone(),
         }
     }
 
@@ -78,8 +84,30 @@ impl GovernorRuntime {
         &self.p_core_ids
     }
 
-    /// Evaluates one snapshot, executes actions if `dry_run == false`, and appends decisions
-    /// to the bounded audit ring buffer.
+    pub fn background_pool_ids(&self) -> &[u32] {
+        &self.background_pool_ids
+    }
+
+    pub fn interactive_core_ids(&self) -> &[u32] {
+        &self.interactive_core_ids
+    }
+
+    pub fn active_restraint_count(&self) -> usize {
+        self.engine.active_restraint_count()
+    }
+
+    pub fn enforced_restraint_count(&self) -> usize {
+        self.engine.enforced_restraint_count()
+    }
+
+    pub fn has_any_enforced_os_state(&self) -> bool {
+        self.engine.has_any_enforced_os_state()
+    }
+
+    pub fn has_any_active_governance(&self) -> bool {
+        self.engine.has_any_active_governance()
+    }
+
     pub fn process_tick(
         &mut self,
         snapshot: &SystemSnapshot,
@@ -87,13 +115,41 @@ impl GovernorRuntime {
     ) -> TickSummary {
         let mut decisions = self.engine.evaluate(snapshot, topology);
         let dry_run = self.engine.config().dry_run;
+        let mut halted_ids: HashSet<ProcessIdentity> = HashSet::new();
 
         for decision in &mut decisions {
-            if dry_run {
+            if matches!(
+                decision.action,
+                GovernorAction::RefaultBackoff { .. } | GovernorAction::ReportDeadlockCycle { .. }
+            ) {
+                decision.outcome = DecisionOutcome::DiagnosticOnly;
+            } else if decision.dry_run {
                 decision.outcome = DecisionOutcome::DryRunLogged;
+            } else if let Some(id) = Self::resolve_identity(decision, snapshot) {
+                let is_restore = matches!(decision.action, GovernorAction::RestoreProcess { .. });
+                // B1 + B5: Once ANY action for `id` fails/denies OR enters `PendingRestore`
+                // mid-tick (e.g., `PartialRollbackFailed`), NEVER execute subsequent non-restore
+                // mutations for `id` in the same tick!
+                if !is_restore && (halted_ids.contains(&id) || self.engine.has_pending_restore(id)) {
+                    if matches!(decision.action, GovernorAction::RestrainProcess { .. }) {
+                        self.engine.rollback_failed_restraint(id);
+                    }
+                    decision.outcome = DecisionOutcome::Failed(
+                        "skipped remaining mutation after earlier failure or pending restore in same tick".into(),
+                    );
+                } else {
+                    decision.outcome = self.execute_decision(decision, snapshot);
+                    if matches!(
+                        decision.outcome,
+                        DecisionOutcome::AccessDeniedBackoff
+                            | DecisionOutcome::Failed(_)
+                            | DecisionOutcome::IdentityMismatchSkipped
+                    ) {
+                        halted_ids.insert(id);
+                    }
+                }
             } else {
-                let outcome = self.execute_decision(decision, snapshot);
-                decision.outcome = outcome;
+                decision.outcome = self.execute_decision(decision, snapshot);
             }
             self.decision_log.push(decision.clone());
         }
@@ -101,17 +157,18 @@ impl GovernorRuntime {
         TickSummary {
             decisions,
             active_restraints: self.engine.active_restraint_count(),
+            enforced_restraints: self.engine.enforced_restraint_count(),
             dry_run,
         }
     }
 
-    /// Restores every currently restrained process and any switched Windows Power Plan.
+    /// Restores every process modified on the OS and any switched Windows Power Plan,
+    /// clearing tracked engine state ONLY for restorations confirmed on the OS (`B4`, `B6`).
     pub fn restore_all(&mut self, now_ms: u64) -> Vec<GovernorDecision> {
         let mut decisions = self.engine.build_shutdown_restore_decisions(now_ms);
-        let dry_run = self.engine.config().dry_run;
 
         for decision in &mut decisions {
-            if dry_run {
+            if decision.dry_run {
                 decision.outcome = DecisionOutcome::DryRunLogged;
             } else {
                 decision.outcome = self.execute_restore_only(decision);
@@ -121,38 +178,128 @@ impl GovernorRuntime {
         decisions
     }
 
+    fn resolve_cpu_sets(&self, tier: Option<CoreTierTarget>) -> Option<&[u32]> {
+        match tier? {
+            CoreTierTarget::Efficiency if !self.e_core_ids.is_empty() => Some(&self.e_core_ids),
+            CoreTierTarget::Performance if !self.p_core_ids.is_empty() => Some(&self.p_core_ids),
+            CoreTierTarget::Performance if !self.interactive_core_ids.is_empty() => {
+                Some(&self.interactive_core_ids)
+            }
+            CoreTierTarget::BackgroundPool if !self.background_pool_ids.is_empty() => {
+                Some(&self.background_pool_ids)
+            }
+            CoreTierTarget::All => Some(&[]),
+            _ => None,
+        }
+    }
+
+    fn resolve_identity(
+        decision: &GovernorDecision,
+        snapshot: &SystemSnapshot,
+    ) -> Option<ProcessIdentity> {
+        decision.identity.or_else(|| {
+            decision
+                .pid
+                .and_then(|pid| find_process_identity(&snapshot.processes, pid))
+        })
+    }
+
     fn execute_decision(
         &mut self,
         decision: &GovernorDecision,
         snapshot: &SystemSnapshot,
     ) -> DecisionOutcome {
-        let result: SysResult<()> = match &decision.action {
+        match &decision.action {
             GovernorAction::RestrainProcess {
+                level,
                 priority,
                 core_tier,
                 eco_qos,
             } => {
-                let Some(pid) = decision.pid else {
-                    return DecisionOutcome::Failed("missing PID".into());
+                let Some(id) = Self::resolve_identity(decision, snapshot) else {
+                    return DecisionOutcome::Failed("missing process identity".into());
                 };
-                if let Some(id) = find_process_identity(&snapshot.processes, pid) {
-                    if let Ok(orig) = get_process_priority(pid) {
-                        self.engine.record_saved_priority(id, orig.into());
+                let resolved_sets = self.resolve_cpu_sets(*core_tier);
+                let patch = ProcessControlPatch {
+                    priority: Some(PriorityClass::from(*priority)),
+                    cpu_sets: resolved_sets,
+                    affinity_mask: None,
+                    eco_qos: eco_qos.map(EcoQosState::from),
+                };
+                match apply_verified_controls(id.pid, id.creation_time_100ns, &patch) {
+                    Ok(saved) => {
+                        self.engine.confirm_restraint_enforced(
+                            id,
+                            *level,
+                            SavedProcessSnapshot {
+                                priority: PriorityTarget::from(saved.priority),
+                                default_cpu_sets: saved.default_cpu_sets,
+                                affinity_mask: saved.affinity_mask,
+                            },
+                            resolved_sets.is_some(),
+                            matches!(eco_qos, Some(EcoQosTarget::Enabled | EcoQosTarget::Disabled)),
+                        );
+                        DecisionOutcome::Applied
+                    }
+                    Err(SysError::PartialRollbackFailed {
+                        primary,
+                        rollback,
+                        saved,
+                        applied_cores,
+                        applied_eco,
+                    }) => {
+                        self.engine.record_partial_rollback_pending_restore(
+                            id,
+                            SavedProcessSnapshot {
+                                priority: PriorityTarget::from(saved.priority),
+                                default_cpu_sets: saved.default_cpu_sets,
+                                affinity_mask: saved.affinity_mask,
+                            },
+                            applied_cores,
+                            applied_eco,
+                        );
+                        DecisionOutcome::Failed(format!(
+                            "partial rollback failed (primary={primary}; rollback={rollback}); queued PendingRestore"
+                        ))
+                    }
+                    Err(err) => {
+                        self.engine.rollback_failed_restraint(id);
+                        self.classify_error(err, Some(id), decision.timestamp_unix_ms)
                     }
                 }
-                self.apply_process_controls(pid, Some(*priority), *core_tier, None, *eco_qos)
             }
             GovernorAction::RestoreProcess {
                 priority,
+                restore_cpu_sets,
+                restore_affinity_mask,
                 restore_cores_to_all,
                 restore_eco_qos,
             } => {
-                let Some(pid) = decision.pid else {
-                    return DecisionOutcome::Failed("missing PID".into());
+                let Some(id) = Self::resolve_identity(decision, snapshot) else {
+                    return DecisionOutcome::Failed("missing process identity".into());
                 };
-                let tier = restore_cores_to_all.then_some(CoreTierTarget::All);
-                let eco = restore_eco_qos.then_some(crate::config::EcoQosTarget::Default);
-                self.apply_process_controls(pid, Some(*priority), tier, None, eco)
+                let saved = SavedProcessState {
+                    priority: PriorityClass::from(*priority),
+                    default_cpu_sets: restore_cpu_sets.clone().unwrap_or_default(),
+                    affinity_mask: *restore_affinity_mask,
+                };
+                match restore_verified_controls(
+                    id.pid,
+                    id.creation_time_100ns,
+                    &saved,
+                    *restore_cores_to_all,
+                    *restore_eco_qos,
+                ) {
+                    Ok(()) => {
+                        self.engine.confirm_restore_completed(id);
+                        DecisionOutcome::Applied
+                    }
+                    Err(err) if err.is_identity_mismatch() => {
+                        self.engine.confirm_restore_completed(id);
+                        DecisionOutcome::IdentityMismatchSkipped
+                    }
+                    Err(err) => self.classify_error(err, Some(id), decision.timestamp_unix_ms),
+                }
             }
             GovernorAction::ApplyStaticRule {
                 priority,
@@ -160,118 +307,204 @@ impl GovernorRuntime {
                 affinity_mask,
                 eco_qos,
             } => {
-                let Some(pid) = decision.pid else {
-                    return DecisionOutcome::Failed("missing PID".into());
+                let Some(id) = Self::resolve_identity(decision, snapshot) else {
+                    return DecisionOutcome::Failed("missing process identity".into());
                 };
-                self.apply_process_controls(pid, *priority, *core_tier, *affinity_mask, *eco_qos)
+                let rule_name = match &decision.source {
+                    RuleSource::StaticRule(n) => n.clone(),
+                    _ => String::from("static"),
+                };
+                let cpu_sets = self.resolve_cpu_sets(*core_tier);
+                let patch = ProcessControlPatch {
+                    priority: priority.map(PriorityClass::from),
+                    cpu_sets,
+                    affinity_mask: *affinity_mask,
+                    eco_qos: eco_qos.map(EcoQosState::from),
+                };
+                let is_throttling = matches!(
+                    priority,
+                    Some(PriorityTarget::Idle | PriorityTarget::BelowNormal)
+                ) || matches!(eco_qos, Some(EcoQosTarget::Enabled))
+                    || matches!(
+                        core_tier,
+                        Some(CoreTierTarget::Efficiency | CoreTierTarget::BackgroundPool)
+                    )
+                    || affinity_mask.is_some();
+                match apply_verified_controls(id.pid, id.creation_time_100ns, &patch) {
+                    Ok(saved) => {
+                        self.engine.confirm_static_rule_enforced(
+                            id,
+                            rule_name,
+                            SavedProcessSnapshot {
+                                priority: PriorityTarget::from(saved.priority),
+                                default_cpu_sets: saved.default_cpu_sets,
+                                affinity_mask: saved.affinity_mask,
+                            },
+                            cpu_sets.is_some(),
+                            matches!(eco_qos, Some(EcoQosTarget::Enabled | EcoQosTarget::Disabled)),
+                            is_throttling,
+                        );
+                        DecisionOutcome::Applied
+                    }
+                    Err(SysError::PartialRollbackFailed {
+                        primary,
+                        rollback,
+                        saved,
+                        applied_cores,
+                        applied_eco,
+                    }) => {
+                        self.engine.record_partial_rollback_pending_restore(
+                            id,
+                            SavedProcessSnapshot {
+                                priority: PriorityTarget::from(saved.priority),
+                                default_cpu_sets: saved.default_cpu_sets,
+                                affinity_mask: saved.affinity_mask,
+                            },
+                            applied_cores,
+                            applied_eco,
+                        );
+                        DecisionOutcome::Failed(format!(
+                            "partial rollback failed (primary={primary}; rollback={rollback}); queued PendingRestore"
+                        ))
+                    }
+                    Err(err) => self.classify_error(err, Some(id), decision.timestamp_unix_ms),
+                }
             }
             GovernorAction::TrimWorkingSet { .. } => {
-                let Some(pid) = decision.pid else {
-                    return DecisionOutcome::Failed("missing PID".into());
+                let Some(id) = Self::resolve_identity(decision, snapshot) else {
+                    return DecisionOutcome::Failed("missing process identity".into());
                 };
-                trim_process_working_set(pid)
+                match trim_verified_working_set(id.pid, id.creation_time_100ns) {
+                    Ok(()) => {
+                        self.engine
+                            .confirm_trim_enforced(id, decision.timestamp_unix_ms);
+                        DecisionOutcome::Applied
+                    }
+                    Err(err) => self.classify_error(err, Some(id), decision.timestamp_unix_ms),
+                }
             }
             GovernorAction::SwitchPowerPlan { preset, .. } => {
-                if let Ok(current) = get_active_power_scheme() {
-                    self.engine.record_saved_power_scheme(current.to_string());
-                }
-                match preset.to_guid() {
+                // B6: NEVER switch active Windows Power Plan unless a verified rollback GUID is captured!
+                let prev_guid = match self.engine.saved_power_scheme_guid() {
+                    Some(existing) => existing.to_string(),
+                    None => match get_active_power_scheme() {
+                        Ok(g) => g.to_string(),
+                        Err(err) => {
+                            return DecisionOutcome::Failed(format!(
+                                "aborted power-plan switch because original scheme could not be queried: {err}"
+                            ));
+                        }
+                    },
+                };
+                let profile_name = match &decision.source {
+                    RuleSource::PowerProfile(n) => n.clone(),
+                    _ => String::from("profile"),
+                };
+                let res: SysResult<()> = match preset.to_guid() {
                     Ok(guid) => set_active_power_scheme(&guid),
                     Err(err) => return DecisionOutcome::Failed(err.to_string()),
+                };
+                match res {
+                    Ok(()) => {
+                        self.engine.confirm_power_plan_enforced(profile_name, prev_guid);
+                        DecisionOutcome::Applied
+                    }
+                    Err(err) => self.classify_error(err, None, decision.timestamp_unix_ms),
                 }
             }
             GovernorAction::RestorePowerPlan { target_guid } => {
-                match PowerSchemeGuid::parse(target_guid) {
+                let res = match PowerSchemeGuid::parse(target_guid) {
                     Some(guid) => set_active_power_scheme(&guid),
                     None => {
                         return DecisionOutcome::Failed(format!(
                             "invalid saved power scheme GUID `{target_guid}`"
                         ));
                     }
-                }
-            }
-        };
-
-        match result {
-            Ok(()) => DecisionOutcome::Applied,
-            Err(err) if err.is_access_denied() => {
-                if let Some(pid) = decision.pid {
-                    if let Some(id) = find_process_identity(&snapshot.processes, pid) {
-                        self.engine
-                            .record_access_denied(id, decision.timestamp_unix_ms);
+                };
+                match res {
+                    Ok(()) => {
+                        self.engine.confirm_power_plan_restored();
+                        DecisionOutcome::Applied
                     }
+                    Err(err) => self.classify_error(err, None, decision.timestamp_unix_ms),
                 }
-                DecisionOutcome::AccessDeniedBackoff
             }
-            Err(err) => DecisionOutcome::Failed(err.to_string()),
+            GovernorAction::RefaultBackoff { .. } | GovernorAction::ReportDeadlockCycle { .. } => {
+                DecisionOutcome::DiagnosticOnly
+            }
         }
     }
 
-    fn execute_restore_only(&self, decision: &GovernorDecision) -> DecisionOutcome {
-        let result: SysResult<()> = match &decision.action {
+    fn execute_restore_only(&mut self, decision: &GovernorDecision) -> DecisionOutcome {
+        match &decision.action {
             GovernorAction::RestoreProcess {
                 priority,
+                restore_cpu_sets,
+                restore_affinity_mask,
                 restore_cores_to_all,
                 restore_eco_qos,
             } => {
-                let Some(pid) = decision.pid else {
-                    return DecisionOutcome::Failed("missing PID".into());
+                let Some(id) = decision.identity else {
+                    return DecisionOutcome::Failed("missing process identity".into());
                 };
-                let tier = restore_cores_to_all.then_some(CoreTierTarget::All);
-                let eco = restore_eco_qos.then_some(crate::config::EcoQosTarget::Default);
-                self.apply_process_controls(pid, Some(*priority), tier, None, eco)
+                let saved = SavedProcessState {
+                    priority: PriorityClass::from(*priority),
+                    default_cpu_sets: restore_cpu_sets.clone().unwrap_or_default(),
+                    affinity_mask: *restore_affinity_mask,
+                };
+                match restore_verified_controls(
+                    id.pid,
+                    id.creation_time_100ns,
+                    &saved,
+                    *restore_cores_to_all,
+                    *restore_eco_qos,
+                ) {
+                    Ok(()) => {
+                        self.engine.confirm_restore_completed(id);
+                        DecisionOutcome::Applied
+                    }
+                    Err(err) if err.is_identity_mismatch() => {
+                        self.engine.confirm_restore_completed(id);
+                        DecisionOutcome::IdentityMismatchSkipped
+                    }
+                    Err(err) if err.is_access_denied() => DecisionOutcome::AccessDeniedBackoff,
+                    Err(err) => DecisionOutcome::Failed(err.to_string()),
+                }
             }
             GovernorAction::RestorePowerPlan { target_guid } => {
                 match PowerSchemeGuid::parse(target_guid) {
-                    Some(guid) => set_active_power_scheme(&guid),
-                    None => {
-                        return DecisionOutcome::Failed(format!(
-                            "invalid saved power scheme GUID `{target_guid}`"
-                        ));
-                    }
+                    Some(guid) => match set_active_power_scheme(&guid) {
+                        Ok(()) => {
+                            self.engine.confirm_power_plan_restored();
+                            DecisionOutcome::Applied
+                        }
+                        Err(err) if err.is_access_denied() => DecisionOutcome::AccessDeniedBackoff,
+                        Err(err) => DecisionOutcome::Failed(err.to_string()),
+                    },
+                    None => DecisionOutcome::Failed(format!(
+                        "invalid saved power scheme GUID `{target_guid}`"
+                    )),
                 }
             }
-            _ => Ok(()),
-        };
-
-        match result {
-            Ok(()) => DecisionOutcome::Applied,
-            Err(err) if err.is_access_denied() => DecisionOutcome::AccessDeniedBackoff,
-            Err(err) => DecisionOutcome::Failed(err.to_string()),
+            _ => DecisionOutcome::Applied,
         }
     }
 
-    fn apply_process_controls(
-        &self,
-        pid: u32,
-        priority: Option<crate::config::PriorityTarget>,
-        core_tier: Option<CoreTierTarget>,
-        affinity_mask: Option<usize>,
-        eco_qos: Option<crate::config::EcoQosTarget>,
-    ) -> SysResult<()> {
-        if let Some(p) = priority {
-            set_process_priority(pid, PriorityClass::from(p))?;
+    fn classify_error(
+        &mut self,
+        err: taskgov_sys::SysError,
+        id: Option<ProcessIdentity>,
+        now_ms: u64,
+    ) -> DecisionOutcome {
+        if err.is_identity_mismatch() {
+            return DecisionOutcome::IdentityMismatchSkipped;
         }
-        if let Some(tier) = core_tier {
-            match tier {
-                CoreTierTarget::Efficiency if !self.e_core_ids.is_empty() => {
-                    set_process_default_cpu_sets(pid, &self.e_core_ids)?;
-                }
-                CoreTierTarget::Performance if !self.p_core_ids.is_empty() => {
-                    set_process_default_cpu_sets(pid, &self.p_core_ids)?;
-                }
-                CoreTierTarget::All => {
-                    set_process_default_cpu_sets(pid, &[])?;
-                }
-                _ => {}
+        if err.is_access_denied() {
+            if let Some(proc_id) = id {
+                self.engine.record_access_denied(proc_id, now_ms);
             }
+            return DecisionOutcome::AccessDeniedBackoff;
         }
-        if let Some(mask) = affinity_mask {
-            set_process_affinity_mask(pid, mask)?;
-        }
-        if let Some(eco) = eco_qos {
-            set_process_eco_qos(pid, EcoQosState::from(eco))?;
-        }
-        Ok(())
+        DecisionOutcome::Failed(err.to_string())
     }
 }

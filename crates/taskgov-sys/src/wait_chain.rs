@@ -105,17 +105,38 @@ fn wct_object_status_name(val: i32) -> &'static str {
     }
 }
 
-/// Queries the wait chain for `tid` using an open [`OwnedWctSession`].
+/// Queries the full wait chain for `tid` (including out-of-proc COM & CS; for deep `wtm inspect`).
 pub fn query_thread_wait_chain(
     session: &OwnedWctSession,
     tid: u32,
+) -> SysResult<RawWaitChainReport> {
+    query_thread_wait_chain_with_flags(
+        session,
+        tid,
+        WCT_OUT_OF_PROC_FLAG | WCT_OUT_OF_PROC_COM_FLAG | WCT_OUT_OF_PROC_CS_FLAG,
+    )
+}
+
+/// Fast, non-COM cross-process Wait Chain Traversal (`WCT_OUT_OF_PROC_FLAG` only).
+///
+/// Traces kernel Mutex, ALPC, SendMessage, ThreadWait, and ProcessWait chains across
+/// processes without synchronous cross-process COM RPC calls that can stall under 100% CPU.
+pub fn query_thread_wait_chain_fast(
+    session: &OwnedWctSession,
+    tid: u32,
+) -> SysResult<RawWaitChainReport> {
+    query_thread_wait_chain_with_flags(session, tid, WCT_OUT_OF_PROC_FLAG)
+}
+
+fn query_thread_wait_chain_with_flags(
+    session: &OwnedWctSession,
+    tid: u32,
+    flags: u32,
 ) -> SysResult<RawWaitChainReport> {
     let mut node_count: u32 = WCT_MAX_NODE_COUNT;
     let mut nodes: [MaybeUninit<WAITCHAIN_NODE_INFO>; 16] =
         unsafe { MaybeUninit::uninit().assume_init() };
     let mut is_cycle: BOOL = 0;
-
-    let flags = WCT_OUT_OF_PROC_FLAG | WCT_OUT_OF_PROC_COM_FLAG | WCT_OUT_OF_PROC_CS_FLAG;
 
     let ok = unsafe {
         GetThreadWaitChain(

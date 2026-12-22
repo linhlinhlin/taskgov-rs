@@ -1,0 +1,40 @@
+name: TaskGov-RS Deterministic CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust Stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Cargo Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Clippy (-D warnings, all targets)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Workspace Tests (Unit + Arch DAG/LOC + Formal BFS + 5000-tick DST + Contracts + Live Win32)
+        run: cargo test --workspace -- --nocapture
+
+      - name: Build release-fast binary
+        run: cargo build --profile release-fast --bin wtm
+
+      - name: Smoke Test CLI
+        run: |
+          .\target\release-fast\wtm.exe topology --json | Out-Null
+          .\target\release-fast\wtm.exe config show --json | Out-Null
+          .\target\release-fast\wtm.exe service status --json | Out-Null

@@ -88,8 +88,11 @@ impl From<PriorityClass> for PriorityTarget {
 pub enum CoreTierTarget {
     /// Route process to E-cores on hybrid CPUs (soft hint via `SetProcessDefaultCpuSets`).
     Efficiency,
-    /// Route process to P-cores on hybrid CPUs (soft hint via `SetProcessDefaultCpuSets`).
+    /// Route process to P-cores / interactive reserve core via `SetProcessDefaultCpuSets`.
     Performance,
+    /// Hardware-universal background compute pool: E-cores on hybrid CPUs OR C-1 physical
+    /// cores on uniform multi-core SMT CPUs (keeping one complete physical core isolated).
+    BackgroundPool,
     /// Clear default CPU Sets and let Windows schedule across all cores.
     All,
 }
@@ -165,10 +168,28 @@ pub struct ProBalanceConfig {
     pub target_priority: PriorityTarget,
     /// On hybrid CPUs (P/E-cores), steer restrained background hogs onto E-cores via CPU Sets.
     pub assign_efficiency_cores: bool,
+    /// On uniform multi-core SMT CPUs (no E-cores), reserve one complete physical core (all
+    /// SMT siblings) for interactive latency and steer restrained hogs onto the C-1 pool.
+    pub enable_smt_reserve_on_uniform: bool,
     /// Enable Windows EcoQoS (Efficiency Mode) while restrained.
     pub enable_eco_qos: bool,
     /// Protect all processes sharing the foreground window's executable name (e.g. Chrome/VS Code).
     pub protect_foreground_app_group: bool,
+    /// Protect interactive child processes spawned under the foreground window root
+    /// (unless explicitly matched by a background compiler/encoder static rule).
+    pub protect_foreground_subtree: bool,
+    /// Enable live Wait-Chain Traversal Userspace Priority Inheritance (uPIP-WCT):
+    /// exempt and immediately restore any background process transitively blocking foreground.
+    pub enable_wct_priority_inheritance: bool,
+    /// Bounded sticky exemption lease (seconds) granted after WCT detects a foreground blocker,
+    /// preventing discrete-polling priority-inversion chattering between consecutive lock holds.
+    pub upip_lease_secs: u64,
+    /// Enable online Adaptive Conformal Inference (ACI) latency gating: cap restraint at
+    /// L1 (Priority-Only) when dispatch jitter stays within `latency_budget_ms`, escalating
+    /// to L2/L3 (Core Pool + EcoQoS) only under verified scheduler latency pressure.
+    pub enable_conformal_gating: bool,
+    /// Conformal upper tail latency budget in milliseconds (default: 2.0 ms).
+    pub latency_budget_ms: f64,
 }
 
 impl Default for ProBalanceConfig {
@@ -182,13 +203,19 @@ impl Default for ProBalanceConfig {
             release_ticks: 3,
             target_priority: PriorityTarget::BelowNormal,
             assign_efficiency_cores: true,
+            enable_smt_reserve_on_uniform: true,
             enable_eco_qos: true,
             protect_foreground_app_group: true,
+            protect_foreground_subtree: true,
+            enable_wct_priority_inheritance: true,
+            upip_lease_secs: 5,
+            enable_conformal_gating: true,
+            latency_budget_ms: 2.0,
         }
     }
 }
 
-/// Conditional working-set trimming policy (SmartTrim-inspired).
+/// Conditional working-set trimming policy (Refault-Aware SmartTrim v2).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub struct MemoryGuardConfig {
@@ -201,6 +228,12 @@ pub struct MemoryGuardConfig {
     pub max_process_cpu_percent: f32,
     /// Minimum seconds between trims of the same process to prevent page-fault thrashing.
     pub cooldown_secs: u64,
+    /// Post-trim page-fault rate (faults/sec) threshold that triggers exponential refault backoff.
+    pub refault_rate_threshold_per_sec: f64,
+    /// Observation window (seconds) after trimming during which refault spikes are monitored.
+    pub refault_watch_window_secs: u64,
+    /// Maximum exponential backoff multiplier applied to `cooldown_secs` after refault storms.
+    pub max_backoff_multiplier: u32,
 }
 
 impl Default for MemoryGuardConfig {
@@ -211,6 +244,9 @@ impl Default for MemoryGuardConfig {
             min_process_rss_mib: 256,
             max_process_cpu_percent: 2.0,
             cooldown_secs: 120,
+            refault_rate_threshold_per_sec: 500.0,
+            refault_watch_window_secs: 15,
+            max_backoff_multiplier: 16,
         }
     }
 }
@@ -388,14 +424,26 @@ impl GovernorConfig {
                 "sample_interval_ms must be >= 100ms".into(),
             ));
         }
-        if !(1.0..=100.0).contains(&self.probalance.cpu_threshold_percent) {
+        if !self.probalance.cpu_threshold_percent.is_finite()
+            || !(1.0..=100.0).contains(&self.probalance.cpu_threshold_percent)
+        {
             return Err(PolicyError::Validation(
-                "probalance.cpu_threshold_percent must be between 1.0 and 100.0".into(),
+                "probalance.cpu_threshold_percent must be finite between 1.0 and 100.0".into(),
             ));
         }
-        if self.probalance.release_cpu_percent >= self.probalance.cpu_threshold_percent {
+        if !self.probalance.release_cpu_percent.is_finite()
+            || self.probalance.release_cpu_percent < 0.0
+            || self.probalance.release_cpu_percent >= self.probalance.cpu_threshold_percent
+        {
             return Err(PolicyError::Validation(
-                "probalance.release_cpu_percent must be strictly less than cpu_threshold_percent (hysteresis required)".into(),
+                "probalance.release_cpu_percent must be finite, >= 0, and strictly less than cpu_threshold_percent (hysteresis required)".into(),
+            ));
+        }
+        if !self.probalance.latency_budget_ms.is_finite()
+            || self.probalance.latency_budget_ms <= 0.0
+        {
+            return Err(PolicyError::Validation(
+                "probalance.latency_budget_ms must be finite and > 0.0".into(),
             ));
         }
         if self.probalance.sustain_ticks == 0 || self.probalance.release_ticks == 0 {
@@ -403,9 +451,26 @@ impl GovernorConfig {
                 "probalance.sustain_ticks and release_ticks must be >= 1".into(),
             ));
         }
+        if !(1..=60).contains(&self.probalance.upip_lease_secs) {
+            return Err(PolicyError::Validation(
+                "probalance.upip_lease_secs must be between 1 and 60 seconds".into(),
+            ));
+        }
         if self.memory_guard.system_memory_threshold_percent > 100 {
             return Err(PolicyError::Validation(
                 "memory_guard.system_memory_threshold_percent must be <= 100".into(),
+            ));
+        }
+        if !self.memory_guard.refault_rate_threshold_per_sec.is_finite()
+            || self.memory_guard.refault_rate_threshold_per_sec < 0.0
+        {
+            return Err(PolicyError::Validation(
+                "memory_guard.refault_rate_threshold_per_sec must be finite and >= 0".into(),
+            ));
+        }
+        if self.memory_guard.max_backoff_multiplier == 0 {
+            return Err(PolicyError::Validation(
+                "memory_guard.max_backoff_multiplier must be >= 1".into(),
             ));
         }
         for profile in &self.power_profiles {
