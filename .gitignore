@@ -1,0 +1,14 @@
+# Cargo build artifacts & debug symbols
+/target/
+**/*.rs.bk
+*.pdb
+
+# Generated benchmark / runtime outputs
+bench_results.json
+*.log
+
+# OS / IDE metadata
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/

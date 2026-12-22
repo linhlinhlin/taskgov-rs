@@ -1,0 +1,74 @@
+dry_run: true
+sample_interval_ms: 1000
+access_denied_backoff_secs: 60
+denylist:
+- System
+- System Idle Process
+- Registry
+- Memory Compression
+- smss.exe
+- csrss.exe
+- wininit.exe
+- winlogon.exe
+- services.exe
+- lsass.exe
+- svchost.exe
+- dwm.exe
+- audiodg.exe
+- explorer.exe
+- MsMpEng.exe
+- NisSrv.exe
+- SecurityHealthService.exe
+- wtm.exe
+- taskgov.exe
+probalance:
+  enabled: true
+  cpu_threshold_percent: 20.0
+  system_cpu_trigger_percent: 45.0
+  sustain_ticks: 2
+  release_cpu_percent: 10.0
+  release_ticks: 3
+  target_priority: below-normal
+  assign_efficiency_cores: true
+  enable_eco_qos: true
+  protect_foreground_app_group: true
+memory_guard:
+  enabled: true
+  system_memory_threshold_percent: 85
+  min_process_rss_mib: 256
+  max_process_cpu_percent: 2.0
+  cooldown_secs: 120
+power_profiles:
+- name: Heavy Build & Media Encoding
+  process_names:
+  - rustc.exe
+  - cargo.exe
+  - ffmpeg.exe
+  - HandBrakeCLI.exe
+  power_plan: high-performance
+  min_cpu_percent: 15.0
+rules:
+- name: Background Compilers & Encoders -> E-Cores + EcoQoS
+  match_names:
+  - rustc.exe
+  - cargo.exe
+  - clang*.exe
+  - cl.exe
+  - ffmpeg.exe
+  priority: below-normal
+  core_tier: efficiency
+  affinity_mask: null
+  eco_qos: enabled
+  exempt_from_probalance: false
+  exempt_from_trim: false
+- name: Interactive Editors & Terminals -> Exempt from Restraint
+  match_names:
+  - Code.exe
+  - WindowsTerminal.exe
+  - Antigravity.exe
+  priority: null
+  core_tier: performance
+  affinity_mask: null
+  eco_qos: disabled
+  exempt_from_probalance: true
+  exempt_from_trim: true

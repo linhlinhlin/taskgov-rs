@@ -1,0 +1,11 @@
+[package]
+name = "taskgov-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Safe Rust telemetry collector, process tree, and fixed-size ring buffer for TaskGov-RS"
+
+[dependencies]
+serde.workspace = true
+thiserror.workspace = true
+taskgov-sys = { path = "../taskgov-sys" }

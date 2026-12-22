@@ -1,0 +1,20 @@
+[package]
+name = "taskgov-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "CLI diagnostics tool (wtm) for TaskGov-RS"
+
+[[bin]]
+name = "wtm"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+crossterm.workspace = true
+ratatui.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+taskgov-core = { path = "../taskgov-core" }
+taskgov-policy = { path = "../taskgov-policy" }
+taskgov-sys = { path = "../taskgov-sys" }

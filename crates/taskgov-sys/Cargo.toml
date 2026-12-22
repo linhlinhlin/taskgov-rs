@@ -1,0 +1,10 @@
+[package]
+name = "taskgov-sys"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "Isolated unsafe Win32/NT API bindings with RAII handle wrappers for TaskGov-RS"
+
+[dependencies]
+thiserror.workspace = true
+windows-sys.workspace = true

@@ -1,0 +1,224 @@
+//! Process, thread, image path, and foreground window inspection via NT & Win32 APIs.
+
+use core::ffi::c_void;
+use core::slice;
+use windows_sys::Win32::System::Threading::{
+    QueryFullProcessImageNameW, PROCESS_QUERY_LIMITED_INFORMATION,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{GetForegroundWindow, GetWindowThreadProcessId};
+
+use crate::handle::OwnedHandle;
+use crate::nt_types::{
+    NtQuerySystemInformation, SystemProcessInformation, SystemThreadInformation,
+    STATUS_INFO_LENGTH_MISMATCH, STATUS_SUCCESS, SYSTEM_PROCESS_INFORMATION_CLASS,
+};
+use crate::{SysError, SysResult};
+
+/// Raw per-thread telemetry decoded from `SYSTEM_THREAD_INFORMATION`.
+#[derive(Debug, Clone)]
+pub struct RawThreadEntry {
+    pub tid: u32,
+    pub pid: u32,
+    pub kernel_time_100ns: u64,
+    pub user_time_100ns: u64,
+    pub create_time_100ns: i64,
+    pub priority: i32,
+    pub base_priority: i32,
+    pub context_switches: u32,
+    pub thread_state: u32,
+    pub wait_reason: u32,
+}
+
+/// Raw per-process telemetry decoded from `SYSTEM_PROCESS_INFORMATION`.
+#[derive(Debug, Clone)]
+pub struct RawProcessEntry {
+    pub pid: u32,
+    pub parent_pid: u32,
+    pub name: String,
+    pub create_time_100ns: i64,
+    pub kernel_time_100ns: u64,
+    pub user_time_100ns: u64,
+    pub cycle_time: u64,
+    pub base_priority: i32,
+    pub session_id: u32,
+    pub handle_count: u32,
+    pub thread_count: u32,
+    pub working_set_bytes: u64,
+    pub peak_working_set_bytes: u64,
+    pub private_bytes: u64,
+    pub page_fault_count: u32,
+    pub read_ops: u64,
+    pub write_ops: u64,
+    pub read_bytes: u64,
+    pub write_bytes: u64,
+    pub threads: Vec<RawThreadEntry>,
+}
+
+/// Queries all running processes and their threads in a single `NtQuerySystemInformation` call.
+///
+/// Reuses a caller-provided scratch buffer to avoid repeated heap allocations on every
+/// 1-second sampling tick.
+pub fn query_processes_and_threads(scratch: &mut Vec<u8>) -> SysResult<Vec<RawProcessEntry>> {
+    query_processes_with_options(scratch, true)
+}
+
+/// Queries all running processes in a single `NtQuerySystemInformation` call, optionally
+/// skipping per-thread decoding when only process-level telemetry is needed (`watch` / governor).
+pub fn query_processes_with_options(
+    scratch: &mut Vec<u8>,
+    include_threads: bool,
+) -> SysResult<Vec<RawProcessEntry>> {
+    if scratch.len() < 512 * 1024 {
+        scratch.resize(512 * 1024, 0);
+    }
+
+    loop {
+        let mut return_len: u32 = 0;
+        let status = unsafe {
+            NtQuerySystemInformation(
+                SYSTEM_PROCESS_INFORMATION_CLASS,
+                scratch.as_mut_ptr() as *mut c_void,
+                scratch.len() as u32,
+                &mut return_len,
+            )
+        };
+
+        if status == STATUS_INFO_LENGTH_MISMATCH {
+            let next_size = (return_len as usize)
+                .saturating_add(128 * 1024)
+                .max(scratch.len().saturating_mul(2));
+            scratch.resize(next_size, 0);
+            continue;
+        }
+
+        if status != STATUS_SUCCESS {
+            return Err(SysError::NtStatus {
+                api: "NtQuerySystemInformation(SystemProcessInformation)",
+                status,
+            });
+        }
+
+        break;
+    }
+
+    let mut processes = Vec::with_capacity(256);
+    let mut offset: usize = 0;
+    let buf_len = scratch.len();
+
+    while offset + core::mem::size_of::<SystemProcessInformation>() <= buf_len {
+        let info = unsafe {
+            &*(scratch.as_ptr().add(offset) as *const SystemProcessInformation)
+        };
+
+        let pid = info.unique_process_id as u32;
+        let parent_pid = info.inherited_from_unique_process_id as u32;
+
+        let name = if pid == 0 {
+            "System Idle Process".to_string()
+        } else if !info.image_name.buffer.is_null() && info.image_name.length > 0 {
+            let wchar_len = (info.image_name.length / 2) as usize;
+            let wide = unsafe { slice::from_raw_parts(info.image_name.buffer, wchar_len) };
+            String::from_utf16_lossy(wide)
+        } else {
+            format!("PID {pid}")
+        };
+
+        let thread_count = info.number_of_threads;
+        let threads = if include_threads {
+            let threads_offset = offset + core::mem::size_of::<SystemProcessInformation>();
+            let thread_struct_size = core::mem::size_of::<SystemThreadInformation>();
+            let mut list = Vec::with_capacity(thread_count as usize);
+
+            for i in 0..(thread_count as usize) {
+                let t_off = threads_offset + i * thread_struct_size;
+                if t_off + thread_struct_size > buf_len {
+                    break;
+                }
+                let t =
+                    unsafe { &*(scratch.as_ptr().add(t_off) as *const SystemThreadInformation) };
+                list.push(RawThreadEntry {
+                    tid: t.client_id.unique_thread as u32,
+                    pid: t.client_id.unique_process as u32,
+                    kernel_time_100ns: t.kernel_time.max(0) as u64,
+                    user_time_100ns: t.user_time.max(0) as u64,
+                    create_time_100ns: t.create_time,
+                    priority: t.priority,
+                    base_priority: t.base_priority,
+                    context_switches: t.context_switches,
+                    thread_state: t.thread_state,
+                    wait_reason: t.wait_reason,
+                });
+            }
+            list
+        } else {
+            Vec::new()
+        };
+
+        processes.push(RawProcessEntry {
+            pid,
+            parent_pid,
+            name,
+            create_time_100ns: info.create_time,
+            kernel_time_100ns: info.kernel_time.max(0) as u64,
+            user_time_100ns: info.user_time.max(0) as u64,
+            cycle_time: info.cycle_time,
+            base_priority: info.base_priority,
+            session_id: info.session_id,
+            handle_count: info.handle_count,
+            thread_count,
+            working_set_bytes: info.working_set_size as u64,
+            peak_working_set_bytes: info.peak_working_set_size as u64,
+            private_bytes: info.pagefile_usage as u64,
+            page_fault_count: info.page_fault_count,
+            read_ops: info.read_operation_count.max(0) as u64,
+            write_ops: info.write_operation_count.max(0) as u64,
+            read_bytes: info.read_transfer_count.max(0) as u64,
+            write_bytes: info.write_transfer_count.max(0) as u64,
+            threads,
+        });
+
+        if info.next_entry_offset == 0 {
+            break;
+        }
+        offset = offset.saturating_add(info.next_entry_offset as usize);
+    }
+
+    Ok(processes)
+}
+
+/// Queries the full Win32 executable path for a PID using `PROCESS_QUERY_LIMITED_INFORMATION`.
+///
+/// Returns `None` for kernel/idle processes or protected processes where access is denied.
+pub fn query_process_image_path(pid: u32) -> Option<String> {
+    if pid == 0 || pid == 4 {
+        return None;
+    }
+
+    let handle = OwnedHandle::open_process(pid, PROCESS_QUERY_LIMITED_INFORMATION).ok()?;
+    let mut buf = [0u16; 1024];
+    let mut len = buf.len() as u32;
+
+    let ok = unsafe { QueryFullProcessImageNameW(handle.as_raw(), 0, buf.as_mut_ptr(), &mut len) };
+    if ok == 0 || len == 0 {
+        return None;
+    }
+
+    Some(String::from_utf16_lossy(&buf[..len as usize]))
+}
+
+/// Returns the PID owning the currently active foreground window, if any.
+pub fn get_foreground_pid() -> Option<u32> {
+    let hwnd = unsafe { GetForegroundWindow() };
+    if hwnd.is_null() {
+        return None;
+    }
+    let mut pid: u32 = 0;
+    unsafe {
+        GetWindowThreadProcessId(hwnd, &mut pid);
+    }
+    if pid == 0 {
+        None
+    } else {
+        Some(pid)
+    }
+}
