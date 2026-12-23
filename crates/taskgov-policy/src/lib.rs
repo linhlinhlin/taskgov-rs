@@ -9,6 +9,7 @@ mod engine_subsystems;
 pub mod executor;
 pub mod fsm;
 pub mod manual;
+mod manual_ext;
 
 pub use config::{
     wildcard_match_ci, ConfigFormat, CoreTierTarget, EcoQosTarget, GovernorConfig,

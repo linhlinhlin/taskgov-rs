@@ -66,6 +66,96 @@ pub(super) fn draw_nav_icon(ops: &mut Vec<DrawOp>, view: GuiView, x: i32, y: i32
                 width: 1.2,
             });
         }
+        GuiView::WaitChains => {
+            // Interlocking thread wait-chain link nodes (top-left -> center -> bottom-right)
+            ops.push(DrawOp::CircleAa {
+                cx: fx + 3.0,
+                cy: fy + 3.2,
+                r: 2.0,
+                fill: None,
+                stroke: Some(color),
+                stroke_w: 1.35,
+            });
+            ops.push(DrawOp::CircleAa {
+                cx: fx + 11.0,
+                cy: fy + 7.0,
+                r: 2.0,
+                fill: None,
+                stroke: Some(color),
+                stroke_w: 1.35,
+            });
+            ops.push(DrawOp::CircleAa {
+                cx: fx + 3.0,
+                cy: fy + 10.8,
+                r: 2.0,
+                fill: None,
+                stroke: Some(color),
+                stroke_w: 1.35,
+            });
+            ops.push(DrawOp::PolylineAa {
+                points: vec![(fx + 4.9, fy + 4.0), (fx + 9.0, fy + 6.1)],
+                color,
+                width: 1.3,
+            });
+            ops.push(DrawOp::PolylineAa {
+                points: vec![(fx + 9.0, fy + 7.9), (fx + 4.9, fy + 10.0)],
+                color,
+                width: 1.3,
+            });
+        }
+        GuiView::Startup => {
+            // Clean upward launch arrow emerging from a baseline
+            ops.push(DrawOp::PolylineAa {
+                points: vec![(fx + 7.0, fy + 10.5), (fx + 7.0, fy + 2.2)],
+                color,
+                width: 1.4,
+            });
+            ops.push(DrawOp::PolylineAa {
+                points: vec![
+                    (fx + 3.6, fy + 5.6),
+                    (fx + 7.0, fy + 2.0),
+                    (fx + 10.4, fy + 5.6),
+                ],
+                color,
+                width: 1.4,
+            });
+            ops.push(DrawOp::PolylineAa {
+                points: vec![(fx + 2.5, fy + 12.4), (fx + 11.5, fy + 12.4)],
+                color,
+                width: 1.35,
+            });
+        }
+        GuiView::Services => {
+            // Precision system service ring with cardinal teeth
+            ops.push(DrawOp::CircleAa {
+                cx: fx + 7.0,
+                cy: fy + 7.0,
+                r: 3.4,
+                fill: None,
+                stroke: Some(color),
+                stroke_w: 1.35,
+            });
+            ops.push(DrawOp::CircleAa {
+                cx: fx + 7.0,
+                cy: fy + 7.0,
+                r: 1.1,
+                fill: Some(color),
+                stroke: None,
+                stroke_w: 1.0,
+            });
+            for (x1, y1, x2, y2) in [
+                (7.0, 1.4, 7.0, 3.2),
+                (7.0, 10.8, 7.0, 12.6),
+                (1.4, 7.0, 3.2, 7.0),
+                (10.8, 7.0, 12.6, 7.0),
+            ] {
+                ops.push(DrawOp::PolylineAa {
+                    points: vec![(fx + x1, fy + y1), (fx + x2, fy + y2)],
+                    color,
+                    width: 1.35,
+                });
+            }
+        }
         GuiView::Activity => {
             // Minimalist architectural shield + interior verification check
             ops.push(DrawOp::PolylineAa {

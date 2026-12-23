@@ -221,16 +221,16 @@ impl GuiApp {
         if collapsed {
             ops.push(DrawOp::Line {
                 x1: 20,
-                y1: 248,
+                y1: 212,
                 x2: sw - 20,
-                y2: 248,
+                y2: 212,
                 color: pal.border_subtle,
             });
         } else {
             push_text(
                 ops,
                 20,
-                102,
+                94,
                 sw - 36,
                 16,
                 t.nav_section_monitor,
@@ -243,7 +243,7 @@ impl GuiApp {
             push_text(
                 ops,
                 20,
-                240,
+                208,
                 sw - 36,
                 16,
                 t.nav_section_system,
@@ -260,8 +260,8 @@ impl GuiApp {
             x: 12,
             y: pill_y,
             w: sw - 24,
-            h: 32,
-            radius: 8,
+            h: 26,
+            radius: 7,
             fill: Some(pal.bg_elevated),
             stroke: None,
         });
@@ -281,8 +281,8 @@ impl GuiApp {
                     x: 12,
                     y: ny,
                     w: sw - 24,
-                    h: 32,
-                    radius: 8,
+                    h: 26,
+                    radius: 7,
                     fill: Some(hcol),
                     stroke: None,
                 });
@@ -294,14 +294,14 @@ impl GuiApp {
                 pal.ink_muted
             };
             let ix = if collapsed { (sw - 14) / 2 } else { 22 };
-            draw_nav_icon(ops, view, ix, ny + 9, icon_col);
+            draw_nav_icon(ops, view, ix, ny + 6, icon_col);
             if !collapsed {
                 push_text(
                     ops,
                     44,
-                    ny + 6,
+                    ny + 4,
                     sw - 96,
-                    20,
+                    18,
                     view_label(view, self.prefs.locale),
                     if active || hovered {
                         pal.ink_primary
@@ -310,14 +310,14 @@ impl GuiApp {
                     },
                     active,
                     false,
-                    FontTier::Body,
+                    FontTier::Small,
                     false,
                 );
                 if view == GuiView::Activity && decisions_len > 0 {
                     push_text(
                         ops,
                         sw - 54,
-                        ny + 7,
+                        ny + 4,
                         34,
                         18,
                         &decisions_len.to_string(),
@@ -331,12 +331,33 @@ impl GuiApp {
                     push_text(
                         ops,
                         sw - 54,
-                        ny + 7,
+                        ny + 4,
                         34,
                         18,
                         &self.filtered_ports().len().to_string(),
                         pal.ink_muted,
                         false,
+                        true,
+                        FontTier::Small,
+                        true,
+                    );
+                } else if view == GuiView::WaitChains
+                    && !self.snapshot.wct_dependency.deadlock_cycle_pids.is_empty()
+                {
+                    push_text(
+                        ops,
+                        sw - 54,
+                        ny + 4,
+                        34,
+                        18,
+                        &self
+                            .snapshot
+                            .wct_dependency
+                            .deadlock_cycle_pids
+                            .len()
+                            .to_string(),
+                        pal.signal_red,
+                        true,
                         true,
                         FontTier::Small,
                         true,
@@ -347,15 +368,15 @@ impl GuiApp {
                 x: 12,
                 y: ny,
                 w: sw - 24,
-                h: 32,
+                h: 26,
                 target: HitTarget::SelectView(view),
             });
         }
 
         // 4. Live Governor Pulse Card (real-time telemetry card tucked cleanly near sidebar bottom).
         if !collapsed && h >= 620 {
-            let card_y = h - 220;
-            let card_h = 102;
+            let card_y = h - 210;
+            let card_h = 96;
             ops.push(DrawOp::RoundRect {
                 x: 12,
                 y: card_y,

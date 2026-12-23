@@ -197,7 +197,7 @@ function Install-AtomicBinary {
         Assert-HttpsUrl -Url $Url
         $want = Resolve-ExpectedSha256 -Explicit $ExpectedSha -SumsText $SumsContent -Url $Url
         $req = [System.Net.HttpWebRequest]::Create([Uri]$Url)
-        $req.UserAgent = "TaskGovInstallPs1/0.3.0"
+        $req.UserAgent = "TaskGovInstallPs1/0.9.0"
         $resp = $req.GetResponse()
         try {
             if ($resp.ResponseUri.Scheme -ne "https") {
@@ -321,7 +321,7 @@ foreach ($lnkDir in @($startMenu, $desktopDir)) {
 $uninstKey = "HKCU:\Software\Microsoft\Windows\CurrentVersion\Uninstall\TaskGov"
 New-Item -Path $uninstKey -Force | Out-Null
 Set-ItemProperty -Path $uninstKey -Name "DisplayName" -Value "TaskGov"
-Set-ItemProperty -Path $uninstKey -Name "DisplayVersion" -Value "0.3.0"
+Set-ItemProperty -Path $uninstKey -Name "DisplayVersion" -Value "0.9.0"
 Set-ItemProperty -Path $uninstKey -Name "Publisher" -Value "TaskGov-RS"
 Set-ItemProperty -Path $uninstKey -Name "DisplayIcon" -Value "$SvcPath,0"
 Set-ItemProperty -Path $uninstKey -Name "InstallLocation" -Value $InstallDir

@@ -294,3 +294,155 @@ pub(crate) fn run_supervised_child(
         .map_err(|e| format!("failed waiting on child: {e}"))?;
     Ok(status.code().unwrap_or(1))
 }
+
+const COMPRESSION_FORMAT_XPRESS_HUFF: u16 = 0x0004;
+#[cfg(test)]
+const COMPRESSION_ENGINE_MAXIMUM: u16 = 0x0100;
+
+#[link(name = "ntdll")]
+extern "system" {
+    fn RtlGetCompressionWorkSpaceSize(
+        compression_format_and_engine: u16,
+        compress_buffer_work_space_size: *mut u32,
+        compress_fragment_work_space_size: *mut u32,
+    ) -> i32;
+
+    #[cfg(test)]
+    fn RtlCompressBuffer(
+        compression_format_and_engine: u16,
+        uncompressed_buffer: *const u8,
+        uncompressed_buffer_size: u32,
+        compressed_buffer: *mut u8,
+        compressed_buffer_size: u32,
+        uncompressed_chunk_size: u32,
+        final_compressed_size: *mut u32,
+        work_space: *mut core::ffi::c_void,
+    ) -> i32;
+
+    fn RtlDecompressBufferEx(
+        compression_format: u16,
+        uncompressed_buffer: *mut u8,
+        uncompressed_buffer_size: u32,
+        compressed_buffer: *const u8,
+        compressed_buffer_size: u32,
+        final_uncompressed_size: *mut u32,
+        work_space: *mut core::ffi::c_void,
+    ) -> i32;
+}
+
+/// Decompresses an `XPRESS_HUFF` buffer produced at build time using Windows native
+/// `ntdll!RtlDecompressBufferEx` (zero external crates; supported on Windows 8/10/11).
+pub(crate) fn decompress_xpress_huff(
+    compressed: &[u8],
+    expected_len: usize,
+) -> Result<Vec<u8>, String> {
+    if compressed.is_empty() || expected_len == 0 {
+        return Err("Embedded offline payload is empty.".to_string());
+    }
+    let comp_len = u32::try_from(compressed.len())
+        .map_err(|_| "Compressed payload exceeds 4 GiB limit.".to_string())?;
+    let out_len = u32::try_from(expected_len)
+        .map_err(|_| "Expected payload length exceeds 4 GiB limit.".to_string())?;
+
+    let mut comp_ws_size = 0u32;
+    let mut frag_ws_size = 0u32;
+    let st = unsafe {
+        RtlGetCompressionWorkSpaceSize(
+            COMPRESSION_FORMAT_XPRESS_HUFF,
+            &mut comp_ws_size,
+            &mut frag_ws_size,
+        )
+    };
+    if st < 0 {
+        return Err(format!(
+            "Windows XPRESS_HUFF workspace query failed (NTSTATUS 0x{:08x}).",
+            st as u32
+        ));
+    }
+
+    let ws_bytes = comp_ws_size.max(frag_ws_size) as usize;
+    let mut workspace = vec![0u8; ws_bytes];
+    let mut out = vec![0u8; expected_len];
+    let mut final_size = 0u32;
+    let st_dec = unsafe {
+        RtlDecompressBufferEx(
+            COMPRESSION_FORMAT_XPRESS_HUFF,
+            out.as_mut_ptr(),
+            out_len,
+            compressed.as_ptr(),
+            comp_len,
+            &mut final_size,
+            workspace.as_mut_ptr().cast(),
+        )
+    };
+    if st_dec < 0 {
+        return Err(format!(
+            "Failed to decompress offline payload (NTSTATUS 0x{:08x}).",
+            st_dec as u32
+        ));
+    }
+    if final_size as usize != expected_len {
+        return Err(format!(
+            "Decompressed payload length mismatch (expected {expected_len}, got {final_size})."
+        ));
+    }
+    Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn compress_xpress_huff_test(raw: &[u8]) -> Vec<u8> {
+        let fmt = COMPRESSION_FORMAT_XPRESS_HUFF | COMPRESSION_ENGINE_MAXIMUM;
+        let mut comp_ws_size = 0u32;
+        let mut frag_ws_size = 0u32;
+        let st =
+            unsafe { RtlGetCompressionWorkSpaceSize(fmt, &mut comp_ws_size, &mut frag_ws_size) };
+        assert!(st >= 0, "workspace query failed: 0x{:08x}", st as u32);
+        let mut ws = vec![0u8; comp_ws_size as usize];
+        let mut out = vec![0u8; raw.len() + raw.len() / 8 + 4096];
+        let mut final_len = 0u32;
+        let st = unsafe {
+            RtlCompressBuffer(
+                fmt,
+                raw.as_ptr(),
+                raw.len() as u32,
+                out.as_mut_ptr(),
+                out.len() as u32,
+                4096,
+                &mut final_len,
+                ws.as_mut_ptr().cast(),
+            )
+        };
+        assert!(st >= 0, "compress failed: 0x{:08x}", st as u32);
+        out.truncate(final_len as usize);
+        out
+    }
+
+    #[test]
+    fn xpress_huff_round_trips_and_rejects_corrupt_buffers() {
+        let mut sample = Vec::with_capacity(64 * 1024);
+        for i in 0..8192u32 {
+            sample.extend_from_slice(b"TaskGov-");
+            sample.extend_from_slice(&i.to_le_bytes());
+        }
+        let compressed = compress_xpress_huff_test(&sample);
+        assert!(
+            compressed.len() < sample.len() / 2,
+            "expected >2x compression on structured sample, got {}/{}",
+            compressed.len(),
+            sample.len()
+        );
+        let decoded = decompress_xpress_huff(&compressed, sample.len()).expect("round-trip");
+        assert_eq!(decoded, sample);
+
+        assert!(decompress_xpress_huff(&[], 128).is_err());
+        assert!(decompress_xpress_huff(&compressed, sample.len() - 7).is_err());
+        let mut corrupt = compressed.clone();
+        for b in corrupt.iter_mut().take(32) {
+            *b ^= 0xA5;
+        }
+        assert!(decompress_xpress_huff(&corrupt, sample.len()).is_err());
+    }
+}

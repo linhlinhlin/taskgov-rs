@@ -50,6 +50,7 @@ fn safety_guard_rejects_kernel_self_realtime_and_critical_daemons() {
         "LSASS.EXE",
         "MsMpEng.exe",
         "audiodg.exe",
+        "taskgov-service.exe",
     ] {
         assert_eq!(
             check_manual_target_safety(1200, 9999, critical, 8)
@@ -186,5 +187,102 @@ fn live_manual_restrain_trim_restore_and_terminate_roundtrip_on_ephemeral_child(
     assert!(
         term.ok && term.code == "terminated",
         "terminate failed: {term:?}"
+    );
+}
+
+#[test]
+fn live_manual_affinity_restore_and_terminate_tree_on_ephemeral_child() {
+    let child = KillOnDrop(
+        Command::new("ping.exe")
+            .args(["-n", "20", "127.0.0.1"])
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .spawn()
+            .expect("spawn ephemeral ping.exe child"),
+    );
+    let child_pid = child.0.id();
+
+    let mut collector = SystemCollector::new(4).expect("collector");
+    let topo = collector.cpu_topology().clone();
+    let snap = collector
+        .sample_with_options(SampleOptions::lightweight(false))
+        .expect("snapshot");
+    let mut runtime = GovernorRuntime::new(GovernorConfig::default_recommended(), &topo, 32);
+
+    // Protected PID 4 refused for both SetAffinity and TerminateTree
+    let deny_aff = runtime.execute_manual_set_affinity_verified(4, None, 1, Some(&snap), 100);
+    assert!(!deny_aff.ok && deny_aff.code == "protected_system");
+    let deny_tree =
+        runtime.execute_manual_action(4, ManualActionKind::TerminateTree, Some(&snap), 110);
+    assert!(!deny_tree.ok && deny_tree.code == "protected_system");
+
+    let child_ct = snap
+        .processes
+        .iter()
+        .find(|p| p.identity.pid == child_pid)
+        .expect("child in snapshot")
+        .identity
+        .creation_time_100ns;
+    let (orig_mask, _sys_mask) =
+        taskgov_sys::query_verified_affinity_masks(child_pid, child_ct).expect("orig affinity");
+
+    // B2 regression: SetAffinity -> Restrain MUST actually lower priority (never silent no-op!)
+    // AND restore_all() MUST restore BOTH priority and affinity cleanly!
+    let r_aff = runtime.execute_manual_set_affinity_verified(
+        child_pid,
+        Some(child_ct),
+        1,
+        Some(&snap),
+        200,
+    );
+    assert!(
+        r_aff.ok && r_aff.code == "affinity_applied",
+        "set_affinity failed: {r_aff:?}"
+    );
+    let (cur_mask, _) =
+        taskgov_sys::query_verified_affinity_masks(child_pid, child_ct).expect("cur affinity");
+    assert_eq!(cur_mask, 1);
+
+    let r_res = runtime.execute_manual_action_verified(
+        child_pid,
+        Some(child_ct),
+        ManualActionKind::Restrain,
+        Some(&snap),
+        250,
+    );
+    assert!(
+        r_res.ok && r_res.code == "applied",
+        "Restrain after SetAffinity must apply priority+EcoQoS (not no-op): {r_res:?}"
+    );
+    assert_eq!(
+        get_process_priority(child_pid).expect("priority after SetAffinity+Restrain"),
+        PriorityClass::BelowNormal
+    );
+
+    let restored = runtime.restore_all(300);
+    assert!(!restored.is_empty());
+    let (after_mask, _) =
+        taskgov_sys::query_verified_affinity_masks(child_pid, child_ct).expect("restored affinity");
+    assert_eq!(
+        after_mask, orig_mask,
+        "restore_all must restore original CPU affinity mask"
+    );
+    assert_eq!(
+        get_process_priority(child_pid).expect("priority after restore_all"),
+        PriorityClass::Normal,
+        "restore_all must also restore priority after merged SetAffinity+Restrain"
+    );
+
+    // TerminateTree cleanly terminates the verified target subtree
+    let r_tree = runtime.execute_manual_action_verified(
+        child_pid,
+        Some(child_ct),
+        ManualActionKind::TerminateTree,
+        Some(&snap),
+        400,
+    );
+    assert!(
+        r_tree.ok && r_tree.code == "terminated_tree",
+        "terminate tree failed: {r_tree:?}"
     );
 }

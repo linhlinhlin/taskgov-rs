@@ -21,6 +21,9 @@ mod win_ipc;
 
 fn main() {
     let args = installer::SetupArgs::parse_from_env();
+    if args.verify_embedded {
+        std::process::exit(installer::verify_embedded_payload());
+    }
     if args.supervise {
         std::process::exit(installer::run_service_supervisor(&args));
     }

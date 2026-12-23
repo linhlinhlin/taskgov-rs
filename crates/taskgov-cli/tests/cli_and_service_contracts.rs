@@ -409,6 +409,12 @@ fn service_console_daemon_serves_live_named_pipe_ipc_and_stops_cleanly() {
         "tui_state",
         "ports",
         "inspect_handles",
+        "inspect_wait_chain",
+        "startup_apps",
+        "toggle_startup",
+        "services",
+        "service_action",
+        "set_affinity",
         "restore_all",
         "process_action",
     ] {
@@ -428,6 +434,44 @@ fn service_console_daemon_serves_live_named_pipe_ipc_and_stops_cleanly() {
     .expect("admin process_action pid 4");
     assert_eq!(deny_pid4["ok"], false);
     assert_eq!(deny_pid4["code"], "protected_system");
+
+    // v0.9 admin IPC contracts: wait-chain, startup_apps, services, protected service refusal,
+    // and set_affinity kernel-PID refusal.
+    let wc_ipc = send_ipc(json!({"cmd": "inspect_wait_chain", "pid": my_pid}))
+        .expect("inspect_wait_chain ipc");
+    assert_eq!(wc_ipc["ok"], true);
+    assert!(wc_ipc["wait_detail"]["threads"].is_array());
+    assert!(
+        wc_ipc["wait_detail"]["state_summary"]["total"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+
+    let su_ipc = send_ipc(json!({"cmd": "startup_apps"})).expect("startup_apps ipc");
+    assert_eq!(su_ipc["ok"], true);
+    assert!(su_ipc["startup"].is_array());
+
+    let svc_ipc = send_ipc(json!({"cmd": "services"})).expect("services ipc");
+    assert_eq!(svc_ipc["ok"], true);
+    assert!(svc_ipc["services"].as_array().map_or(0, Vec::len) >= 20);
+
+    let deny_rpcss = send_ipc(json!({
+        "cmd": "service_action",
+        "service_name": "RpcSs",
+        "action": "stop",
+    }))
+    .expect("service_action RpcSs");
+    assert_eq!(deny_rpcss["ok"], false);
+
+    let deny_aff4 = send_ipc(json!({
+        "cmd": "set_affinity",
+        "pid": 4,
+        "mask": 1,
+    }))
+    .expect("set_affinity pid 4");
+    assert_eq!(deny_aff4["ok"], false);
+    assert_eq!(deny_aff4["code"], "protected_system");
 
     // Exercise set_dry_run toggle round-trip on the admin pipe (keep safe: true) (`m13`).
     let toggle_req = send_ipc(json!({"cmd": "set_dry_run", "dry_run": true})).expect("set_dry_run");
@@ -629,7 +673,7 @@ fn web_console_enforces_loopback_csrf_and_serves_modern_dashboard_contract() {
             "--bind",
             &bind_arg,
             "--max-requests",
-            "10",
+            "14",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -730,6 +774,33 @@ fn web_console_enforces_loopback_csrf_and_serves_modern_dashboard_contract() {
     assert!(
         safe_act.contains(r#""ok":false"#) && safe_act.contains(r#""code":"protected_system""#),
         "same-origin /api/process-action must refuse PID 4 cleanly, got: {safe_act}"
+    );
+
+    // Req 11-14: v0.9 REST endpoints (/api/wait-chain, /api/startup, /api/services, /api/set-affinity)
+    let wc_http = send_raw(&format!(
+        "GET /api/wait-chain?pid={} HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n",
+        std::process::id()
+    ));
+    assert!(wc_http.starts_with("HTTP/1.1 200 OK") && wc_http.contains(r#""wait_detail""#));
+
+    let su_http = send_raw(&format!(
+        "GET /api/startup HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    ));
+    assert!(su_http.starts_with("HTTP/1.1 200 OK") && su_http.contains(r#""startup""#));
+
+    let svc_http = send_raw(&format!(
+        "GET /api/services HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    ));
+    assert!(svc_http.starts_with("HTTP/1.1 200 OK") && svc_http.contains(r#""services""#));
+
+    let aff_body = r#"{"pid":4,"mask_hex":"0xFFFFFFFF00000001"}"#;
+    let aff_http = send_raw(&format!(
+        "POST /api/set-affinity HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{aff_body}",
+        aff_body.len()
+    ));
+    assert!(
+        aff_http.starts_with("HTTP/1.1 200 OK") && aff_http.contains(r#""protected_system""#),
+        "same-origin /api/set-affinity 64-bit mask_hex must parse cleanly and refuse PID 4, got: {aff_http}"
     );
 
     let exit = srv_guard

@@ -9,17 +9,18 @@ use taskgov_sys::{
     query_cpu_topology, query_network_counters, query_object_type_names, query_per_core_times,
     query_process_image_path, query_processes_filtered_threads, query_self_metrics,
     query_system_memory, query_system_times, query_system_uptime_secs, query_thread_wait_chain,
-    query_thread_wait_chain_fast, CoreTier, CoreTimesRaw, GpuMonitor, HighResTimer,
-    NetworkCountersRaw, OwnedWctSession, SysError, SystemTimesRaw, TopologyPartition,
+    query_thread_wait_chain_fast, CoreTimesRaw, GpuMonitor, GpuTelemetryRaw, HighResTimer,
+    NetworkCountersRaw, OwnedWctSession, SysError, SystemTimesRaw,
 };
 
 use crate::conformal::{AdaptiveConformalLatency, ConformalLatencySnapshot};
+use crate::inspect_ext::{build_topology_snapshot, summarize_raw_thread_states};
 use crate::lavd::{classify_process_lavd, LavdTelemetry};
 use crate::model::{
-    format_protocol, format_tcp_state, thread_state_name, wait_reason_name, CoreTierDto,
-    CpuTopologySnapshot, HandleEntry, HandleSummary, HandleTypeCount, LogicalCoreDto,
-    PartitionModeDto, PortEntry, ProcessIdentity, ProcessSnapshot, SelfKpiSnapshot, SystemSnapshot,
-    SystemTelemetrySample, ThreadSnapshot, TopologyPartitionDto, WaitChainNode, WaitChainReport,
+    format_protocol, format_tcp_state, thread_state_name, wait_reason_name, CpuTopologySnapshot,
+    GpuEngineUsage, HandleEntry, HandleSummary, HandleTypeCount, PortEntry, ProcessIdentity,
+    ProcessSnapshot, SelfKpiSnapshot, SystemSnapshot, SystemTelemetrySample, ThreadSnapshot,
+    ThreadStateSummary, WaitChainNode, WaitChainReport,
 };
 use crate::ring_buffer::RingBuffer;
 use crate::wct_graph::{compute_wct_dependency_closure, WctDependencyGraph};
@@ -348,28 +349,33 @@ impl SystemCollector {
             (0, 0)
         };
 
-        // Optional lazy-initialized PDH GPU telemetry (avoids loading pdh.dll when disabled).
-        let (gpu_percent, gpu_dedicated_used_bytes, gpu_shared_used_bytes) = if options.include_gpu
-        {
+        // Optional lazy-initialized PDH GPU telemetry (system, per-engine, and per-PID GPU%/VRAM).
+        let gpu_raw: Option<GpuTelemetryRaw> = if options.include_gpu {
             if !self.gpu_init_attempted {
                 self.gpu_init_attempted = true;
                 self.gpu_monitor = GpuMonitor::open().ok();
             }
-            if let Some(monitor) = self.gpu_monitor.as_mut() {
-                match monitor.sample() {
-                    Ok(gpu) => (
-                        Some(gpu.utilization_percent),
-                        Some(gpu.dedicated_used_bytes),
-                        Some(gpu.shared_used_bytes),
-                    ),
-                    Err(_) => (None, None, None),
-                }
-            } else {
-                (None, None, None)
-            }
+            self.gpu_monitor
+                .as_mut()
+                .and_then(|monitor| monitor.sample().ok())
         } else {
-            (None, None, None)
+            None
         };
+        let gpu_percent = gpu_raw.as_ref().map(|g| g.utilization_percent);
+        let gpu_dedicated_used_bytes = gpu_raw.as_ref().map(|g| g.dedicated_used_bytes);
+        let gpu_shared_used_bytes = gpu_raw.as_ref().map(|g| g.shared_used_bytes);
+        let gpu_engines: Vec<GpuEngineUsage> = gpu_raw
+            .as_ref()
+            .map(|g| {
+                g.engine_breakdown
+                    .iter()
+                    .map(|(name, util)| GpuEngineUsage {
+                        name: name.clone(),
+                        utilization_percent: *util,
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
 
         // Optional 1ms high-resolution OS dispatch-jitter probe driving Adaptive Conformal Control.
         let conformal_latency = if options.include_dispatch_probe {
@@ -404,6 +410,7 @@ impl SystemCollector {
         self.next_procs_scratch.clear();
         let mut processes = Vec::with_capacity(raw_procs.len());
         let mut total_threads: usize = 0;
+        let mut system_thread_states = ThreadStateSummary::default();
         let mut total_handles: u64 = 0;
         let mut total_io_read_bps: u64 = 0;
         let mut total_io_write_bps: u64 = 0;
@@ -549,6 +556,29 @@ impl SystemCollector {
                 Vec::new()
             };
 
+            let proc_thread_states = summarize_raw_thread_states(
+                raw.thread_count,
+                raw.running_threads,
+                raw.ready_threads,
+                raw.sync_wait_threads,
+                raw.waiting_delay_threads,
+                raw.waiting_io_threads,
+                raw.suspended_threads,
+            );
+            system_thread_states.accumulate(proc_thread_states);
+
+            let (proc_gpu_pct, proc_gpu_ded, proc_gpu_shared) = match gpu_raw.as_ref() {
+                Some(g) => (
+                    g.per_pid_utilization.get(&raw.pid).copied().unwrap_or(0.0),
+                    g.per_pid_dedicated_bytes
+                        .get(&raw.pid)
+                        .copied()
+                        .unwrap_or(0),
+                    g.per_pid_shared_bytes.get(&raw.pid).copied().unwrap_or(0),
+                ),
+                None => (0.0, 0, 0),
+            };
+
             processes.push(ProcessSnapshot {
                 identity,
                 parent_pid: raw.parent_pid,
@@ -557,6 +587,9 @@ impl SystemCollector {
                 session_id: raw.session_id,
                 base_priority: raw.base_priority,
                 cpu_percent,
+                gpu_percent: proc_gpu_pct,
+                gpu_dedicated_bytes: proc_gpu_ded,
+                gpu_shared_bytes: proc_gpu_shared,
                 working_set_bytes: raw.working_set_bytes,
                 peak_working_set_bytes: raw.peak_working_set_bytes,
                 private_bytes: raw.private_bytes,
@@ -564,6 +597,7 @@ impl SystemCollector {
                 page_fault_rate_per_sec,
                 handle_count: raw.handle_count,
                 thread_count: raw.thread_count,
+                thread_states: proc_thread_states,
                 io_read_bytes_per_sec: io_read_bps,
                 io_write_bytes_per_sec: io_write_bps,
                 is_foreground: foreground_pid == Some(raw.pid),
@@ -675,6 +709,8 @@ impl SystemCollector {
             sample,
             logical_cpu_count: self.logical_cpu_count,
             per_core_cpu_percent,
+            gpu_engines,
+            thread_states: system_thread_states,
             system_uptime_secs,
             processes,
             wct_dependency,
@@ -827,43 +863,5 @@ impl SystemCollector {
                 .then_with(|| a.protocol.cmp(&b.protocol))
         });
         Ok(ports)
-    }
-}
-
-fn build_topology_snapshot(cores: &[taskgov_sys::LogicalCoreInfo]) -> CpuTopologySnapshot {
-    let perf_count = cores
-        .iter()
-        .filter(|c| c.tier == CoreTier::Performance)
-        .count();
-    let eff_count = cores
-        .iter()
-        .filter(|c| c.tier == CoreTier::Efficiency)
-        .count();
-    let raw_part = TopologyPartition::from_cores(cores);
-
-    CpuTopologySnapshot {
-        logical_count: cores.len(),
-        is_hybrid: perf_count > 0 && eff_count > 0,
-        performance_core_count: perf_count,
-        efficiency_core_count: eff_count,
-        partition: TopologyPartitionDto {
-            mode: PartitionModeDto::from(raw_part.mode),
-            physical_core_count: raw_part.physical_core_count,
-            interactive_core_ids: raw_part.interactive_core_ids,
-            background_pool_ids: raw_part.background_pool_ids,
-        },
-        cores: cores
-            .iter()
-            .map(|c| LogicalCoreDto {
-                cpu_set_id: c.cpu_set_id,
-                group: c.group,
-                logical_index: c.logical_processor_index,
-                core_index: c.core_index,
-                numa_node: c.numa_node_index,
-                efficiency_class: c.efficiency_class,
-                parked: c.parked,
-                tier: CoreTierDto::from(c.tier),
-            })
-            .collect(),
     }
 }

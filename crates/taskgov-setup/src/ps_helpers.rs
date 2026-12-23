@@ -114,10 +114,17 @@ pub(crate) fn run_hidden_ps_env(script: &str, envs: &[(&str, &str)]) -> Result<S
     }
 }
 
-/// Strips redundant trailing path separators from non-root directory paths (preserving `C:\`).
+/// Strips redundant trailing path separators and `\.` segments from non-root directory paths
+/// (preserving `C:\`), enabling safe Win32 / Windows Installer `[INSTALLDIR].` argument passing.
 pub(crate) fn normalize_dir_path(path: &Path) -> PathBuf {
     let raw = path.to_string_lossy();
-    let trimmed = raw.trim_end_matches(['\\', '/']);
+    let mut trimmed = raw.trim_end_matches(['\\', '/']);
+    while let Some(stripped) = trimmed
+        .strip_suffix(r"\.")
+        .or_else(|| trimmed.strip_suffix("/."))
+    {
+        trimmed = stripped.trim_end_matches(['\\', '/']);
+    }
     if trimmed.is_empty() {
         return path.to_path_buf();
     }
@@ -251,6 +258,13 @@ pub(crate) fn lookup_sha256_in_sums(sums_text: &str, target_name: &str) -> Optio
         }
     }
     None
+}
+
+/// Pure-Rust FIPS 180-4 SHA-256 digest of an in-memory byte slice (zero external crates).
+pub(crate) fn sha256_bytes_hex(data: &[u8]) -> String {
+    let mut hasher = Sha256::new();
+    hasher.update(data);
+    hasher.finalize_hex()
 }
 
 /// Pure-Rust FIPS 180-4 SHA-256 digest of a file (zero external crates).
@@ -473,6 +487,10 @@ mod tests {
         assert_eq!(quote_win32_arg(r#"a"b\c\"#), r#""a\"b\c\\""#);
         assert_eq!(
             normalize_dir_path(Path::new(r"C:\My TaskGov\")),
+            PathBuf::from(r"C:\My TaskGov")
+        );
+        assert_eq!(
+            normalize_dir_path(Path::new(r"C:\My TaskGov\.")),
             PathBuf::from(r"C:\My TaskGov")
         );
         assert_eq!(normalize_dir_path(Path::new(r"C:\")), PathBuf::from(r"C:\"));

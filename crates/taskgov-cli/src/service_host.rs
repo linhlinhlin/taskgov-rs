@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use taskgov_core::{
-    CpuTopologySnapshot, SampleOptions, SystemCollector, SystemSnapshot, SystemTelemetrySample,
+    query_cpu_topology_snapshot, CpuTopologySnapshot, SampleOptions, SystemCollector,
+    SystemSnapshot, SystemTelemetrySample,
 };
 use taskgov_policy::{
     GovernorConfig, GovernorDecision, GovernorRuntime, ManualActionKind, ManualActionResult,
@@ -36,6 +37,7 @@ pub(crate) struct PendingManualAction {
     pub(crate) pid: u32,
     pub(crate) expected_creation_time_100ns: Option<i64>,
     pub(crate) action: ManualActionKind,
+    pub(crate) affinity_mask: Option<u64>,
     pub(crate) reply_tx: std::sync::mpsc::SyncSender<ManualActionResult>,
 }
 
@@ -239,7 +241,7 @@ pub fn run_daemon_loop(
     }
     let interval_ms = opts.interval_ms.unwrap_or(cfg.sample_interval_ms).max(100);
     let initial_dry = cfg.dry_run;
-    let topo = SystemCollector::new(4)?.cpu_topology().clone();
+    let topo = query_cpu_topology_snapshot()?;
     let sample_opts = SampleOptions::governor_with_restraints(!opts.no_gpu, false);
 
     let shared = Arc::new(Mutex::new(DaemonSharedState {
@@ -312,7 +314,7 @@ pub fn run_daemon_loop(
         let _clear_pending_guard = ClearPendingManualGuard(Arc::clone(&gov_shared));
 
         let _ = set_current_thread_above_normal();
-        let mut collector = match SystemCollector::new(300) {
+        let mut collector = match SystemCollector::new(SERVICE_HISTORY_CAP) {
             Ok(c) => c,
             Err(e) => {
                 let _ = init_tx.send(Err(e.to_string()));
@@ -435,13 +437,23 @@ pub fn run_daemon_loop(
                 }
             }
             if let Some(req) = manual_req {
-                let result = runtime.execute_manual_action_verified(
-                    req.pid,
-                    req.expected_creation_time_100ns,
-                    req.action,
-                    snap_for_manual.as_ref(),
-                    unix_now_ms(),
-                );
+                let result = if let Some(mask) = req.affinity_mask {
+                    runtime.execute_manual_set_affinity_verified(
+                        req.pid,
+                        req.expected_creation_time_100ns,
+                        mask,
+                        snap_for_manual.as_ref(),
+                        unix_now_ms(),
+                    )
+                } else {
+                    runtime.execute_manual_action_verified(
+                        req.pid,
+                        req.expected_creation_time_100ns,
+                        req.action,
+                        snap_for_manual.as_ref(),
+                        unix_now_ms(),
+                    )
+                };
                 let mut recent: Vec<GovernorDecision> =
                     runtime.decision_log().iter().cloned().collect();
                 recent.reverse();

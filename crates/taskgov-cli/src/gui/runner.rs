@@ -15,7 +15,7 @@ use super::{GuiApp, GuiOptions};
 pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = GuiApp::new(&opts)?;
     let visible = opts.headless_ticks == 0 && opts.screenshot.is_none();
-    let mut win = NativeWindow::create("TaskGov", 1240, 790, false)?;
+    let mut win = NativeWindow::create("TaskGov", 1160, 740, false)?;
     let pal0 = app.palette();
     win.set_theme_chrome(pal0.is_dark, pal0.bg_canvas);
     app.theme_dirty = false;
@@ -26,8 +26,10 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
     }
     let _ = win.poll_events();
     let (w0, h0) = win.client_size();
-    let (ops0, mut hits) = app.build_frame(w0, h0);
-    win.render_ops(&ops0)?;
+    let mut ops = Vec::with_capacity(512);
+    let mut hits = Vec::with_capacity(64);
+    app.build_frame_into(w0, h0, &mut ops, &mut hits);
+    win.render_ops(&ops)?;
 
     if opts.headless_ticks > 0 || opts.screenshot.is_some() {
         let ticks = opts
@@ -40,12 +42,12 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
             let _ = app.refresh();
             app.motion.step(2.0);
             let (w, h) = win.client_size();
-            let (ops, _) = app.build_frame(w, h);
+            app.build_frame_into(w, h, &mut ops, &mut hits);
             win.render_ops(&ops)?;
         }
         if let Some(path) = &opts.screenshot {
             let (w, h) = win.client_size();
-            let (ops, _) = app.build_frame(w, h);
+            app.build_frame_into(w, h, &mut ops, &mut hits);
             win.render_ops_to_bmp(&ops, path)?;
         }
         let gdi_end = current_gdi_object_count();
@@ -183,35 +185,13 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                     app.toggle_locale();
                     should_redraw = true;
                 }
-                GuiEvent::KeyChar('1') if !app.overlay.is_welcome() => {
-                    app.select_view(GuiView::Processes);
-                    should_redraw = true;
-                    break_to_rebuild_hits = true;
-                }
-                GuiEvent::KeyChar('2') if !app.overlay.is_welcome() => {
-                    app.select_view(GuiView::Performance);
-                    should_redraw = true;
-                    break_to_rebuild_hits = true;
-                }
-                GuiEvent::KeyChar('3') if !app.overlay.is_welcome() => {
-                    app.select_view(GuiView::Analytics);
-                    should_redraw = true;
-                    break_to_rebuild_hits = true;
-                }
-                GuiEvent::KeyChar('4') if !app.overlay.is_welcome() => {
-                    app.select_view(GuiView::Activity);
-                    should_redraw = true;
-                    break_to_rebuild_hits = true;
-                }
-                GuiEvent::KeyChar('5') if !app.overlay.is_welcome() => {
-                    app.select_view(GuiView::Ports);
-                    should_redraw = true;
-                    break_to_rebuild_hits = true;
-                }
-                GuiEvent::KeyChar('6') if !app.overlay.is_welcome() => {
-                    app.select_view(GuiView::Diagnostics);
-                    should_redraw = true;
-                    break_to_rebuild_hits = true;
+                GuiEvent::KeyChar(d @ '1'..='9') if !app.overlay.is_welcome() => {
+                    let idx = (d as u8 - b'1') as usize;
+                    if let Some(&v) = GuiView::ALL.get(idx) {
+                        app.select_view(v);
+                        should_redraw = true;
+                        break_to_rebuild_hits = true;
+                    }
                 }
                 GuiEvent::KeyChar('e') if !app.overlay.is_welcome() => {
                     app.toggle_mode();
@@ -307,8 +287,7 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
 
         if should_redraw {
             let (w, h) = win.client_size();
-            let (ops, next_hits) = app.build_frame(w, h);
-            hits = next_hits;
+            app.build_frame_into(w, h, &mut ops, &mut hits);
             if let Some((mx, my)) = app.cursor_pos {
                 let live_hover = hits
                     .iter()

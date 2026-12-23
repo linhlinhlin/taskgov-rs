@@ -4,6 +4,7 @@
 //! back to a bounded local standalone collector/governor) and serves a single-file offline-capable
 //! matte-obsidian dot-matrix dashboard built on `googlechrome/modern-web-guidance` & `taste-skill`.
 
+mod api_ext;
 mod http;
 mod png;
 
@@ -596,7 +597,7 @@ fn route_request(
                 .and_then(|a| serde_json::from_value::<ManualActionKind>(a.clone()).ok());
             let (Some(pid), Some(action)) = (pid, action) else {
                 let bytes = serde_json::to_vec(
-                    &json!({"ok": false, "error": "missing valid pid and action (`restrain`|`restore`|`trim`|`terminate`)"}),
+                    &json!({"ok": false, "error": "missing valid pid and action (`restrain`|`restore`|`trim`|`terminate`|`terminate_tree`|`create_dump`)"}),
                 )
                 .unwrap_or_default();
                 write_http_response(stream, 400, "Bad Request", "application/json", &bytes);
@@ -629,6 +630,9 @@ fn route_request(
             write_http_response(stream, 200, "OK", "application/json", &bytes);
         }
         _ => {
+            if api_ext::try_route_extended(stream, req, backend) {
+                return;
+            }
             let bytes =
                 serde_json::to_vec(&json!({"ok": false, "error": "not found"})).unwrap_or_default();
             write_http_response(stream, 404, "Not Found", "application/json", &bytes);

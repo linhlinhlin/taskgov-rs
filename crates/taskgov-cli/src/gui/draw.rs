@@ -13,15 +13,21 @@ use super::GuiApp;
 use crate::format::truncate_str;
 
 impl GuiApp {
-    pub(super) fn build_frame(&self, width: i32, height: i32) -> (Vec<DrawOp>, Vec<HitRect>) {
-        let mut ops = Vec::with_capacity(512);
-        let mut hits = Vec::with_capacity(64);
+    pub(super) fn build_frame_into(
+        &self,
+        width: i32,
+        height: i32,
+        ops: &mut Vec<DrawOp>,
+        hits: &mut Vec<HitRect>,
+    ) {
+        ops.clear();
+        hits.clear();
         let w = width.max(920);
         let h = height.max(620);
 
         if let GuiOverlay::Welcome(stage) = self.overlay {
-            self.draw_welcome_view(&mut ops, &mut hits, stage, w, h);
-            return (ops, hits);
+            self.draw_welcome_view(ops, hits, stage, w, h);
+            return;
         }
 
         let pal = self.palette();
@@ -34,11 +40,11 @@ impl GuiApp {
         });
 
         let sidebar_w = if self.sidebar_collapsed { 64 } else { 236 };
-        self.draw_sidebar(&mut ops, &mut hits, sidebar_w, h);
+        self.draw_sidebar(ops, hits, sidebar_w, h);
 
         let main_x = sidebar_w;
         let main_w = w - sidebar_w;
-        self.draw_header(&mut ops, &mut hits, main_x, main_w);
+        self.draw_header(ops, hits, main_x, main_w);
 
         let content_x = main_x + 28;
         let content_y = 74;
@@ -46,27 +52,34 @@ impl GuiApp {
         let content_h = (h - content_y - 24).max(240);
 
         match self.active_view {
-            GuiView::Processes => self.draw_processes_view(
-                &mut ops, &mut hits, content_x, content_y, content_w, content_h,
-            ),
+            GuiView::Processes => {
+                self.draw_processes_view(ops, hits, content_x, content_y, content_w, content_h)
+            }
             GuiView::Performance => {
-                self.draw_performance_view(&mut ops, content_x, content_y, content_w, content_h)
+                self.draw_performance_view(ops, content_x, content_y, content_w, content_h)
             }
             GuiView::Analytics => {
-                self.draw_analytics_view(&mut ops, content_x, content_y, content_w, content_h)
+                self.draw_analytics_view(ops, content_x, content_y, content_w, content_h)
             }
-            GuiView::Activity => self.draw_activity_view(
-                &mut ops, &mut hits, content_x, content_y, content_w, content_h,
-            ),
-            GuiView::Ports => self.draw_ports_view(
-                &mut ops, &mut hits, content_x, content_y, content_w, content_h,
-            ),
+            GuiView::WaitChains => {
+                self.draw_wait_chains_view(ops, hits, content_x, content_y, content_w, content_h)
+            }
+            GuiView::Startup => {
+                self.draw_startup_view(ops, hits, content_x, content_y, content_w, content_h)
+            }
+            GuiView::Services => {
+                self.draw_services_view(ops, hits, content_x, content_y, content_w, content_h)
+            }
+            GuiView::Activity => {
+                self.draw_activity_view(ops, hits, content_x, content_y, content_w, content_h)
+            }
+            GuiView::Ports => {
+                self.draw_ports_view(ops, hits, content_x, content_y, content_w, content_h)
+            }
             GuiView::Diagnostics => {
-                self.draw_diagnostics_view(&mut ops, content_x, content_y, content_w, content_h)
+                self.draw_diagnostics_view(ops, content_x, content_y, content_w, content_h)
             }
         }
-
-        (ops, hits)
     }
 
     fn draw_header(&self, ops: &mut Vec<DrawOp>, hits: &mut Vec<HitRect>, x: i32, w: i32) {

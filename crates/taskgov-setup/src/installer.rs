@@ -17,14 +17,17 @@ use std::time::{Duration, Instant};
 use crate::i18n::{strings, SetupLocale};
 use crate::ps_helpers::{
     atomic_swap_file, derive_checksums_url, lookup_sha256_in_sums, normalize_dir_path,
-    quote_win32_arg, run_hidden_ps_env, sha256_file_hex, url_filename, validate_https_url,
-    validate_local_pipe_name, validate_pe_binary, CREATE_NO_WINDOW,
+    quote_win32_arg, run_hidden_ps_env, sha256_bytes_hex, sha256_file_hex, url_filename,
+    validate_https_url, validate_local_pipe_name, validate_pe_binary, CREATE_NO_WINDOW,
 };
 use crate::win_ipc::{
-    broadcast_environment_change, probe_service_pipe_ping, run_supervised_child, send_pipe_stop,
+    broadcast_environment_change, decompress_xpress_huff, probe_service_pipe_ping,
+    run_supervised_child, send_pipe_stop,
 };
 
-const APP_DISPLAY_VERSION: &str = "0.3.0";
+include!(concat!(env!("OUT_DIR"), "/embedded_payload.rs"));
+
+const APP_DISPLAY_VERSION: &str = "0.9.0";
 const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\taskgov-rs-v1";
 const DEFAULT_DOWNLOAD_URL: &str =
     "https://github.com/linhlinhlin/taskgov-rs/releases/latest/download/wtm-windows-x86_64.exe";
@@ -175,6 +178,7 @@ pub struct SetupArgs {
     pub supervise: bool,
     pub launch_gui: bool,
     pub welcome: bool,
+    pub verify_embedded: bool,
     pub lang_override: Option<SetupLocale>,
     pub theme_override: Option<bool>,
 }
@@ -195,6 +199,7 @@ impl SetupArgs {
             supervise: false,
             launch_gui: false,
             welcome: false,
+            verify_embedded: false,
             lang_override: None,
             theme_override: None,
         };
@@ -207,6 +212,7 @@ impl SetupArgs {
                 "--supervise" => out.supervise = true,
                 "--launch-gui" => out.launch_gui = true,
                 "--welcome" => out.welcome = true,
+                "--verify-embedded" => out.verify_embedded = true,
                 "--local-bin" => {
                     if let Some(v) = args.next() {
                         out.local_bin = Some(PathBuf::from(v));
@@ -403,6 +409,25 @@ pub fn run_gui_launcher(args: &SetupArgs) -> i32 {
     }
 }
 
+/// Zero-mutation integrity self-test for the self-contained offline installer (`--verify-embedded`):
+/// decompresses the embedded `XPRESS_HUFF` payload in memory and verifies exact byte length,
+/// PE `"MZ"` magic, and compile-time FIPS 180-4 SHA-256 digest without touching disk or registry.
+pub fn verify_embedded_payload() -> i32 {
+    if !HAS_EMBEDDED_WTM {
+        return 2;
+    }
+    let Ok(raw) = decompress_xpress_huff(EMBEDDED_WTM_DATA, EMBEDDED_WTM_ORIG_LEN) else {
+        return 3;
+    };
+    if (raw.len() as u64) < MIN_VALID_EXE_BYTES || !raw.starts_with(b"MZ") {
+        return 4;
+    }
+    if sha256_bytes_hex(&raw) != EMBEDDED_WTM_SHA256 {
+        return 5;
+    }
+    0
+}
+
 /// Strictly monotonic progress update (never moves backward once determinate).
 pub(crate) fn update_ui(
     state: &Arc<Mutex<UiProgress>>,
@@ -575,10 +600,40 @@ fn execute_silent_install(
     }
 
     // Step 2: Acquire & integrity-verify `wtm.exe`
+    // Priority: (1) explicit `--local-bin`, (2) SHA-256-pinned embedded offline payload
+    // (defeating Downloads-folder binary planting), (3) sibling `wtm.exe`, (4) HTTPS + SHA256SUMS.
     let tmp_wtm = bin_dir.join("wtm.download.tmp.exe");
-    let local_source = args.local_bin.clone().or_else(find_adjacent_wtm);
-
-    if let Some(src) = local_source {
+    if let Some(ref src) = args.local_bin {
+        update_ui(state, t.installing_title, t.verifying_local_sub, Some(50));
+        fs::copy(src, &tmp_wtm)
+            .map_err(|e| format!("Could not copy binary from {}: {e}", src.display()))?;
+        if let Some(ref want) = args.expected_sha256 {
+            let got = sha256_file_hex(&tmp_wtm)?;
+            if got != *want {
+                let _ = fs::remove_file(&tmp_wtm);
+                return Err("Local binary SHA-256 verification failed.".to_string());
+            }
+        }
+    } else if HAS_EMBEDDED_WTM {
+        update_ui(
+            state,
+            t.installing_title,
+            t.extracting_offline_sub,
+            Some(38),
+        );
+        let raw = decompress_xpress_huff(EMBEDDED_WTM_DATA, EMBEDDED_WTM_ORIG_LEN)?;
+        update_ui(state, t.installing_title, t.verifying_sha_sub, Some(60));
+        let got = sha256_bytes_hex(&raw);
+        if got != EMBEDDED_WTM_SHA256 {
+            return Err("Embedded offline payload failed SHA-256 verification.".to_string());
+        }
+        if let Some(ref want) = args.expected_sha256 {
+            if got != *want {
+                return Err("Embedded offline payload did not match --sha256.".to_string());
+            }
+        }
+        fs::write(&tmp_wtm, &raw).map_err(|e| format!("Could not write extracted wtm.exe: {e}"))?;
+    } else if let Some(src) = find_adjacent_wtm() {
         update_ui(state, t.installing_title, t.verifying_local_sub, Some(50));
         fs::copy(&src, &tmp_wtm)
             .map_err(|e| format!("Could not copy binary from {}: {e}", src.display()))?;

@@ -65,9 +65,16 @@ impl GuiApp {
         let disk_max = disk_v.iter().copied().fold(64.0f64, f64::max);
         let net_max = net_v.iter().copied().fold(32.0f64, f64::max);
 
+        let ts = self.snapshot.thread_states;
         let cpu_sub = match self.prefs.locale {
-            Locale::Vi => format!("{} tiến trình, {} luồng", s.process_count, s.thread_count),
-            Locale::En => format!("{} processes, {} threads", s.process_count, s.thread_count),
+            Locale::Vi => format!(
+                "{} tiến trình • {} luồng ({} chạy, {} chờ khóa)",
+                s.process_count, s.thread_count, ts.running, ts.waiting_sync
+            ),
+            Locale::En => format!(
+                "{} procs • {} threads ({} run, {} sync-wait)",
+                s.process_count, s.thread_count, ts.running, ts.waiting_sync
+            ),
         };
         let ram_sub = match self.prefs.locale {
             Locale::Vi => format!("Đang dùng {ram_used:.1} GB / {ram_tot:.1} GB"),
@@ -115,9 +122,21 @@ impl GuiApp {
                     .unwrap_or(0)
                     .max(s.gpu_shared_used_bytes.unwrap_or(0)) as f64
                     / (1024.0 * 1024.0);
-                match self.prefs.locale {
-                    Locale::Vi => format!("{m:.0} MiB bộ nhớ đồ họa"),
-                    Locale::En => format!("{m:.0} MiB graphics memory"),
+                let eng_txt: String = self
+                    .snapshot
+                    .gpu_engines
+                    .iter()
+                    .take(2)
+                    .map(|e| format!("{} {:.0}%", e.name, e.utilization_percent))
+                    .collect::<Vec<_>>()
+                    .join(" · ");
+                if eng_txt.is_empty() {
+                    match self.prefs.locale {
+                        Locale::Vi => format!("{m:.0} MiB bộ nhớ đồ họa"),
+                        Locale::En => format!("{m:.0} MiB graphics memory"),
+                    }
+                } else {
+                    format!("{m:.0} MiB  •  {eng_txt}")
                 }
             }
             None => t.no_gpu_counter.into(),

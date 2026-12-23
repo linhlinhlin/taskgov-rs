@@ -74,10 +74,12 @@ impl GuiApp {
         let close_w = 52;
         let close_x = x + w - 14 - close_w;
         let left_buttons_edge = if armed_term {
-            let cancel_w = 56;
-            let confirm_w = 128;
+            let cancel_w = 54;
+            let tree_w = 96;
+            let confirm_w = 114;
             let cancel_x = close_x - 6 - cancel_w;
-            let confirm_x = cancel_x - 6 - confirm_w;
+            let tree_x = cancel_x - 6 - tree_w;
+            let confirm_x = tree_x - 6 - confirm_w;
             draw_button(
                 ops,
                 hits,
@@ -90,6 +92,19 @@ impl GuiApp {
                 pal.signal_btn_bg,
                 pal.signal_red_ink,
                 HitTarget::ConfirmTerminate(id),
+            );
+            draw_button(
+                ops,
+                hits,
+                tree_x,
+                dy + 12,
+                tree_w,
+                28,
+                t.act_end_tree,
+                pal.signal_red_bg,
+                pal.signal_red,
+                pal.signal_red,
+                HitTarget::ConfirmTerminateTree(id),
             );
             let c_hov = self.hovered_target == Some(HitTarget::CancelTerminate);
             draw_ghost_button(
@@ -296,17 +311,21 @@ impl GuiApp {
 
         let detail_line = match self.prefs.locale {
             Locale::Vi => format!(
-                "Luồng {}  •  Handle {}  •  Ưu tiên {}  •  Riêng {}",
+                "Luồng {} ({} chạy/{} chờ) • GPU {:.1}% ({}) • Riêng {}",
                 p.thread_count,
-                p.handle_count,
-                p.base_priority,
+                p.thread_states.running,
+                p.thread_states.waiting_sync,
+                p.gpu_percent,
+                fmt_mib(p.gpu_dedicated_bytes.max(p.gpu_shared_bytes)),
                 fmt_mib(p.private_bytes)
             ),
             Locale::En => format!(
-                "Threads {}  •  Handles {}  •  Priority {}  •  Private {}",
+                "Threads {} ({} run/{} sync) • GPU {:.1}% ({}) • Priv {}",
                 p.thread_count,
-                p.handle_count,
-                p.base_priority,
+                p.thread_states.running,
+                p.thread_states.waiting_sync,
+                p.gpu_percent,
+                fmt_mib(p.gpu_dedicated_bytes.max(p.gpu_shared_bytes)),
                 fmt_mib(p.private_bytes)
             ),
         };
@@ -322,6 +341,37 @@ impl GuiApp {
             true,
             FontTier::Small,
             false,
+        );
+        // Quick secondary diagnostics links (Wait Chain Explorer + MiniDump) on right header row
+        let dump_w = 70;
+        let wait_w = 74;
+        let dump_x = right_x + half_w - dump_w;
+        let wait_x = dump_x - 6 - wait_w;
+        draw_button(
+            ops,
+            hits,
+            wait_x,
+            body_y - 2,
+            wait_w,
+            20,
+            t.act_wait_chain,
+            pal.bg_elevated,
+            pal.border_subtle,
+            pal.ink_primary,
+            HitTarget::OpenWaitChainsFor(id),
+        );
+        draw_button(
+            ops,
+            hits,
+            dump_x,
+            body_y - 2,
+            dump_w,
+            20,
+            t.act_dump,
+            pal.bg_canvas,
+            pal.border_subtle,
+            pal.ink_secondary,
+            HitTarget::ManualAction(id, ManualActionKind::CreateDump),
         );
         push_text(
             ops,
@@ -365,7 +415,7 @@ impl GuiApp {
             ops,
             right_x,
             body_y,
-            half_w,
+            (half_w - 154).max(72),
             18,
             t.inspector_handles_title,
             pal.ink_muted,

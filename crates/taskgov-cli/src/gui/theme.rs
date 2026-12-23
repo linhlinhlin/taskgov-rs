@@ -14,34 +14,59 @@ pub enum GuiView {
     Processes,
     Performance,
     Analytics,
+    WaitChains,
+    Startup,
+    Services,
     Activity,
     Ports,
     Diagnostics,
 }
 
 impl GuiView {
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 9] = [
         Self::Processes,
         Self::Performance,
         Self::Analytics,
+        Self::WaitChains,
+        Self::Startup,
+        Self::Services,
         Self::Activity,
         Self::Ports,
         Self::Diagnostics,
     ];
 
-    /// Exact vertical pixel origin of the sidebar navigation pill for spring target tracking.
-    /// Accounts for the two studio section headings (`Monitor`: 0..2, `System`: 3..5).
+    /// Exact vertical pixel origin of the 26 px sidebar navigation pill for spring target tracking.
+    /// Fits cleanly inside `620 px` min height with `20 px` breathing room above the Governor Pulse card.
     #[inline]
     pub(super) const fn nav_pill_y(self) -> f64 {
         match self {
-            Self::Processes => 124.0,
-            Self::Performance => 160.0,
-            Self::Analytics => 196.0,
-            Self::Activity => 262.0,
-            Self::Ports => 298.0,
-            Self::Diagnostics => 334.0,
+            Self::Processes => 112.0,
+            Self::Performance => 142.0,
+            Self::Analytics => 172.0,
+            Self::WaitChains => 226.0,
+            Self::Startup => 254.0,
+            Self::Services => 282.0,
+            Self::Activity => 310.0,
+            Self::Ports => 338.0,
+            Self::Diagnostics => 366.0,
         }
     }
+}
+
+/// Filter pills for the Windows Services view.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ServicesFilter {
+    All,
+    Running,
+    Stopped,
+}
+
+/// Action button target for a single Windows Service row.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ServiceBtnKind {
+    Start,
+    Stop,
+    Restart,
 }
 
 /// Process table organization mode (Task Manager parity: Grouped by default, Flat, or Tree).
@@ -130,8 +155,18 @@ pub(super) enum HitTarget {
     InspectRow { row: usize, pid: u32 },
     ManualAction(ProcessIdentity, ManualActionKind),
     OpenFileLocation(ProcessIdentity),
+    OpenWaitChainsFor(ProcessIdentity),
+    SelectWaitProcess(ProcessIdentity),
+    RefreshWaitDetail,
+    SetAffinityPreset(ProcessIdentity, u64),
+    ToggleStartupItem(usize),
+    RefreshStartup,
+    SetServicesFilter(ServicesFilter),
+    RefreshServices,
+    ControlServiceRow(usize, ServiceBtnKind),
     ArmTerminate(ProcessIdentity),
     ConfirmTerminate(ProcessIdentity),
+    ConfirmTerminateTree(ProcessIdentity),
     CancelTerminate,
     CloseInspector,
     ToggleShowMore,

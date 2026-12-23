@@ -30,15 +30,95 @@ pub struct ThreadSnapshot {
     pub cpu_time_ms: u64,
 }
 
+/// Zero-syscall aggregate count of Windows NT thread states & wait queues.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadStateSummary {
+    pub total: u32,
+    pub running: u32,
+    pub ready: u32,
+    pub waiting_sync: u32,
+    pub waiting_delay: u32,
+    pub waiting_io: u32,
+    pub suspended: u32,
+    pub other: u32,
+}
+
+impl ThreadStateSummary {
+    pub fn accumulate(&mut self, other: Self) {
+        self.total = self.total.saturating_add(other.total);
+        self.running = self.running.saturating_add(other.running);
+        self.ready = self.ready.saturating_add(other.ready);
+        self.waiting_sync = self.waiting_sync.saturating_add(other.waiting_sync);
+        self.waiting_delay = self.waiting_delay.saturating_add(other.waiting_delay);
+        self.waiting_io = self.waiting_io.saturating_add(other.waiting_io);
+        self.suspended = self.suspended.saturating_add(other.suspended);
+        self.other = self.other.saturating_add(other.other);
+    }
+}
+
+/// Utilization of a single GPU engine class (`3D`, `Copy`, `VideoDecode`, `Compute`, ...).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuEngineUsage {
+    pub name: String,
+    pub utilization_percent: f32,
+}
+
+/// On-demand full Thread-State, Wait-Chain, and CPU Affinity diagnostic snapshot for one process.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessWaitDetail {
+    pub pid: u32,
+    pub process_name: String,
+    pub state_summary: ThreadStateSummary,
+    pub threads: Vec<ThreadSnapshot>,
+    pub wait_chains: Vec<WaitChainReport>,
+    pub deadlock_count: usize,
+    pub blocked_count: usize,
+    pub affinity_mask: Option<u64>,
+    pub system_affinity_mask: Option<u64>,
+    #[serde(default)]
+    pub affinity_mask_hex: Option<String>,
+    #[serde(default)]
+    pub system_affinity_mask_hex: Option<String>,
+}
+
+/// Serializable Windows Startup application entry (Registry Run + Startup folders).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupAppEntry {
+    pub name: String,
+    pub command: String,
+    pub scope: String,
+    pub location: String,
+    pub enabled: bool,
+    pub impact_hint: String,
+}
+
+/// Serializable Windows Service Control Manager (SCM) row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsServiceEntry {
+    pub service_name: String,
+    pub display_name: String,
+    pub state: String,
+    pub pid: Option<u32>,
+    pub can_stop: bool,
+    pub protected: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessSnapshot {
     pub identity: ProcessIdentity,
     pub parent_pid: u32,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_path: Option<String>,
     pub session_id: u32,
     pub base_priority: i32,
     pub cpu_percent: f32,
+    #[serde(default)]
+    pub gpu_percent: f32,
+    #[serde(default)]
+    pub gpu_dedicated_bytes: u64,
+    #[serde(default)]
+    pub gpu_shared_bytes: u64,
     pub working_set_bytes: u64,
     pub peak_working_set_bytes: u64,
     pub private_bytes: u64,
@@ -47,12 +127,15 @@ pub struct ProcessSnapshot {
     pub page_fault_rate_per_sec: f64,
     pub handle_count: u32,
     pub thread_count: u32,
+    #[serde(default)]
+    pub thread_states: ThreadStateSummary,
     pub io_read_bytes_per_sec: u64,
     pub io_write_bytes_per_sec: u64,
     pub is_foreground: bool,
     /// Zero-syscall `WinLAVD` latency-criticality classification inferred from kernel thread counters.
     #[serde(default)]
     pub lavd: LavdTelemetry,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<ThreadSnapshot>,
 }
 
@@ -230,6 +313,10 @@ pub struct SystemSnapshot {
     pub logical_cpu_count: usize,
     #[serde(default)]
     pub per_core_cpu_percent: Vec<f32>,
+    #[serde(default)]
+    pub gpu_engines: Vec<GpuEngineUsage>,
+    #[serde(default)]
+    pub thread_states: ThreadStateSummary,
     #[serde(default)]
     pub system_uptime_secs: u64,
     pub processes: Vec<ProcessSnapshot>,

@@ -17,9 +17,12 @@ pub mod native_gui;
 pub mod network;
 mod nt_types;
 pub mod power_plan;
+pub mod proc_actions;
 pub mod process;
 pub mod process_qos;
 pub mod service;
+pub mod services_enum;
+pub mod startup;
 pub mod timer;
 pub mod topology;
 pub mod wait_chain;
@@ -136,6 +139,10 @@ pub use app_meta::{
     validate_explorer_target_path, CoreTimesRaw, TerminateOutcome,
 };
 pub use power_plan::{get_active_power_scheme, set_active_power_scheme, PowerSchemeGuid};
+pub use proc_actions::{
+    query_verified_affinity_masks, sanitize_dump_stem, set_verified_affinity_mask_non_realtime,
+    write_verified_minidump,
+};
 pub use process_qos::{IoPriorityHint, MemoryPriorityLevel, PowerThrottlingRaw};
 
 pub use gpu::{GpuMonitor, GpuTelemetryRaw};
@@ -159,14 +166,22 @@ pub use network::{
     RawPortEntry, TcpState,
 };
 pub use process::{
-    get_foreground_pid, query_process_image_path, query_processes_and_threads,
-    query_processes_filtered_threads, query_processes_with_options, RawProcessEntry,
-    RawThreadEntry,
+    get_foreground_pid, query_process_image_path, query_process_threads_only,
+    query_processes_and_threads, query_processes_filtered_threads, query_processes_with_options,
+    RawProcessEntry, RawThreadEntry,
 };
 pub use service::{
     install_ctrl_c_flag, install_service, query_service_status, run_service_dispatcher,
     uninstall_service, ServiceState, ServiceStatusReporter, DEFAULT_SERVICE_DISPLAY,
     DEFAULT_SERVICE_NAME,
+};
+pub use services_enum::{
+    control_windows_service, enumerate_windows_services, is_protected_windows_service,
+    RawServiceEntry, ServiceControlAction,
+};
+pub use startup::{
+    enumerate_startup_apps, estimate_startup_impact, parse_startup_approved_enabled,
+    set_startup_item_enabled, RawStartupEntry, StartupScope,
 };
 pub use timer::{HighResTimer, NamedMutex, QpcClock};
 pub use topology::{

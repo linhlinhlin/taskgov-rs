@@ -48,6 +48,11 @@ foreach ($lnkDir in @($startMenu, $desktopDir)) {
         }
     }
 }
+$msiMenuDir = Join-Path $startMenu 'TaskGov'
+if (Test-Path -LiteralPath $msiMenuDir) {
+    Remove-Item -LiteralPath $msiMenuDir -Recurse -Force -ErrorAction SilentlyContinue
+}
+Remove-ItemProperty -Path 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run' -Name 'TaskGovService' -ErrorAction SilentlyContinue
 
 $envKey = [Microsoft.Win32.Registry]::CurrentUser.OpenSubKey('Environment', $true)
 if ($null -ne $envKey) {

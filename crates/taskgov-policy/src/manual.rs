@@ -30,6 +30,10 @@ pub enum ManualActionKind {
     Trim,
     /// Terminate a non-critical, non-Realtime process on a Zero-TOCTOU verified handle.
     Terminate,
+    /// Terminate a process and all causally valid descendants bottom-up (Zero-TOCTOU verified).
+    TerminateTree,
+    /// Write an on-demand Windows MiniDump (`MiniDumpNormal`) to `%TEMP%\TaskGov-Dumps`.
+    CreateDump,
 }
 
 impl ManualActionKind {
@@ -39,6 +43,8 @@ impl ManualActionKind {
             Self::Restore => "restore",
             Self::Trim => "trim",
             Self::Terminate => "terminate",
+            Self::TerminateTree => "terminate_tree",
+            Self::CreateDump => "create_dump",
         }
     }
 }
@@ -110,6 +116,7 @@ const CRITICAL_MANUAL_PROTECTED_NAMES: &[&str] = &[
     "audiodg.exe",
     "taskgov.exe",
     "taskgov-rs.exe",
+    "taskgov-service.exe",
     "wtm.exe",
 ];
 
@@ -262,6 +269,10 @@ impl GovernorRuntime {
             ManualActionKind::Restrain => self.execute_manual_restrain(pid, snapshot, now_ms),
             ManualActionKind::Trim => self.execute_manual_trim(pid, snapshot, now_ms),
             ManualActionKind::Terminate => self.execute_manual_terminate(pid, snapshot, now_ms),
+            ManualActionKind::TerminateTree => {
+                self.execute_manual_terminate_tree(pid, snapshot, now_ms)
+            }
+            ManualActionKind::CreateDump => self.execute_manual_create_dump(pid, snapshot, now_ms),
         }
     }
 
@@ -295,7 +306,11 @@ impl GovernorRuntime {
             );
         }
         let id = proc.identity;
-        if self.manual_restraints.contains_key(&id) {
+        if self
+            .manual_restraints
+            .get(&id)
+            .is_some_and(|rec| rec.mask.priority && rec.mask.power_throttling)
+        {
             return ManualActionResult {
                 ok: true,
                 pid,
@@ -357,18 +372,27 @@ impl GovernorRuntime {
                 ),
                 rss_before_bytes: None,
                 rss_after_bytes: None,
-                manually_restrained: false,
+                manually_restrained: self.manual_restraints.contains_key(&id),
             },
             Ok(Some(saved)) => {
-                self.manual_restraints.insert(
-                    id,
-                    ManualRestraintRecord {
+                self.manual_restraints
+                    .entry(id)
+                    .and_modify(|rec| {
+                        if !rec.mask.priority {
+                            rec.saved.priority = saved.priority;
+                            rec.mask.priority = true;
+                        }
+                        if !rec.mask.power_throttling {
+                            rec.saved.power_throttling = saved.power_throttling;
+                            rec.mask.power_throttling = true;
+                        }
+                    })
+                    .or_insert_with(|| ManualRestraintRecord {
                         identity: id,
                         process_name: proc.name.clone(),
                         saved,
                         mask: applied_mask,
-                    },
-                );
+                    });
                 self.decision_log.push(GovernorDecision {
                     timestamp_unix_ms: now_ms,
                     pid: Some(pid),
@@ -399,12 +423,20 @@ impl GovernorRuntime {
                 saved,
                 mutated,
             }) => {
+                let prev_aff = self
+                    .manual_restraints
+                    .get(&id)
+                    .and_then(|r| r.saved.affinity_mask);
+                let mut merged_saved = *saved;
+                if merged_saved.affinity_mask.is_none() {
+                    merged_saved.affinity_mask = prev_aff;
+                }
                 self.manual_restraints.insert(
                     id,
                     ManualRestraintRecord {
                         identity: id,
                         process_name: proc.name.clone(),
-                        saved: *saved,
+                        saved: merged_saved,
                         mask: mutated,
                     },
                 );
@@ -455,7 +487,7 @@ impl GovernorRuntime {
                     detail,
                     rss_before_bytes: None,
                     rss_after_bytes: None,
-                    manually_restrained: false,
+                    manually_restrained: self.manual_restraints.contains_key(&id),
                 }
             }
         }

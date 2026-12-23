@@ -11,6 +11,7 @@ mod gui;
 mod mcp;
 mod service_host;
 mod service_ipc;
+mod service_ipc_ext;
 mod tui;
 mod uninstall;
 mod web;

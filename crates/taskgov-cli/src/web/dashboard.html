@@ -1419,7 +1419,110 @@ dialog[open]:where(:not([data-closing])) {
 .handle-fill { height: 100%; background: var(--ink-2); border-radius: 3px; }
 .handle-fill[data-top="true"] { background: var(--ink); }
 
+/* v0.9 Wait Chains, Startup Switches, Services & Inspector Tabs (Modern Web Guidance) */
+.wait-stack { display: flex; flex-direction: column; gap: 14px; }
+.thread-bar-track {
+  display: flex;
+  height: 10px;
+  border-radius: 5px;
+  overflow: hidden;
+  background: var(--bg);
+  margin: 8px 0 10px;
+}
+.thread-seg { height: 100%; min-width: 2px; }
+.thread-legend { display: flex; flex-wrap: wrap; gap: 10px 16px; font-size: 12px; color: var(--ink-2); font-family: var(--font-mono); }
+.wait-grid { display: grid; grid-template-columns: minmax(240px, 38%) minmax(0, 1fr); gap: 14px; align-items: start; }
+.wait-list { display: flex; flex-direction: column; gap: 4px; max-height: 440px; overflow-y: auto; }
+.wait-row-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  cursor: pointer;
+  text-align: left;
+  width: 100%;
+}
+.wait-row-btn:hover { background: var(--hover); color: var(--ink); }
+.wait-row-btn[aria-current="true"] { background: var(--surface-2); color: var(--ink); font-weight: 500; }
+.wait-row-meta { font-family: var(--font-mono); font-size: 11.5px; color: var(--ink-muted); white-space: nowrap; }
+.chain-list { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 12px; }
+.chain-item {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 7px 10px;
+  border-radius: 7px;
+  background: var(--bg);
+  border: 1px solid var(--hair-subtle);
+  color: var(--ink-2);
+  overflow-x: auto;
+}
+.chain-item[data-deadlock="true"] { border-color: var(--signal); background: var(--signal-bg); color: var(--signal); font-weight: 600; }
+.affinity-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; margin: 8px 0 10px; }
+.core-chip-lbl {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 3px 7px;
+  border-radius: 6px;
+  background: var(--bg);
+  border: 1px solid var(--hair-subtle);
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-2);
+  cursor: pointer;
+}
+.core-chip-lbl input { accent-color: var(--focus); cursor: pointer; }
+.switch-wrap { display: inline-flex; align-items: center; gap: 8px; cursor: pointer; font-size: 12px; color: var(--ink-2); }
+.switch-wrap input[type="checkbox"][switch] {
+  accent-color: var(--focus);
+  width: 32px;
+  height: 18px;
+  margin: 0;
+  cursor: pointer;
+}
+.switch-wrap input[type="checkbox"][switch]:focus-visible { outline: 2px solid var(--focus); outline-offset: 3px; border-radius: 999px; }
+.inspect-tablist {
+  display: flex;
+  gap: 4px;
+  border-bottom: 1px solid var(--hair-subtle);
+  margin-bottom: 2px;
+}
+.inspect-tab {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-ui);
+  font-size: 12.5px;
+  font-weight: 500;
+  padding: 7px 12px;
+  cursor: pointer;
+  position: relative;
+}
+.inspect-tab:hover { color: var(--ink); }
+.inspect-tab[aria-selected="true"] { color: var(--ink); }
+.inspect-tab[aria-selected="true"]::after {
+  content: "";
+  position: absolute;
+  inset: auto 0 -1px;
+  border-block-end: 2px solid var(--focus);
+}
+.inspect-tab:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; border-radius: 5px; }
+.svc-actions { display: inline-flex; gap: 5px; align-items: center; }
+.svc-pill { font-size: 11px; padding: 2px 7px; border-radius: 999px; font-weight: 500; }
+.svc-pill[data-running="true"] { background: var(--ok-bg); color: var(--ok); }
+.svc-pill[data-running="false"] { background: var(--surface-2); color: var(--ink-muted); }
+
 @media (max-width: 840px) {
+  .wait-grid { grid-template-columns: 1fr; }
   .app-shell,
   .app-shell[data-collapsed="true"] { grid-template-columns: 1fr; }
   .sidebar {
@@ -1500,6 +1603,25 @@ dialog[open]:where(:not([data-closing])) {
 
       <div class="nav-divider-compact" aria-hidden="true"></div>
       <div class="nav-section" data-i18n="nav_section_system">System</div>
+      <button type="button" class="nav-item" data-view="wait_chains" title="Wait Chains">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="4.5" cy="5" r="2.1"/><circle cx="13.5" cy="9" r="2.1"/><circle cx="4.5" cy="13" r="2.1"/><line x1="6.4" y1="5.9" x2="11.5" y2="8.1"/><line x1="11.5" y1="9.9" x2="6.4" y2="12.1"/></svg>
+          <span class="nav-label" data-i18n="nav_wait_chains">Wait Chains</span>
+        </span>
+        <span class="nav-count" id="nav-deadlock-count"></span>
+      </button>
+      <button type="button" class="nav-item" data-view="startup" title="Startup">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><line x1="9" y1="13" x2="9" y2="3.5"/><polyline points="5.2 7.2 9 3.4 12.8 7.2"/><line x1="3.5" y1="15" x2="14.5" y2="15"/></svg>
+          <span class="nav-label" data-i18n="nav_startup">Startup</span>
+        </span>
+      </button>
+      <button type="button" class="nav-item" data-view="services" title="Services">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="3.8"/><circle cx="9" cy="9" r="1.2" fill="currentColor" stroke="none"/><line x1="9" y1="2.2" x2="9" y2="4.4"/><line x1="9" y1="13.6" x2="9" y2="15.8"/><line x1="2.2" y1="9" x2="4.4" y2="9"/><line x1="13.6" y1="9" x2="15.8" y2="9"/></svg>
+          <span class="nav-label" data-i18n="nav_services">Services</span>
+        </span>
+      </button>
       <button type="button" class="nav-item" data-view="activity" title="Activity">
         <span class="nav-item-main">
           <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.2 14.5 4.4v4.4c0 3.3-2.3 5.8-5.5 7-3.2-1.2-5.5-3.7-5.5-7V4.4L9 2.2Z"/><polyline points="6.6 9.1 8.3 10.8 11.7 7.3"/></svg>
@@ -1795,6 +1917,105 @@ dialog[open]:where(:not([data-closing])) {
       </div>
     </section>
 
+    <section class="view-panel" id="panel-wait_chains" hidden>
+      <div class="wait-stack">
+        <article class="analytics-card">
+          <div class="chart-head">
+            <span class="chart-title" id="wait-summary-title" data-i18n="wait_states_title">All Windows thread states & wait queues</span>
+            <button type="button" class="btn" id="btn-wait-refresh">
+              <span data-i18n="refresh">Refresh</span>
+            </button>
+          </div>
+          <div class="thread-bar-track" id="thread-state-bar" aria-hidden="true"></div>
+          <div class="thread-legend" id="thread-state-legend"></div>
+        </article>
+        <div class="wait-grid">
+          <article class="analytics-card">
+            <div class="chart-head">
+              <span class="chart-title" data-i18n="wait_proc_list">Processes by wait queue</span>
+            </div>
+            <div class="wait-list" id="wait-proc-list"></div>
+          </article>
+          <article class="analytics-card">
+            <div class="chart-head">
+              <span class="chart-title" id="wait-detail-title">—</span>
+              <span class="reconcile-text" id="wait-detail-meta"></span>
+            </div>
+            <div class="affinity-row" id="wait-affinity-row"></div>
+            <div class="handles-heading" data-i18n="wait_chains_heading">Live lock wait chains (WCT)</div>
+            <div class="chain-list" id="wait-chain-list"></div>
+            <div class="table-wrap" style="max-height:260px;overflow-y:auto;">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="num" style="width:70px;">TID</th>
+                    <th data-i18n="wait_col_state">State</th>
+                    <th data-i18n="wait_col_reason">Wait Reason</th>
+                    <th class="num" style="width:54px;">Prio</th>
+                    <th class="num" style="width:82px;">CtxSw</th>
+                  </tr>
+                </thead>
+                <tbody id="wait-threads-tbody"></tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="view-panel" id="panel-startup" hidden>
+      <div class="ports-toolbar">
+        <span class="reconcile-text" id="startup-meta">—</span>
+        <button type="button" class="btn" id="btn-startup-refresh">
+          <span data-i18n="refresh">Refresh</span>
+        </button>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th data-i18n="col_process">App</th>
+              <th data-i18n="startup_col_loc" style="width:130px;">Location</th>
+              <th data-i18n="startup_col_impact" style="width:84px;">Impact</th>
+              <th data-i18n="col_status" style="width:128px;">Status</th>
+            </tr>
+          </thead>
+          <tbody id="startup-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="view-panel" id="panel-services" hidden>
+      <div class="ports-toolbar">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <div class="pill-group" id="svc-filter-pills">
+            <button type="button" class="pill-btn" data-flt="all" aria-pressed="true" data-i18n="cat_all">All</button>
+            <button type="button" class="pill-btn" data-flt="running" aria-pressed="false" data-i18n="svc_running">Running</button>
+            <button type="button" class="pill-btn" data-flt="stopped" aria-pressed="false" data-i18n="svc_stopped">Stopped</button>
+          </div>
+          <input type="search" id="svc-filter-input" class="search-input" style="max-width:220px;padding:5px 10px;" placeholder="Filter services…">
+          <span class="reconcile-text" id="services-meta"></span>
+        </div>
+        <button type="button" class="btn" id="btn-services-refresh">
+          <span data-i18n="refresh">Refresh</span>
+        </button>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th data-i18n="svc_col_name">Service</th>
+              <th data-i18n="svc_col_desc">Description</th>
+              <th class="num" style="width:72px;" data-i18n="col_pid">PID</th>
+              <th style="width:94px;" data-i18n="col_status">Status</th>
+              <th style="width:146px;" data-i18n="svc_col_actions">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="services-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
     <section class="view-panel" id="panel-activity" hidden>
       <div class="empty-state" id="activity-empty">
         <svg width="28" height="28" viewBox="0 0 18 18" class="ico" style="color:var(--ink-muted);" aria-hidden="true"><path d="M9 2.2 14.5 4.4v4.4c0 3.3-2.3 5.8-5.5 7-3.2-1.2-5.5-3.7-5.5-7V4.4L9 2.2Z"/><polyline points="6.6 9.1 8.3 10.8 11.7 7.3"/></svg>
@@ -1958,28 +2179,46 @@ dialog[open]:where(:not([data-closing])) {
       <button type="button" class="btn" id="btn-inspect-folder">
         <span data-i18n="act_open_folder">Open folder</span>
       </button>
+      <button type="button" class="btn" id="btn-inspect-dump">
+        <span data-i18n="act_dump">Dump</span>
+      </button>
       <button type="button" class="btn" id="btn-inspect-end">
         <span data-i18n="act_end_task">End task</span>
       </button>
       <button type="button" class="btn btn-danger" id="btn-inspect-confirm-end" hidden>
-        <span data-i18n="act_confirm_end">Confirm end?</span>
+        <span data-i18n="act_confirm_end">End process</span>
+      </button>
+      <button type="button" class="btn btn-danger" id="btn-inspect-confirm-tree" hidden>
+        <span data-i18n="act_end_tree">End tree</span>
       </button>
       <button type="button" class="btn" id="btn-inspect-cancel-end" hidden>
         <span data-i18n="act_cancel">Cancel</span>
       </button>
     </div>
     <div class="inspect-feedback" id="inspect-feedback" role="status" aria-live="polite" hidden></div>
-    <div class="inspect-stats" id="inspect-stats"></div>
-    <div class="inspect-spark-wrap">
-      <div class="inspect-spark-head">
-        <span data-i18n="inspect_cpu_trend">Live CPU trend</span>
-        <span class="inspect-spark-val" id="inspect-spark-val">—</span>
-      </div>
-      <svg class="inspect-spark" id="inspect-spark" viewBox="0 0 420 54" preserveAspectRatio="none" role="img" aria-label="Live process CPU history"></svg>
+    <div class="inspect-tablist" role="tablist" aria-label="Inspector sections">
+      <button type="button" class="inspect-tab" id="tab-inspect-overview" role="tab" aria-selected="true" data-i18n="inspect_tab_overview">Overview & Handles</button>
+      <button type="button" class="inspect-tab" id="tab-inspect-wait" role="tab" aria-selected="false" data-i18n="inspect_tab_wait">Wait Chain & Affinity</button>
     </div>
-    <div>
-      <div class="handles-heading" data-i18n="kernel_handles">Kernel handle types</div>
-      <div class="handles-list" id="inspect-handles"></div>
+    <div id="tabpanel-inspect-overview" role="tabpanel" aria-labelledby="tab-inspect-overview" style="display:flex;flex-direction:column;gap:14px;">
+      <div class="inspect-stats" id="inspect-stats"></div>
+      <div class="inspect-spark-wrap">
+        <div class="inspect-spark-head">
+          <span data-i18n="inspect_cpu_trend">Live CPU trend</span>
+          <span class="inspect-spark-val" id="inspect-spark-val">—</span>
+        </div>
+        <svg class="inspect-spark" id="inspect-spark" viewBox="0 0 420 54" preserveAspectRatio="none" role="img" aria-label="Live process CPU history"></svg>
+      </div>
+      <div>
+        <div class="handles-heading" data-i18n="kernel_handles">Kernel handle types</div>
+        <div class="handles-list" id="inspect-handles"></div>
+      </div>
+    </div>
+    <div id="tabpanel-inspect-wait" role="tabpanel" aria-labelledby="tab-inspect-wait" hidden>
+      <div class="affinity-row" id="inspect-affinity-row"></div>
+      <div class="handles-heading" data-i18n="wait_chains_heading">Live lock wait chains (WCT)</div>
+      <div class="chain-list" id="inspect-chains"></div>
+      <div class="handles-list" id="inspect-threads"></div>
     </div>
   </div>
 </dialog>
@@ -1988,7 +2227,7 @@ dialog[open]:where(:not([data-closing])) {
 (() => {
   'use strict';
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  const VALID_VIEWS = new Set(['processes', 'performance', 'analytics', 'activity', 'ports', 'diagnostics']);
+  const VALID_VIEWS = new Set(['processes', 'performance', 'analytics', 'wait_chains', 'startup', 'services', 'activity', 'ports', 'diagnostics']);
   const VALID_SORTS = new Set(['cpu', 'rss', 'io', 'pid', 'name']);
 
   const CURATED_NAMES = {
@@ -2066,7 +2305,25 @@ dialog[open]:where(:not([data-closing])) {
       pulse_mode: (en, n) => `${en ? 'Bảo vệ' : 'Quan sát'} · ${n} kìm hãm`,
       pulse_foot: (m, p) => `Web ${m} MiB · ${p} tác vụ`,
       nav_processes: 'Tiến trình', nav_performance: 'Hiệu năng', nav_analytics: 'Thống kê',
+      nav_wait_chains: 'Vòng đợi', nav_startup: 'Khởi động', nav_services: 'Dịch vụ',
       nav_activity: 'Hoạt động', nav_ports: 'Cổng mạng', nav_diagnostics: 'Chẩn đoán',
+      wait_states_title: 'Toàn bộ trạng thái luồng & vòng đợi nhân Windows',
+      wait_proc_list: 'Tiến trình theo hàng đợi khóa / luồng',
+      wait_chains_heading: 'Chuỗi chờ khóa trực tiếp (Windows Wait Chain Traversal)',
+      wait_col_state: 'Trạng thái', wait_col_reason: 'Lý do chờ (KWAIT_REASON)',
+      wait_none: 'Không phát hiện luồng bị chặn chéo hay deadlock.',
+      st_running: 'Đang chạy', st_ready: 'Sẵn sàng', st_sync_wait: 'Chờ khóa/IPC',
+      st_delay: 'Ngủ/Hẹn giờ', st_io_wait: 'Chờ I/O', st_suspended: 'Tạm treo',
+      startup_col_loc: 'Vị trí', startup_col_impact: 'Ảnh hưởng',
+      startup_enabled: 'Đang bật', startup_disabled: 'Đã tắt',
+      svc_running: 'Đang chạy', svc_stopped: 'Đã dừng', svc_protected: 'Bảo vệ',
+      svc_start: 'Chạy', svc_stop: 'Dừng', svc_restart: 'Khởi động lại',
+      svc_col_name: 'Dịch vụ', svc_col_desc: 'Tên hiển thị', svc_col_actions: 'Điều khiển',
+      act_end_tree: 'Kết thúc cây', act_dump: 'Xuất Dump',
+      inspect_tab_overview: 'Tổng quan & Handle', inspect_tab_wait: 'Vòng đợi & Affinity',
+      apply_affinity: 'Áp dụng Affinity',
+      action_terminated_tree: (n, p) => `Đã kết thúc cây tiến trình ${n} (PID ${p})`,
+      action_dump_ok: (n, d) => `Đã tạo tệp dump cho ${n}: ${d}`,
       conn_connecting: 'Đang kết nối…', conn_service: 'Dịch vụ nền đang chạy',
       conn_disconnected: 'Mất kết nối dịch vụ', conn_standalone: 'Chế độ độc lập',
       theme_light: 'Sáng', theme_dark: 'Tối', lang_code: 'VI', welcome_guide: 'Hướng dẫn nhanh',
@@ -2165,7 +2422,25 @@ dialog[open]:where(:not([data-closing])) {
       pulse_mode: (en, n) => `${en ? 'Protect' : 'Observe'} · ${n} restrained`,
       pulse_foot: (m, p) => `Web ${m} MiB · ${p} procs`,
       nav_processes: 'Processes', nav_performance: 'Performance', nav_analytics: 'Analytics',
+      nav_wait_chains: 'Wait Chains', nav_startup: 'Startup', nav_services: 'Services',
       nav_activity: 'Activity', nav_ports: 'Ports', nav_diagnostics: 'Diagnostics',
+      wait_states_title: 'System-wide Windows thread states & wait queues',
+      wait_proc_list: 'Processes by wait queue',
+      wait_chains_heading: 'Live lock wait chains (Windows Wait Chain Traversal)',
+      wait_col_state: 'State', wait_col_reason: 'Wait Reason (KWAIT_REASON)',
+      wait_none: 'No cross-thread lock contention or deadlock cycles detected.',
+      st_running: 'Running', st_ready: 'Ready', st_sync_wait: 'Sync/IPC wait',
+      st_delay: 'Timer sleep', st_io_wait: 'I/O & page', st_suspended: 'Suspended',
+      startup_col_loc: 'Location', startup_col_impact: 'Impact',
+      startup_enabled: 'Enabled', startup_disabled: 'Disabled',
+      svc_running: 'Running', svc_stopped: 'Stopped', svc_protected: 'Protected',
+      svc_start: 'Start', svc_stop: 'Stop', svc_restart: 'Restart',
+      svc_col_name: 'Service', svc_col_desc: 'Display name', svc_col_actions: 'Actions',
+      act_end_tree: 'End tree', act_dump: 'Dump',
+      inspect_tab_overview: 'Overview & Handles', inspect_tab_wait: 'Wait Chain & Affinity',
+      apply_affinity: 'Apply Affinity',
+      action_terminated_tree: (n, p) => `Ended process tree ${n} (PID ${p})`,
+      action_dump_ok: (n, d) => `Created memory dump for ${n}: ${d}`,
       conn_connecting: 'Connecting…', conn_service: 'Background service',
       conn_disconnected: 'Service disconnected', conn_standalone: 'Standalone mode',
       theme_light: 'Light', theme_dark: 'Dark', lang_code: 'EN', welcome_guide: 'Welcome guide',
@@ -2331,6 +2606,12 @@ dialog[open]:where(:not([data-closing])) {
     showAllRows: false,
     paused: false,
     portsListeningOnly: true,
+    waitSelectedPid: null,
+    waitSelectedCt: null,
+    servicesFilter: 'all',
+    servicesCache: [],
+    startupCache: [],
+    inspectTab: 'overview',
     dryRun: true,
     activeRestraints: 0,
     enforcedRestraints: 0,
@@ -2476,6 +2757,10 @@ dialog[open]:where(:not([data-closing])) {
     syncModeButtons(store.dryRun, store.activeRestraints, store.enforcedRestraints);
     if (store.lastData) renderDataSnapshot(store.lastData);
     if (store.view === 'ports') refreshPorts();
+    if (store.view === 'startup') refreshStartup();
+    if (store.view === 'services') renderServicesTable();
+    if (store.view === 'wait_chains') renderWaitChainsPanel();
+    $('svc-filter-input').placeholder = store.lang === 'vi' ? 'Lọc tên dịch vụ…' : 'Filter services…';
     requestAnimationFrame(() => moveNavIndicator(true));
   }
 
@@ -2855,6 +3140,9 @@ dialog[open]:where(:not([data-closing])) {
     moveNavIndicator(!withTransition);
     if (!skipUrl) syncUrl(false);
     if (view === 'ports') refreshPorts();
+    if (view === 'startup') refreshStartup();
+    if (view === 'services') refreshServices();
+    if (view === 'wait_chains') renderWaitChainsPanel();
   }
 
   function applySortHeaders() {
@@ -3598,6 +3886,7 @@ dialog[open]:where(:not([data-closing])) {
   function setEndConfirmState(armed) {
     $('btn-inspect-end').hidden = armed;
     $('btn-inspect-confirm-end').hidden = !armed;
+    $('btn-inspect-confirm-tree').hidden = !armed;
     $('btn-inspect-cancel-end').hidden = !armed;
   }
 
@@ -3606,8 +3895,10 @@ dialog[open]:where(:not([data-closing])) {
     $('btn-inspect-restrain').disabled = blocked;
     $('btn-inspect-trim').disabled = blocked;
     $('btn-inspect-folder').disabled = blocked || !inspectTargetHasPath;
+    $('btn-inspect-dump').disabled = blocked;
     $('btn-inspect-end').disabled = blocked;
     $('btn-inspect-confirm-end').disabled = blocked;
+    $('btn-inspect-confirm-tree').disabled = blocked;
     $('btn-inspect-cancel-end').disabled = blocked;
   }
 
@@ -3620,8 +3911,10 @@ dialog[open]:where(:not([data-closing])) {
     $('lbl-inspect-restrain').textContent = isRestrained ? d.act_restore : d.act_restrain;
     $('btn-inspect-trim').dataset.pid = String(pid);
     $('btn-inspect-folder').dataset.pid = String(pid);
+    $('btn-inspect-dump').dataset.pid = String(pid);
     $('btn-inspect-end').dataset.pid = String(pid);
     $('btn-inspect-confirm-end').dataset.pid = String(pid);
+    $('btn-inspect-confirm-tree').dataset.pid = String(pid);
   }
 
   function formatManualActionMsg(out) {
@@ -3637,6 +3930,8 @@ dialog[open]:where(:not([data-closing])) {
     if (out.action === 'restrain') return d.action_restrained(out.process_name, out.pid);
     if (out.action === 'restore') return d.action_restored(out.process_name, out.pid);
     if (out.action === 'terminate') return d.action_terminated(out.process_name, out.pid);
+    if (out.action === 'terminate_tree') return d.action_terminated_tree(out.process_name, out.pid);
+    if (out.action === 'create_dump') return d.action_dump_ok(out.process_name, out.detail || '');
     if (out.action === 'trim') {
       const before = out.rss_before_bytes || 0;
       const after = out.rss_after_bytes || 0;
@@ -3681,7 +3976,7 @@ dialog[open]:where(:not([data-closing])) {
         syncInspectActionButtons(pid, store.manualRestrainedPids.has(pid));
       }
       await refreshState(true);
-      if (out.ok && action === 'terminate') {
+      if (out.ok && (action === 'terminate' || action === 'terminate_tree')) {
         if (stillViewing()) {
           inspectTargetAlive = false;
           setEndConfirmState(false);
@@ -3745,8 +4040,8 @@ dialog[open]:where(:not([data-closing])) {
         const stats = [
           [curD.metric_cpu, `${(p.cpu_percent || 0).toFixed(1)}%`],
           [curD.metric_memory, fmtMib(p.working_set_bytes || 0)],
-          [curD.stat_private, fmtMib(p.private_bytes || 0)],
-          [curD.stat_threads, String(p.thread_count || 0)],
+          [curD.metric_gpu, `${(p.gpu_percent || 0).toFixed(1)}% (${fmtMib(Math.max(p.gpu_dedicated_bytes || 0, p.gpu_shared_bytes || 0))})`],
+          [curD.stat_threads, `${p.thread_count || 0} (${(p.thread_states && p.thread_states.waiting_sync) || 0}S)`],
           [curD.stat_handles, String(p.handle_count || 0)],
           [curD.stat_pf, `${Math.round(p.page_fault_rate_per_sec || 0)}/s`],
         ];
@@ -3814,6 +4109,10 @@ dialog[open]:where(:not([data-closing])) {
     $('inspect-feedback').hidden = true;
     $('inspect-stats').replaceChildren();
     $('inspect-handles').replaceChildren();
+    $('inspect-affinity-row').replaceChildren();
+    $('inspect-chains').replaceChildren();
+    $('inspect-threads').replaceChildren();
+    setInspectTab('overview');
     $('inspect-spark-val').textContent = liveProc ? `${(liveProc.cpu_percent || 0).toFixed(1)}%` : '—';
     drawInspectSparkline(store.inspectHistory);
     syncInspectActionButtons(pid, store.manualRestrainedPids.has(pid));
@@ -3975,7 +4274,9 @@ dialog[open]:where(:not([data-closing])) {
     $('perf-gpu-val').textContent = hasGpu ? `${s.gpu_percent.toFixed(1)}%` : '—';
     if (hasGpu) {
       const vram = Math.max(s.gpu_dedicated_used_bytes || 0, s.gpu_shared_used_bytes || 0) / 1048576;
-      $('perf-gpu-sub').textContent = d.gpu_sub(Math.round(vram));
+      const engs = (data.snapshot.gpu_engines || []).slice(0, 3)
+        .map((e) => `${e.name} ${(e.utilization_percent || 0).toFixed(0)}%`).join(' · ');
+      $('perf-gpu-sub').textContent = engs ? `${d.gpu_sub(Math.round(vram))}  •  ${engs}` : d.gpu_sub(Math.round(vram));
     } else {
       $('perf-gpu-sub').textContent = d.no_gpu_counter;
     }
@@ -4020,6 +4321,341 @@ dialog[open]:where(:not([data-closing])) {
     renderAnalytics(data);
     renderActivity(data.decisions || []);
     renderDiagnostics(data);
+    const dlCnt = (data.snapshot.wct_dependency && data.snapshot.wct_dependency.deadlock_cycle_pids)
+      ? data.snapshot.wct_dependency.deadlock_cycle_pids.length : 0;
+    $('nav-deadlock-count').textContent = dlCnt > 0 ? String(dlCnt) : '';
+    if (store.view === 'wait_chains') renderWaitChainsPanel();
+  }
+
+  function parseBigMask(hexVal, numVal, fallback) {
+    try {
+      if (typeof hexVal === 'string' && hexVal.trim()) return BigInt(hexVal.trim());
+      if (numVal !== null && numVal !== undefined) return BigInt(numVal);
+    } catch (_) {}
+    return fallback;
+  }
+
+  function renderAffinityControls(container, pid, ct, curMask, sysMask, curHex, sysHex) {
+    container.replaceChildren();
+    const d = tr();
+    let sMask = parseBigMask(sysHex, sysMask, 0xFFn);
+    if (sMask <= 0n) sMask = 0xFFn;
+    const draftMask = parseBigMask(curHex, curMask, sMask);
+    const lbl = document.createElement('span');
+    lbl.className = 'reconcile-text';
+    lbl.textContent = `CPU Affinity (0x${draftMask.toString(16).toUpperCase()}):`;
+    container.appendChild(lbl);
+    const boxes = [];
+    for (let bit = 0; bit < 64; bit++) {
+      const bitMask = 1n << BigInt(bit);
+      if ((sMask & bitMask) === 0n) continue;
+      const wrap = document.createElement('label');
+      wrap.className = 'core-chip-lbl';
+      const cb = document.createElement('input');
+      cb.type = 'checkbox';
+      cb.checked = (draftMask & bitMask) !== 0n;
+      cb.dataset.bit = String(bit);
+      boxes.push(cb);
+      const sp = document.createElement('span');
+      sp.textContent = `C${bit}`;
+      wrap.append(cb, sp);
+      container.appendChild(wrap);
+    }
+    const applyBtn = document.createElement('button');
+    applyBtn.type = 'button';
+    applyBtn.className = 'btn';
+    applyBtn.textContent = d.apply_affinity;
+    applyBtn.addEventListener('click', async () => {
+      let nextMask = 0n;
+      for (const cb of boxes) {
+        if (cb.checked) nextMask |= (1n << BigInt(Number(cb.dataset.bit)));
+      }
+      if (nextMask === 0n) return;
+      const body = { pid, mask_hex: `0x${nextMask.toString(16).toUpperCase()}` };
+      if (nextMask <= 0x1FFFFFFFFFFFFFn) body.mask = Number(nextMask);
+      if (ct) body.creation_time_str = ct;
+      try {
+        const res = await fetch('/api/set-affinity', {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body),
+        });
+        const out = await res.json();
+        setToast(out.detail || out.error || 'Affinity updated', out.ok ? 'ok' : 'err');
+        if (out.ok) {
+          refreshState(true);
+          if (store.view === 'wait_chains') loadWaitDetail(pid, ct);
+          if (store.modal.kind === 'inspect' && store.modal.pid === pid) loadInspectorWaitTab(pid, ct);
+        }
+      } catch (err) { setToast(`${err}`, 'err'); }
+    });
+    container.appendChild(applyBtn);
+  }
+
+  function renderWaitChainsList(container, chains) {
+    container.replaceChildren();
+    const interesting = (chains || []).filter((c) => (c.nodes && c.nodes.length > 1) || c.is_deadlock_cycle);
+    if (!interesting.length) {
+      const ok = document.createElement('div');
+      ok.className = 'chain-item';
+      ok.style.color = 'var(--ok)';
+      ok.textContent = tr().wait_none;
+      container.appendChild(ok);
+      return;
+    }
+    for (const ch of interesting.slice(0, 8)) {
+      const el = document.createElement('div');
+      el.className = 'chain-item';
+      el.dataset.deadlock = ch.is_deadlock_cycle ? 'true' : 'false';
+      const txt = (ch.nodes || []).map((n) => (
+        n.object_type === 'Thread'
+          ? `PID ${n.process_id || 0} T${n.thread_id || 0}[${n.object_status}]`
+          : (n.lock_name ? `${n.object_type}(${n.lock_name})` : n.object_type)
+      )).join(' → ');
+      el.textContent = ch.is_deadlock_cycle ? `DEADLOCK · ${txt}` : txt;
+      container.appendChild(el);
+    }
+  }
+
+  async function loadWaitDetail(pid, ct) {
+    store.waitSelectedPid = pid;
+    store.waitSelectedCt = ct || null;
+    try {
+      const qs = ct ? `?pid=${encodeURIComponent(pid)}&ct=${encodeURIComponent(ct)}` : `?pid=${encodeURIComponent(pid)}`;
+      const res = await fetch(`/api/wait-chain${qs}`);
+      const data = await res.json();
+      if (!data.ok || !data.wait_detail) return;
+      const wd = data.wait_detail;
+      $('wait-detail-title').textContent = `${wd.process_name} (PID ${wd.pid})`;
+      $('wait-detail-meta').textContent = `${wd.threads.length} threads · ${wd.blocked_count} blocked · ${wd.deadlock_count} deadlocks`;
+      renderAffinityControls($('wait-affinity-row'), wd.pid, ct, wd.affinity_mask, wd.system_affinity_mask, wd.affinity_mask_hex, wd.system_affinity_mask_hex);
+      renderWaitChainsList($('wait-chain-list'), wd.wait_chains);
+      const tbody = $('wait-threads-tbody');
+      tbody.replaceChildren();
+      for (const th of (wd.threads || []).slice(0, 80)) {
+        const r = document.createElement('tr');
+        for (const [val, cls] of [
+          [String(th.tid), 'num'],
+          [th.state, ''],
+          [th.wait_reason, ''],
+          [String(th.priority), 'num'],
+          [String(th.context_switches), 'num'],
+        ]) {
+          const td = document.createElement('td');
+          if (cls) td.className = cls;
+          td.textContent = val;
+          r.appendChild(td);
+        }
+        tbody.appendChild(r);
+      }
+    } catch (_) {}
+  }
+
+  function renderWaitChainsPanel() {
+    if (!store.lastData || !store.lastData.snapshot) return;
+    const d = tr();
+    const snap = store.lastData.snapshot;
+    const ts = snap.thread_states || { total: 0, running: 0, ready: 0, waiting_sync: 0, waiting_delay: 0, waiting_io: 0, suspended: 0 };
+    const tot = Math.max(1, ts.total || 1);
+    const bar = $('thread-state-bar');
+    const leg = $('thread-state-legend');
+    bar.replaceChildren();
+    leg.replaceChildren();
+    const segs = [
+      [ts.running || 0, 'var(--ok)', d.st_running],
+      [ts.ready || 0, 'var(--focus)', d.st_ready],
+      [ts.waiting_sync || 0, 'var(--ink)', d.st_sync_wait],
+      [ts.waiting_delay || 0, 'var(--hair-strong)', d.st_delay],
+      [ts.waiting_io || 0, 'var(--ink-muted)', d.st_io_wait],
+      [ts.suspended || 0, 'var(--signal)', d.st_suspended],
+    ];
+    for (const [cnt, col, lbl] of segs) {
+      if (cnt > 0) {
+        const sEl = document.createElement('div');
+        sEl.className = 'thread-seg';
+        sEl.style.width = `${((cnt / tot) * 100).toFixed(2)}%`;
+        sEl.style.background = col;
+        bar.appendChild(sEl);
+      }
+      const it = document.createElement('span'); it.className = 'mem-leg-item';
+      const dot = document.createElement('span'); dot.className = 'mem-dot'; dot.style.background = col;
+      const txt = document.createElement('span'); txt.textContent = `${lbl}: ${cnt}`;
+      it.append(dot, txt);
+      leg.appendChild(it);
+    }
+    const list = $('wait-proc-list');
+    list.replaceChildren();
+    const procs = (snap.processes || []).filter((p) => p.identity.pid > 4).slice().sort((a, b) => {
+      const as = (a.thread_states && a.thread_states.waiting_sync) || 0;
+      const bs = (b.thread_states && b.thread_states.waiting_sync) || 0;
+      return (bs - as) || ((b.thread_count || 0) - (a.thread_count || 0));
+    });
+    if (!store.waitSelectedPid && procs.length) {
+      loadWaitDetail(procs[0].identity.pid, exactCtOf(procs[0].identity.pid, procs[0]));
+    }
+    for (const p of procs.slice(0, 32)) {
+      const btn = document.createElement('button');
+      btn.type = 'button';
+      btn.className = 'wait-row-btn';
+      btn.setAttribute('aria-current', store.waitSelectedPid === p.identity.pid ? 'true' : 'false');
+      const left = document.createElement('span');
+      left.textContent = `${p.name} (${p.identity.pid})`;
+      const right = document.createElement('span');
+      right.className = 'wait-row-meta';
+      const sw = (p.thread_states && p.thread_states.waiting_sync) || 0;
+      right.textContent = `${sw}S / ${p.thread_count || 0}T`;
+      btn.append(left, right);
+      btn.addEventListener('click', () => {
+        loadWaitDetail(p.identity.pid, exactCtOf(p.identity.pid, p));
+        renderWaitChainsPanel();
+      });
+      list.appendChild(btn);
+    }
+  }
+
+  async function loadInspectorWaitTab(pid, ct) {
+    try {
+      const qs = ct ? `?pid=${encodeURIComponent(pid)}&ct=${encodeURIComponent(ct)}` : `?pid=${encodeURIComponent(pid)}`;
+      const res = await fetch(`/api/wait-chain${qs}`);
+      const data = await res.json();
+      if (!data.ok || !data.wait_detail) return;
+      const wd = data.wait_detail;
+      renderAffinityControls($('inspect-affinity-row'), wd.pid, ct, wd.affinity_mask, wd.system_affinity_mask, wd.affinity_mask_hex, wd.system_affinity_mask_hex);
+      renderWaitChainsList($('inspect-chains'), wd.wait_chains);
+      const tList = $('inspect-threads');
+      tList.replaceChildren();
+      for (const th of (wd.threads || []).slice(0, 12)) {
+        const row = document.createElement('div'); row.className = 'handle-row';
+        const s1 = document.createElement('span'); s1.textContent = `T${th.tid} · ${th.state}`;
+        const s2 = document.createElement('span'); s2.textContent = th.wait_reason;
+        const s3 = document.createElement('span'); s3.style.textAlign = 'right'; s3.textContent = `P${th.priority}`;
+        row.append(s1, s2, s3);
+        tList.appendChild(row);
+      }
+    } catch (_) {}
+  }
+
+  async function refreshStartup() {
+    try {
+      const res = await fetch('/api/startup');
+      const data = await res.json();
+      if (!data.ok) return;
+      store.startupCache = data.startup || [];
+      const d = tr();
+      const enabledCnt = store.startupCache.filter((x) => x.enabled).length;
+      $('startup-meta').textContent = `${store.startupCache.length} (${enabledCnt} ${d.startup_enabled})`;
+      const tbody = $('startup-tbody');
+      tbody.replaceChildren();
+      for (const item of store.startupCache) {
+        const r = document.createElement('tr');
+        const tdName = document.createElement('td');
+        const nm = document.createElement('div'); nm.style.fontWeight = '500'; nm.textContent = item.name;
+        const cmd = document.createElement('div'); cmd.className = 'inspect-path'; cmd.textContent = item.command;
+        tdName.append(nm, cmd);
+        const tdLoc = document.createElement('td'); tdLoc.textContent = item.location;
+        const tdImp = document.createElement('td'); tdImp.textContent = item.impact_hint;
+        if (item.impact_hint === 'High') tdImp.style.color = 'var(--signal)';
+        const tdSw = document.createElement('td');
+        const lbl = document.createElement('label'); lbl.className = 'switch-wrap';
+        const inp = document.createElement('input');
+        inp.type = 'checkbox';
+        inp.setAttribute('switch', '');
+        inp.setAttribute('role', 'switch');
+        inp.checked = Boolean(item.enabled);
+        const txt = document.createElement('span'); txt.textContent = item.enabled ? d.startup_enabled : d.startup_disabled;
+        inp.addEventListener('change', async () => {
+          const want = inp.checked;
+          try {
+            const sr = await fetch('/api/startup', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' },
+              body: JSON.stringify({ scope: item.scope, name: item.name, enabled: want }),
+            });
+            const so = await sr.json();
+            if (so.ok) {
+              txt.textContent = want ? tr().startup_enabled : tr().startup_disabled;
+              setToast(`${item.name}: ${txt.textContent}`, 'ok');
+            } else {
+              inp.checked = !want;
+              setToast(so.code === 'access_denied' ? tr().action_denied : (so.error || 'Failed'), 'err');
+            }
+          } catch (err) { inp.checked = !want; setToast(`${err}`, 'err'); }
+        });
+        lbl.append(inp, txt);
+        tdSw.appendChild(lbl);
+        r.append(tdName, tdLoc, tdImp, tdSw);
+        tbody.appendChild(r);
+      }
+    } catch (_) {}
+  }
+
+  function renderServicesTable() {
+    const d = tr();
+    const q = ($('svc-filter-input').value || '').trim().toLowerCase();
+    const rows = store.servicesCache.filter((s) => {
+      if (store.servicesFilter === 'running' && s.state !== 'Running') return false;
+      if (store.servicesFilter === 'stopped' && s.state !== 'Stopped') return false;
+      if (q && !s.service_name.toLowerCase().includes(q) && !s.display_name.toLowerCase().includes(q)) return false;
+      return true;
+    });
+    $('services-meta').textContent = `${rows.length} / ${store.servicesCache.length}`;
+    const tbody = $('services-tbody');
+    tbody.replaceChildren();
+    for (const svc of rows.slice(0, 140)) {
+      const r = document.createElement('tr');
+      const tdN = document.createElement('td'); tdN.style.fontWeight = '500'; tdN.textContent = svc.service_name;
+      const tdD = document.createElement('td'); tdD.textContent = svc.display_name;
+      const tdP = document.createElement('td'); tdP.className = 'num';
+      if (svc.pid) {
+        const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.style.padding = '2px 7px';
+        b.textContent = String(svc.pid);
+        b.addEventListener('click', () => openInspector(svc.pid));
+        tdP.appendChild(b);
+      } else { tdP.textContent = '—'; }
+      const tdS = document.createElement('td');
+      const pill = document.createElement('span'); pill.className = 'svc-pill';
+      pill.dataset.running = svc.state === 'Running' ? 'true' : 'false';
+      pill.textContent = svc.state === 'Running' ? d.svc_running : d.svc_stopped;
+      tdS.appendChild(pill);
+      const tdA = document.createElement('td');
+      if (svc.protected) {
+        const sp = document.createElement('span'); sp.className = 'reconcile-text'; sp.textContent = d.svc_protected;
+        tdA.appendChild(sp);
+      } else {
+        const box = document.createElement('div'); box.className = 'svc-actions';
+        const mkBtn = (label, act) => {
+          const b = document.createElement('button'); b.type = 'button'; b.className = 'btn'; b.style.padding = '3px 8px'; b.style.fontSize = '11.5px';
+          b.textContent = label;
+          b.addEventListener('click', async () => {
+            try {
+              const sr = await fetch('/api/service-action', {
+                method: 'POST', headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ service_name: svc.service_name, action: act }),
+              });
+              const so = await sr.json();
+              setToast(so.ok ? `${svc.service_name} -> ${so.state}` : (so.code === 'access_denied' ? tr().action_denied : (so.error || 'Failed')), so.ok ? 'ok' : 'err');
+              if (so.ok) refreshServices();
+            } catch (err) { setToast(`${err}`, 'err'); }
+          });
+          return b;
+        };
+        if (svc.state === 'Running') {
+          box.append(mkBtn(d.svc_stop, 'stop'), mkBtn(d.svc_restart, 'restart'));
+        } else {
+          box.append(mkBtn(d.svc_start, 'start'));
+        }
+        tdA.appendChild(box);
+      }
+      r.append(tdN, tdD, tdP, tdS, tdA);
+      tbody.appendChild(r);
+    }
+  }
+
+  async function refreshServices() {
+    try {
+      const res = await fetch('/api/services');
+      const data = await res.json();
+      if (!data.ok) return;
+      store.servicesCache = data.services || [];
+      renderServicesTable();
+    } catch (_) {}
   }
 
   async function refreshState(force = false) {
@@ -4192,6 +4828,45 @@ dialog[open]:where(:not([data-closing])) {
     setEndConfirmState(false);
     if (Number.isFinite(pid)) await runManualAction(pid, 'terminate');
   });
+  $('btn-inspect-confirm-tree').addEventListener('click', async () => {
+    const pid = Number($('btn-inspect-confirm-tree').dataset.pid);
+    setEndConfirmState(false);
+    if (Number.isFinite(pid)) await runManualAction(pid, 'terminate_tree');
+  });
+  $('btn-inspect-dump').addEventListener('click', async () => {
+    const pid = Number($('btn-inspect-dump').dataset.pid);
+    setEndConfirmState(false);
+    if (Number.isFinite(pid)) await runManualAction(pid, 'create_dump');
+  });
+  function setInspectTab(which) {
+    store.inspectTab = which;
+    const isWait = which === 'wait';
+    $('tab-inspect-overview').setAttribute('aria-selected', isWait ? 'false' : 'true');
+    $('tab-inspect-wait').setAttribute('aria-selected', isWait ? 'true' : 'false');
+    $('tabpanel-inspect-overview').hidden = isWait;
+    $('tabpanel-inspect-wait').hidden = !isWait;
+    if (isWait && store.modal.kind === 'inspect' && store.modal.pid !== null) {
+      loadInspectorWaitTab(store.modal.pid, store.modal.creationTime);
+    }
+  }
+  $('tab-inspect-overview').addEventListener('click', () => setInspectTab('overview'));
+  $('tab-inspect-wait').addEventListener('click', () => setInspectTab('wait'));
+  $('btn-wait-refresh').addEventListener('click', () => {
+    if (store.waitSelectedPid) loadWaitDetail(store.waitSelectedPid, store.waitSelectedCt);
+    else renderWaitChainsPanel();
+  });
+  $('btn-startup-refresh').addEventListener('click', refreshStartup);
+  $('btn-services-refresh').addEventListener('click', refreshServices);
+  $('svc-filter-input').addEventListener('input', renderServicesTable);
+  for (const btn of document.querySelectorAll('#svc-filter-pills .pill-btn')) {
+    btn.addEventListener('click', () => {
+      store.servicesFilter = btn.dataset.flt || 'all';
+      for (const b of document.querySelectorAll('#svc-filter-pills .pill-btn')) {
+        b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+      }
+      renderServicesTable();
+    });
+  }
 
   for (const btn of document.querySelectorAll('#proc-mode-seg .seg-btn')) {
     btn.addEventListener('click', () => {
@@ -4260,8 +4935,8 @@ dialog[open]:where(:not([data-closing])) {
       if (store.view !== 'processes') setView('processes', false, true);
       filterInput.focus();
       filterInput.select();
-    } else if (e.key >= '1' && e.key <= '6') {
-      const views = ['processes', 'performance', 'analytics', 'activity', 'ports', 'diagnostics'];
+    } else if (e.key >= '1' && e.key <= '9') {
+      const views = ['processes', 'performance', 'analytics', 'wait_chains', 'startup', 'services', 'activity', 'ports', 'diagnostics'];
       setView(views[Number(e.key) - 1], false, true);
     } else if (e.key === 'p' || e.key === 'P') {
       $('btn-pause').click();

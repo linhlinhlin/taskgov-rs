@@ -223,6 +223,9 @@ fn run_dst_simulation(seed: u64, ticks: usize) -> DstSummary {
                 session_id: 1,
                 base_priority: 8,
                 cpu_percent: cpu,
+                gpu_percent: 0.0,
+                gpu_dedicated_bytes: 0,
+                gpu_shared_bytes: 0,
                 working_set_bytes: if i == 7 {
                     512 * 1024 * 1024
                 } else {
@@ -234,6 +237,7 @@ fn run_dst_simulation(seed: u64, ticks: usize) -> DstSummary {
                 page_fault_rate_per_sec: pf_rate,
                 handle_count: 64,
                 thread_count: 8,
+                thread_states: taskgov_core::ThreadStateSummary::default(),
                 io_read_bytes_per_sec: 0,
                 io_write_bytes_per_sec: 0,
                 is_foreground: i == 2,
@@ -293,6 +297,8 @@ fn run_dst_simulation(seed: u64, ticks: usize) -> DstSummary {
             },
             logical_cpu_count: 8,
             per_core_cpu_percent: Vec::new(),
+            gpu_engines: Vec::new(),
+            thread_states: taskgov_core::ThreadStateSummary::default(),
             system_uptime_secs: 0,
             processes: procs,
             wct_dependency,

@@ -266,7 +266,19 @@ pub(crate) fn handle_ipc_payload(
             Err(_) => json!({"ok": false, "error": "daemon state poisoned"}),
         },
         "process_action" => handle_process_action_request(&req, shared, stop, wake_signal),
-        other => json!({"ok": false, "error": format!("unknown daemon command `{other}`")}),
+        other => {
+            if let Some(ext) = crate::service_ipc_ext::handle_extended_ipc_command(
+                other,
+                &req,
+                shared,
+                stop,
+                wake_signal,
+            ) {
+                ext
+            } else {
+                json!({"ok": false, "error": format!("unknown daemon command `{other}`")})
+            }
+        }
     };
 
     serde_json::to_vec(&resp).unwrap_or_default()
@@ -542,7 +554,7 @@ fn handle_process_action_request(
         .get("action")
         .and_then(|v| serde_json::from_value::<ManualActionKind>(v.clone()).ok())
     else {
-        return json!({"ok": false, "error": "missing valid `action` (`restrain`|`restore`|`trim`|`terminate`)"});
+        return json!({"ok": false, "error": "missing valid `action` (`restrain`|`restore`|`trim`|`terminate`|`terminate_tree`|`create_dump`)"});
     };
     let expected_ct = match req.get("expected_creation_time_100ns") {
         None | Some(Value::Null) => match req.get("creation_time_str") {
@@ -582,6 +594,7 @@ fn handle_process_action_request(
             pid,
             expected_creation_time_100ns: expected_ct,
             action,
+            affinity_mask: None,
             reply_tx: tx,
         });
         id
