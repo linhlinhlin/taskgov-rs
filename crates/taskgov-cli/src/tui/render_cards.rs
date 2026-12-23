@@ -32,32 +32,33 @@ impl TuiApp {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(" TaskGov-RS v0.3 "),
+                    .border_style(Style::default().fg(Color::DarkGray))
+                    .title(" TASKGOV-RS v0.3 "),
             )
             .select(self.active_tab.index())
-            .style(Style::default().fg(Color::Gray))
+            .style(Style::default().fg(Color::DarkGray))
             .highlight_style(
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
             );
         frame.render_widget(tabs, cols[0]);
 
         let topo = self.topology();
         let s = self.snapshot.sample;
-        let (mode_str, mode_color) = if self.is_dry_run() {
-            ("DRY-RUN", Color::Yellow)
+        let (mode_str, mode_fg, mode_bg) = if self.is_dry_run() {
+            ("DRY-RUN", Color::White, Color::DarkGray)
         } else {
-            ("ENFORCE", Color::LightRed)
+            ("ENFORCE", Color::White, Color::Red)
         };
         let (link_str, link_color) = if self.is_service_client() {
             if self.is_service_connected() {
-                ("SVC IPC", Color::Green)
+                ("● SVC IPC", Color::Red)
             } else {
-                ("SVC LOST", Color::Red)
+                ("○ SVC LOST", Color::DarkGray)
             }
         } else {
-            ("LOCAL", Color::Cyan)
+            ("● LOCAL", Color::Red)
         };
         let cpu_badge = match topo.partition.mode {
             PartitionModeDto::HybridPE => format!(
@@ -90,22 +91,24 @@ impl TuiApp {
         let status = Paragraph::new(Line::from(vec![
             Span::styled(
                 format!(" {link_str} "),
-                Style::default()
-                    .fg(Color::Black)
-                    .bg(link_color)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(link_color).add_modifier(Modifier::BOLD),
             ),
             Span::raw(" "),
             Span::styled(
                 format!(" {mode_str} "),
                 Style::default()
-                    .fg(Color::Black)
-                    .bg(mode_color)
+                    .fg(mode_fg)
+                    .bg(mode_bg)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(kpi_text),
+            Span::styled(kpi_text, Style::default().fg(Color::Gray)),
         ]))
-        .block(Block::default().borders(Borders::ALL).title(" Live KPI "));
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::DarkGray))
+                .title(" LIVE KPI "),
+        );
         frame.render_widget(status, cols[1]);
     }
 
@@ -147,18 +150,16 @@ impl TuiApp {
             .map(|h| h.net_rx_bps.saturating_add(h.net_tx_bps) / 1024)
             .collect();
 
-        // 1. CPU %
+        // 01 CPU %
         let cpu_color = if s.total_cpu_percent > 80.0 {
             Color::Red
-        } else if s.total_cpu_percent > 50.0 {
-            Color::Yellow
         } else {
-            Color::Green
+            Color::White
         };
         render_gauge_sparkline_card(
             frame,
             cards[0],
-            format!(" CPU {:5.1}% ", s.total_cpu_percent),
+            format!(" 01 CPU {:5.1}% ", s.total_cpu_percent),
             s.total_cpu_percent.round().clamp(0.0, 100.0) as u16,
             format!("{}p / {}t", s.process_count, s.thread_count),
             &cpu_series,
@@ -166,20 +167,18 @@ impl TuiApp {
             cpu_color,
         );
 
-        // 2. RAM %
+        // 02 RAM %
         let ram_used_gib = s.used_phys_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
         let ram_tot_gib = s.total_phys_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
         let ram_color = if s.memory_load_percent >= 85 {
             Color::Red
-        } else if s.memory_load_percent >= 70 {
-            Color::Yellow
         } else {
-            Color::Cyan
+            Color::White
         };
         render_gauge_sparkline_card(
             frame,
             cards[1],
-            format!(" RAM {}% ", s.memory_load_percent),
+            format!(" 02 RAM {}% ", s.memory_load_percent),
             s.memory_load_percent.min(100) as u16,
             format!("{ram_used_gib:.1}/{ram_tot_gib:.1}G"),
             &ram_series,
@@ -187,7 +186,7 @@ impl TuiApp {
             ram_color,
         );
 
-        // 3. GPU %
+        // 03 GPU %
         let (gpu_title, gpu_pct, gpu_label, gpu_color) = match s.gpu_percent {
             Some(pct) => {
                 let mem_mib = s
@@ -195,22 +194,16 @@ impl TuiApp {
                     .unwrap_or(0)
                     .max(s.gpu_shared_used_bytes.unwrap_or(0)) as f64
                     / (1024.0 * 1024.0);
-                let col = if pct > 85.0 {
-                    Color::Red
-                } else if pct > 50.0 {
-                    Color::Yellow
-                } else {
-                    Color::LightMagenta
-                };
+                let col = if pct > 80.0 { Color::Red } else { Color::White };
                 (
-                    format!(" GPU {:5.1}% ", pct),
+                    format!(" 03 GPU {:5.1}% ", pct),
                     pct.round().clamp(0.0, 100.0) as u16,
                     format!("VRAM {mem_mib:.0}M"),
                     col,
                 )
             }
             None => (
-                " GPU n/a ".to_string(),
+                " 03 GPU N/A ".to_string(),
                 0u16,
                 "PDH off/n/a".to_string(),
                 Color::DarkGray,
@@ -227,12 +220,12 @@ impl TuiApp {
             gpu_color,
         );
 
-        // 4. Disk I/O R+W
+        // 04 Disk I/O R+W
         let disk_max = disk_series.iter().copied().max().unwrap_or(1).max(64);
         render_rate_sparkline_card(
             frame,
             cards[3],
-            " Disk I/O ".to_string(),
+            " 04 DISK I/O ".to_string(),
             format!(
                 "R:{} W:{}",
                 fmt_rate(s.total_io_read_bps),
@@ -240,19 +233,19 @@ impl TuiApp {
             ),
             &disk_series,
             disk_max,
-            Color::LightBlue,
+            Color::Gray,
         );
 
-        // 5. Network RX+TX
+        // 05 Network RX+TX
         let net_max = net_series.iter().copied().max().unwrap_or(1).max(64);
         render_rate_sparkline_card(
             frame,
             cards[4],
-            " Net RX/TX ".to_string(),
+            " 05 NETWORK ".to_string(),
             format!("↓{} ↑{}", fmt_rate(s.net_rx_bps), fmt_rate(s.net_tx_bps)),
             &net_series,
             net_max,
-            Color::LightGreen,
+            Color::Gray,
         );
     }
 
@@ -275,38 +268,46 @@ impl TuiApp {
             ),
             None => "q_hat=n/a".into(),
         };
+        let over_budget = s
+            .conformal_latency
+            .map(|c| c.conformal_upper_ms > c.budget_ms)
+            .unwrap_or(false);
         let ribbon = Paragraph::new(Line::from(vec![
             Span::styled(
-                " FG: ",
-                Style::default()
-                    .fg(Color::Magenta)
-                    .add_modifier(Modifier::BOLD),
+                " ● FG ",
+                Style::default().fg(Color::Red).add_modifier(Modifier::BOLD),
             ),
-            Span::styled(fg_name, Style::default().fg(Color::Magenta)),
-            Span::raw("  |  "),
             Span::styled(
-                "Conformal: ",
+                fg_name,
                 Style::default()
-                    .fg(Color::Cyan)
+                    .fg(Color::White)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::styled(conformal_str, Style::default().fg(Color::Cyan)),
-            Span::raw("  |  "),
+            Span::styled("  |  ", Style::default().fg(Color::DarkGray)),
+            Span::styled("06 CONFORMAL ", Style::default().fg(Color::DarkGray)),
             Span::styled(
-                "uPIP-WCT: ",
-                Style::default()
-                    .fg(Color::Green)
-                    .add_modifier(Modifier::BOLD),
+                conformal_str,
+                Style::default().fg(if over_budget {
+                    Color::Red
+                } else {
+                    Color::White
+                }),
             ),
+            Span::styled("  |  ", Style::default().fg(Color::DarkGray)),
+            Span::styled("uPIP-WCT ", Style::default().fg(Color::DarkGray)),
             Span::styled(
                 format!(
-                    "{} blk / {} dlk  |  Restrained: {}/{}",
+                    "{} blk / {} dlk  |  RESTRAINED {}/{}",
                     self.snapshot.wct_dependency.acyclic_blocker_pids.len(),
                     self.snapshot.wct_dependency.deadlock_cycle_pids.len(),
                     self.enforced_restraints,
                     self.active_restraints
                 ),
-                Style::default().fg(Color::Green),
+                Style::default().fg(if self.enforced_restraints > 0 {
+                    Color::Red
+                } else {
+                    Color::Gray
+                }),
             ),
         ]));
         frame.render_widget(ribbon, area);
@@ -331,11 +332,15 @@ impl TuiApp {
         let footer = Paragraph::new(vec![
             Line::from(Span::styled(
                 self.status_toast.as_str(),
-                Style::default().fg(Color::Yellow),
+                Style::default().fg(Color::White),
             )),
-            Line::from(Span::styled(hints, Style::default().fg(Color::Gray))),
+            Line::from(Span::styled(hints, Style::default().fg(Color::DarkGray))),
         ])
-        .block(Block::default().borders(Borders::TOP));
+        .block(
+            Block::default()
+                .borders(Borders::TOP)
+                .border_style(Style::default().fg(Color::DarkGray)),
+        );
         frame.render_widget(footer, area);
     }
 
@@ -411,7 +416,14 @@ fn render_gauge_sparkline_card(
     max_val: u64,
     color: Color,
 ) {
-    let bx = Block::default().borders(Borders::ALL).title(title);
+    let bx = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(if color == Color::Red {
+            Color::Red
+        } else {
+            Color::DarkGray
+        }))
+        .title(title);
     let inner = bx.inner(area);
     frame.render_widget(bx, area);
     let split = Layout::default()
@@ -443,7 +455,10 @@ fn render_rate_sparkline_card(
     max_val: u64,
     color: Color,
 ) {
-    let bx = Block::default().borders(Borders::ALL).title(title);
+    let bx = Block::default()
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(Color::DarkGray))
+        .title(title);
     let inner = bx.inner(area);
     frame.render_widget(bx, area);
     let split = Layout::default()

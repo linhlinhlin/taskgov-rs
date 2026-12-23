@@ -1,0 +1,1647 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="dark">
+<title>TaskGov-RS — Precision Resource Governor Console</title>
+<style>
+:root {
+  color-scheme: dark;
+  --bg: #0b0b0d;
+  --card: #141417;
+  --inset: #1b1b20;
+  --row-sel: #202026;
+  --hair: #27272e;
+  --hair-strong: #42424c;
+  --dot-off: #26262d;
+  --dot-dim: #5c5c68;
+  --dot-mid: #9a9aa6;
+  --dot-on: #ececf1;
+  --ink: #f2f2f5;
+  --ink-2: #b2b2bc;
+  --ink-muted: #82828f;
+  --signal: #f04438;
+  --signal-soft: #601e1b;
+  --signal-peak: #ff6052;
+  --r-card: 14px;
+  --r-ctrl: 7px;
+  --font-ui: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
+  --ease: cubic-bezier(0.19, 1, 0.22, 1);
+  accent-color: var(--signal);
+  scrollbar-color: #3f3f4a #111114;
+}
+
+@supports not (scrollbar-color: auto) {
+  html, .table-wrap, .timeline-scroll { scrollbar-width: auto; }
+  ::-webkit-scrollbar { width: 10px; height: 10px; }
+  ::-webkit-scrollbar-thumb { background: #3f3f4a; border-radius: 5px; }
+  ::-webkit-scrollbar-track { background: #111114; }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html, body {
+  margin: 0;
+  padding: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-ui);
+  font-size: 14px;
+  line-height: 1.45;
+  -webkit-font-smoothing: antialiased;
+}
+
+.sr-only {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  clip-path: inset(50%);
+  overflow: hidden;
+  white-space: nowrap;
+}
+
+.shell {
+  width: min(1408px, 100%);
+  margin-inline: auto;
+  padding: 16px clamp(14px, 2vw, 24px) 32px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+
+/* Top operational rail */
+.top-rail {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  min-height: 40px;
+}
+
+.brand-group {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+}
+
+.wordmark { display: block; height: 22px; width: auto; }
+
+.live-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-2);
+  letter-spacing: 0.04em;
+}
+
+.live-dot {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  background: var(--dot-dim);
+  flex-shrink: 0;
+}
+.live-dot[data-live="true"] { background: var(--signal); }
+
+.rail-right {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+}
+
+.kpi-meta {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  margin-inline-end: 4px;
+}
+
+.btn {
+  appearance: none;
+  border: 1px solid var(--hair);
+  background: var(--card);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  font-weight: 600;
+  letter-spacing: 0.04em;
+  padding: 6px 13px;
+  min-height: 32px;
+  border-radius: var(--r-ctrl);
+  cursor: pointer;
+  transition: border-color 140ms var(--ease), background-color 140ms var(--ease), color 140ms var(--ease);
+}
+.btn:hover { border-color: var(--hair-strong); color: var(--ink); }
+.btn:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+.btn[data-active="true"] {
+  background: var(--inset);
+  border-color: var(--hair-strong);
+  color: var(--ink);
+}
+.btn-enforce[data-enforcing="true"] {
+  background: var(--signal);
+  border-color: var(--signal);
+  color: #ffffff;
+}
+
+/* 5-card telemetry Bento */
+.bento-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 12px;
+}
+
+@media (max-width: 1180px) {
+  .bento-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
+@media (max-width: 740px) {
+  .bento-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 500px) {
+  .bento-grid { grid-template-columns: 1fr; }
+}
+
+.card {
+  background: var(--card);
+  border: 1px solid var(--hair);
+  border-radius: var(--r-card);
+  padding: 14px 16px;
+  min-width: 0;
+  transition: border-color 140ms var(--ease);
+}
+.card[data-alert="true"] { border-color: var(--signal); }
+
+.bento-card {
+  container-type: inline-size;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.card-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.card-label {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  color: var(--ink-muted);
+  margin: 0;
+  font-weight: 500;
+}
+
+.card-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--dot-dim);
+}
+.card[data-alert="true"] .card-dot { background: var(--signal); }
+
+figure[data-picture] {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  flex: 1;
+}
+
+.dot-hero { display: block; height: 26px; width: auto; max-width: 100%; align-self: flex-start; }
+.dot-plot { display: block; width: 100%; height: 92px; }
+
+figure[data-picture].mem-body {
+  display: flex;
+  flex-direction: row;
+  align-items: center;
+  gap: 14px;
+  flex: 1;
+  min-height: 124px;
+}
+.mem-ring { width: 104px; height: 104px; flex-shrink: 0; }
+.mem-stats {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  min-width: 0;
+}
+.mem-kv span {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.mem-kv strong {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+}
+
+@container (width < 205px) {
+  figure[data-picture].mem-body { flex-direction: column; align-items: flex-start; }
+  .mem-stats { flex-direction: row; gap: 16px; }
+}
+
+.card-foot {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+/* 06 Conformal Governor strip */
+.gov-strip {
+  display: grid;
+  grid-template-columns: minmax(220px, 1.2fr) minmax(240px, 1fr) minmax(240px, 1fr);
+  gap: 16px;
+  align-items: center;
+}
+@media (max-width: 960px) {
+  .gov-strip { grid-template-columns: 1fr; }
+}
+
+.gov-ruler-svg { display: block; width: 100%; height: 24px; margin-top: 6px; }
+.gov-val {
+  font-family: var(--font-mono);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink);
+  font-weight: 600;
+}
+.gov-val[data-alert="true"] { color: var(--signal); }
+.gov-sub {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+  margin-top: 3px;
+}
+.fg-row {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+}
+
+/* Lower split workspace */
+.workspace-grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1.85fr) minmax(300px, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+@media (max-width: 1040px) {
+  .workspace-grid { grid-template-columns: 1fr; }
+}
+
+.proc-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-bottom: 10px;
+}
+
+.filter-group {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.search-input {
+  background: var(--inset);
+  border: 1px solid var(--hair);
+  border-radius: var(--r-ctrl);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 5px 10px;
+  min-height: 30px;
+  width: min(240px, 55vw);
+}
+.search-input:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
+
+.reconcile-meta {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-muted);
+}
+
+/* Responsive & Sortable Data Table (modern-web-guidance) */
+.table-wrap {
+  container-type: inline-size;
+  overflow: auto;
+  max-inline-size: 100%;
+  max-block-size: min(460px, 62vh);
+  border-top: 1px solid var(--hair);
+}
+.table-wrap:focus-visible { outline: 2px solid var(--signal); outline-offset: 2px; }
+
+table.data-table {
+  width: 100%;
+  border-collapse: separate;
+  border-spacing: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+table.data-table thead {
+  position: sticky;
+  inset-block-start: 0;
+  z-index: 2;
+  background: var(--card);
+}
+
+table.data-table th {
+  text-align: right;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 600;
+  letter-spacing: 0.05em;
+  color: var(--ink-muted);
+  border-bottom: 1px solid var(--hair);
+  padding: 8px 8px;
+  white-space: nowrap;
+}
+table.data-table th:has(> button) { padding: 0; }
+table.data-table th[data-align="left"],
+table.data-table td[data-align="left"] { text-align: left; }
+
+table.data-table th > button {
+  appearance: none;
+  background: transparent;
+  border: 0;
+  color: inherit;
+  font: inherit;
+  letter-spacing: inherit;
+  width: 100%;
+  min-height: 32px;
+  padding: 6px 8px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: 5px;
+  cursor: pointer;
+}
+table.data-table th[data-align="left"] > button { justify-content: flex-start; }
+table.data-table th > button:hover { color: var(--ink); }
+table.data-table th > button:focus-visible { outline: 2px solid var(--signal); outline-offset: -2px; }
+
+table.data-table th[aria-sort] > button { color: var(--ink); }
+.sort-ind {
+  display: inline-block;
+  width: 10px;
+  text-align: center;
+  color: var(--dot-dim);
+}
+table.data-table th[aria-sort="descending"] .sort-ind::before { content: "↓"; color: var(--signal); }
+table.data-table th[aria-sort="ascending"] .sort-ind::before { content: "↑"; color: var(--signal); }
+table.data-table th:not([aria-sort]) .sort-ind::before { content: "·"; }
+
+table.data-table tbody tr {
+  cursor: pointer;
+  transition: background-color 100ms var(--ease);
+}
+table.data-table tbody tr:hover { background: var(--inset); }
+table.data-table tbody tr[data-hot="true"] td { color: var(--signal); }
+
+table.data-table tbody td,
+table.data-table tbody th {
+  padding: 6px 8px;
+  font-family: var(--font-mono);
+  font-size: 12.5px;
+  color: var(--ink-2);
+  border-bottom: 1px solid #1c1c21;
+  text-align: right;
+  white-space: nowrap;
+}
+
+table.data-table tbody th {
+  text-align: left;
+  font-family: var(--font-ui);
+  font-weight: 500;
+  color: var(--ink);
+  max-width: 240px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.fg-pip {
+  display: inline-block;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--signal);
+  margin-inline-end: 7px;
+  vertical-align: middle;
+}
+
+.inspect-btn {
+  appearance: none;
+  background: transparent;
+  border: 1px solid var(--hair);
+  color: var(--ink-2);
+  font-family: var(--font-mono);
+  font-size: 11px;
+  padding: 2px 8px;
+  min-height: 24px;
+  border-radius: 5px;
+  cursor: pointer;
+}
+.inspect-btn:hover { border-color: var(--signal); color: var(--ink); }
+.inspect-btn:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
+
+.mobile-sort {
+  display: none;
+  background: var(--inset);
+  border: 1px solid var(--hair);
+  border-radius: var(--r-ctrl);
+  color: var(--ink);
+  font-family: var(--font-mono);
+  font-size: 12px;
+  padding: 5px 8px;
+  min-height: 30px;
+}
+.mobile-sort:focus-visible { outline: 2px solid var(--signal); outline-offset: 1px; }
+@media (max-width: 660px) {
+  .mobile-sort { display: inline-block; }
+}
+
+/* Responsive stacked card mode via Container Queries (modern-web-guidance) */
+@container (width < 660px) {
+  #proc-table, #proc-table thead, #proc-table tbody,
+  #proc-table tr, #proc-table th, #proc-table td { display: block; }
+  #proc-table thead { display: none; }
+  #proc-table tbody tr {
+    border: 1px solid var(--hair);
+    border-radius: 10px;
+    margin: 8px 0;
+    padding: 8px 12px;
+    background: var(--inset);
+  }
+  #proc-table tbody th {
+    position: sticky;
+    inset-block-start: 0;
+    background: var(--inset);
+    border-bottom: 1px solid var(--hair);
+    padding: 4px 0 6px;
+    max-width: none;
+  }
+  #proc-table tbody td {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 4px 0;
+    border-bottom: 0;
+    text-align: right;
+  }
+  #proc-table tbody td::before {
+    content: attr(data-label);
+    color: var(--ink-muted);
+    font-size: 11px;
+    text-align: left;
+  }
+}
+
+/* 08 Decision Timeline */
+.timeline-scroll {
+  max-block-size: min(460px, 62vh);
+  overflow-y: auto;
+  border-top: 1px solid var(--hair);
+  padding-top: 10px;
+}
+
+.timeline-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  position: relative;
+}
+.timeline-item {
+  position: relative;
+  padding: 0 0 12px 22px;
+}
+.timeline-item::before {
+  content: "";
+  position: absolute;
+  left: 4px;
+  top: 12px;
+  bottom: 0;
+  width: 1px;
+  background: var(--hair);
+}
+.timeline-item:last-child::before { display: none; }
+.timeline-dot {
+  position: absolute;
+  left: 0;
+  top: 5px;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--dot-dim);
+}
+.timeline-dot[data-kind="applied"] { background: var(--signal); }
+.timeline-dot[data-kind="dryrun"] { background: var(--card); border: 2px solid var(--dot-on); }
+
+.timeline-head {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink);
+}
+.timeline-head[data-kind="applied"] { color: var(--signal); }
+.timeline-act {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  margin-top: 2px;
+  word-break: break-word;
+}
+
+/* Below-the-fold deferred section (modern-web-guidance: content-visibility + contain-intrinsic-size) */
+.deferred-section {
+  content-visibility: auto;
+  contain-intrinsic-size: auto none auto 340px;
+}
+
+/* Native Modal Dialog (modern-web-guidance) */
+dialog.inspect-modal {
+  background: var(--card);
+  color: var(--ink);
+  border: 1px solid var(--hair-strong);
+  border-radius: var(--r-card);
+  padding: 0;
+  width: min(640px, calc(100% - 28px));
+  max-height: min(82vh, 680px);
+}
+dialog.inspect-modal:modal {
+  overscroll-behavior: contain;
+}
+dialog.inspect-modal::backdrop {
+  background: rgba(5, 5, 7, 0.72);
+  overflow: hidden;
+  overscroll-behavior: contain;
+}
+.modal-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 14px 18px;
+  border-bottom: 1px solid var(--hair);
+}
+.modal-head h1 {
+  margin: 0;
+  font-size: 16px;
+  font-weight: 600;
+}
+.modal-body {
+  padding: 16px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+}
+.modal-path {
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+  word-break: break-all;
+}
+.modal-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(120px, 1fr));
+  gap: 10px;
+}
+.modal-stat {
+  background: var(--inset);
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  padding: 10px 12px;
+}
+.modal-stat span {
+  display: block;
+  font-family: var(--font-mono);
+  font-size: 10.5px;
+  color: var(--ink-muted);
+}
+.modal-stat strong {
+  font-family: var(--font-mono);
+  font-size: 14px;
+  font-variant-numeric: tabular-nums;
+}
+.handle-row {
+  display: grid;
+  grid-template-columns: 120px 1fr 54px;
+  align-items: center;
+  gap: 10px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  margin-bottom: 6px;
+}
+.handle-bar-track {
+  height: 6px;
+  border-radius: 3px;
+  background: var(--dot-off);
+  overflow: hidden;
+}
+.handle-bar-fill {
+  height: 100%;
+  background: var(--dot-on);
+}
+.handle-bar-fill[data-top="true"] { background: var(--signal); }
+
+.foot-bar {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 8px;
+  font-family: var(--font-mono);
+  font-size: 11.5px;
+  color: var(--ink-muted);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { transition: none !important; animation: none !important; }
+}
+</style>
+</head>
+<body>
+<div class="shell">
+  <header class="top-rail">
+    <div class="brand-group">
+      <svg id="brand-wordmark" class="wordmark" role="img" aria-label="TaskGov-RS"></svg>
+      <div class="live-pill">
+        <span id="live-dot" class="live-dot" data-live="false" aria-hidden="true"></span>
+        <span id="link-label">CONNECTING · v0.3</span>
+      </div>
+    </div>
+    <div class="rail-right">
+      <span id="kpi-meta" class="kpi-meta">Waiting for telemetry…</span>
+      <button type="button" id="btn-mode" class="btn btn-enforce" data-enforcing="false">DRY-RUN</button>
+      <button type="button" id="btn-restore" class="btn">RESTORE</button>
+      <button type="button" id="btn-pause" class="btn" data-active="false">PAUSE</button>
+    </div>
+  </header>
+
+  <main style="display:flex;flex-direction:column;gap:14px;">
+    <section class="bento-grid" aria-label="System Telemetry">
+      <article class="card bento-card" id="card-cpu">
+        <div class="card-head"><h2 class="card-label">01 CPU LOAD</h2><span class="card-dot" aria-hidden="true"></span></div>
+        <figure data-picture aria-label="System CPU utilization history">
+          <svg id="hero-cpu" class="dot-hero" aria-hidden="true"></svg>
+          <svg id="plot-cpu" class="dot-plot" viewBox="0 0 216 92" aria-hidden="true"></svg>
+        </figure>
+        <div id="foot-cpu" class="card-foot">—</div>
+      </article>
+
+      <article class="card bento-card" id="card-ram">
+        <div class="card-head"><h2 class="card-label">02 MEMORY</h2><span class="card-dot" aria-hidden="true"></span></div>
+        <figure data-picture aria-label="Physical memory usage gauge" class="mem-body">
+          <svg id="plot-ram" class="mem-ring" viewBox="0 0 108 108" aria-hidden="true"></svg>
+          <div class="mem-stats">
+            <div class="mem-kv"><span>USED</span><strong id="ram-used">—</strong></div>
+            <div class="mem-kv"><span>TOTAL</span><strong id="ram-total">—</strong></div>
+          </div>
+        </figure>
+        <div class="card-foot">SMARTTRIM v2 · REFAULT GUARD</div>
+      </article>
+
+      <article class="card bento-card" id="card-gpu">
+        <div class="card-head"><h2 class="card-label">03 GPU ENGINE</h2><span class="card-dot" aria-hidden="true"></span></div>
+        <figure data-picture aria-label="GPU engine utilization waveform">
+          <svg id="hero-gpu" class="dot-hero" aria-hidden="true"></svg>
+          <svg id="plot-gpu" class="dot-plot" viewBox="0 0 216 92" aria-hidden="true"></svg>
+        </figure>
+        <div id="foot-gpu" class="card-foot">—</div>
+      </article>
+
+      <article class="card bento-card" id="card-disk">
+        <div class="card-head"><h2 class="card-label">04 DISK I/O</h2><span class="card-dot" aria-hidden="true"></span></div>
+        <figure data-picture aria-label="Disk read and write throughput trace">
+          <svg id="hero-disk" class="dot-hero" aria-hidden="true"></svg>
+          <svg id="plot-disk" class="dot-plot" viewBox="0 0 216 92" aria-hidden="true"></svg>
+        </figure>
+        <div id="foot-disk" class="card-foot">—</div>
+      </article>
+
+      <article class="card bento-card" id="card-net">
+        <div class="card-head"><h2 class="card-label">05 NETWORK</h2><span class="card-dot" aria-hidden="true"></span></div>
+        <figure data-picture aria-label="Network RX and TX activity trace">
+          <svg id="hero-net" class="dot-hero" aria-hidden="true"></svg>
+          <svg id="plot-net" class="dot-plot" viewBox="0 0 216 92" aria-hidden="true"></svg>
+        </figure>
+        <div id="foot-net" class="card-foot">—</div>
+      </article>
+    </section>
+
+    <section class="card gov-strip" id="card-gov" aria-label="Conformal Latency Gate and Foreground Focus">
+      <div>
+        <h2 class="card-label">06 CONFORMAL LATENCY GATE</h2>
+        <svg id="plot-conformal" class="gov-ruler-svg" viewBox="0 0 320 24" aria-hidden="true"></svg>
+      </div>
+      <div>
+        <div id="gov-qhat" class="gov-val">q_hat — / budget —</div>
+        <div id="gov-upip" class="gov-sub">e-CUSUM — · uPIP —</div>
+      </div>
+      <div>
+        <div class="fg-row">
+          <span class="live-dot" data-live="true" aria-hidden="true"></span>
+          <span id="gov-fg" class="gov-val">FG —</span>
+        </div>
+        <div id="gov-rest" class="gov-sub">RESTRAINED 0 enforced / 0 active</div>
+      </div>
+    </section>
+
+    <section class="workspace-grid">
+      <div class="card">
+        <div class="proc-toolbar">
+          <div>
+            <h2 id="proc-caption" class="card-label">07 LIVE PROCESSES</h2>
+            <div id="reconcile-meta" class="reconcile-meta">Sampling…</div>
+          </div>
+          <div class="filter-group">
+            <label for="mobile-sort" class="sr-only">Sort processes</label>
+            <select id="mobile-sort" class="mobile-sort" aria-label="Sort processes">
+              <option value="cpu" selected>Sort: CPU %</option>
+              <option value="rss">Sort: RSS</option>
+              <option value="handles">Sort: Handles</option>
+              <option value="io">Sort: I/O R+W</option>
+              <option value="pid">Sort: PID</option>
+              <option value="name">Sort: Name</option>
+            </select>
+            <label for="proc-filter" class="sr-only">Filter processes by name or PID</label>
+            <input id="proc-filter" class="search-input" type="search" placeholder="Filter name or PID…" autocomplete="off">
+            <button type="button" id="btn-clear-filter" class="btn" hidden>CLEAR</button>
+          </div>
+        </div>
+        <div id="sort-status" role="status" class="sr-only"></div>
+        <div tabindex="0" role="region" aria-labelledby="proc-caption" class="table-wrap">
+          <table id="proc-table" class="data-table">
+            <caption class="sr-only">Live Windows Processes sorted by resource usage</caption>
+            <thead>
+              <tr>
+                <th scope="col" data-key="pid" data-type="number">
+                  <button type="button" commandfor="proc-table" command="--sort" aria-description="Sortable">PID<span class="sort-ind" aria-hidden="true"></span></button>
+                </th>
+                <th scope="col" data-key="name" data-type="text" data-align="left">
+                  <button type="button" commandfor="proc-table" command="--sort" aria-description="Sortable">PROCESS<span class="sort-ind" aria-hidden="true"></span></button>
+                </th>
+                <th scope="col" data-key="cpu" data-type="number" aria-sort="descending">
+                  <button type="button" commandfor="proc-table" command="--sort" aria-description="Sortable">CPU %<span class="sort-ind" aria-hidden="true"></span></button>
+                </th>
+                <th scope="col" data-key="rss" data-type="number">
+                  <button type="button" commandfor="proc-table" command="--sort" aria-description="Sortable">RSS<span class="sort-ind" aria-hidden="true"></span></button>
+                </th>
+                <th scope="col" data-key="pf" data-type="number">
+                  <button type="button" commandfor="proc-table" command="--sort" aria-description="Sortable">PF/s<span class="sort-ind" aria-hidden="true"></span></button>
+                </th>
+                <th scope="col" data-key="handles" data-type="number">
+                  <button type="button" commandfor="proc-table" command="--sort" aria-description="Sortable">HANDLES<span class="sort-ind" aria-hidden="true"></span></button>
+                </th>
+                <th scope="col" data-key="io" data-type="number">
+                  <button type="button" commandfor="proc-table" command="--sort" aria-description="Sortable">I/O R+W<span class="sort-ind" aria-hidden="true"></span></button>
+                </th>
+                <th scope="col">WINLAVD</th>
+                <th scope="col">INSPECT</th>
+              </tr>
+            </thead>
+            <tbody id="proc-tbody"></tbody>
+          </table>
+        </div>
+      </div>
+
+      <aside class="card" aria-label="Governor Decision Audit Timeline">
+        <div class="card-head" style="margin-bottom:10px;">
+          <h2 id="audit-title" class="card-label">08 DECISION TIMELINE (0)</h2>
+          <span class="card-dot" aria-hidden="true"></span>
+        </div>
+        <div class="timeline-scroll">
+          <ol id="audit-list" class="timeline-list"></ol>
+        </div>
+      </aside>
+    </section>
+
+    <section id="ports-section" class="card deferred-section" aria-label="Network Endpoints">
+      <div class="proc-toolbar">
+        <div>
+          <h2 id="ports-caption" class="card-label">09 NETWORK ENDPOINTS</h2>
+          <div id="ports-meta" class="reconcile-meta">Deferred until scrolled into view</div>
+        </div>
+        <div class="filter-group">
+          <button type="button" id="btn-ports-listen" class="btn" data-active="true">LISTENING ONLY</button>
+          <button type="button" id="btn-ports-refresh" class="btn">REFRESH</button>
+        </div>
+      </div>
+      <div tabindex="0" role="region" aria-labelledby="ports-caption" class="table-wrap" style="max-block-size:300px;">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th scope="col" data-align="left">PROTO</th>
+              <th scope="col" data-align="left">LOCAL</th>
+              <th scope="col" data-align="left">REMOTE</th>
+              <th scope="col" data-align="left">STATE</th>
+              <th scope="col">PID</th>
+              <th scope="col" data-align="left">PROCESS</th>
+            </tr>
+          </thead>
+          <tbody id="ports-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+  </main>
+
+  <footer class="foot-bar">
+    <span id="toast-msg">Loopback console ready — 127.0.0.1 only</span>
+    <span id="updated-at">Updated —</span>
+  </footer>
+</div>
+
+<dialog id="inspect-dialog" class="inspect-modal" closedby="any" aria-labelledby="inspect-title">
+  <div class="modal-head">
+    <h1 id="inspect-title">Process Inspector</h1>
+    <form method="dialog">
+      <button type="submit" class="btn" autofocus>CLOSE</button>
+    </form>
+  </div>
+  <div class="modal-body">
+    <div id="inspect-path" class="modal-path"></div>
+    <div id="inspect-stats" class="modal-grid"></div>
+    <div>
+      <h2 class="card-label" style="margin-bottom:8px;">DECODED KERNEL HANDLES</h2>
+      <div id="inspect-handles"></div>
+    </div>
+  </div>
+</dialog>
+
+<script>
+(() => {
+  'use strict';
+
+  const SVG_NS = 'http://www.w3.org/2000/svg';
+  const FONT_5X7 = {
+    '0':[0x0E,0x11,0x13,0x15,0x19,0x11,0x0E],'1':[0x04,0x0C,0x04,0x04,0x04,0x04,0x0E],
+    '2':[0x0E,0x11,0x01,0x06,0x08,0x10,0x1F],'3':[0x0E,0x11,0x01,0x06,0x01,0x11,0x0E],
+    '4':[0x02,0x06,0x0A,0x12,0x1F,0x02,0x02],'5':[0x1F,0x10,0x1E,0x01,0x01,0x11,0x0E],
+    '6':[0x06,0x08,0x10,0x1E,0x11,0x11,0x0E],'7':[0x1F,0x01,0x02,0x04,0x08,0x08,0x08],
+    '8':[0x0E,0x11,0x11,0x0E,0x11,0x11,0x0E],'9':[0x0E,0x11,0x11,0x0F,0x01,0x02,0x0C],
+    '.':[0x00,0x00,0x00,0x00,0x00,0x0C,0x0C],'%':[0x19,0x19,0x02,0x04,0x08,0x13,0x13],
+    '-':[0x00,0x00,0x00,0x1F,0x00,0x00,0x00],'/':[0x01,0x01,0x02,0x04,0x08,0x10,0x10],
+    'A':[0x0E,0x11,0x11,0x1F,0x11,0x11,0x11],'B':[0x1E,0x11,0x11,0x1E,0x11,0x11,0x1E],
+    'G':[0x0E,0x11,0x10,0x17,0x11,0x11,0x0F],'K':[0x11,0x12,0x14,0x18,0x14,0x12,0x11],
+    'M':[0x11,0x1B,0x15,0x15,0x11,0x11,0x11],'N':[0x11,0x19,0x15,0x13,0x11,0x11,0x11],
+    'O':[0x0E,0x11,0x11,0x11,0x11,0x11,0x0E],'S':[0x0F,0x10,0x10,0x0E,0x01,0x01,0x1E],
+    'T':[0x1F,0x04,0x04,0x04,0x04,0x04,0x04],'V':[0x11,0x11,0x11,0x11,0x11,0x0A,0x04],
+  };
+
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  }
+
+  function renderDotText(svg, text, pitch, r, fill) {
+    svg.replaceChildren();
+    let x = 2;
+    const upper = String(text).toUpperCase();
+    for (const ch of upper) {
+      if (ch === ' ') { x += 3 * pitch; continue; }
+      if (ch === '.') {
+        svg.appendChild(svgEl('rect', { x, y: 6 * pitch, width: r * 2, height: r * 2, rx: 0.6, fill }));
+        x += 3 * pitch;
+        continue;
+      }
+      const rows = FONT_5X7[ch] || [0,0,0,0,0,0,0];
+      for (let ry = 0; ry < 7; ry++) {
+        for (let cx = 0; cx < 5; cx++) {
+          if (rows[ry] & (1 << (4 - cx))) {
+            svg.appendChild(svgEl('rect', { x: x + cx * pitch, y: 1 + ry * pitch, width: r * 2, height: r * 2, rx: 0.6, fill }));
+          }
+        }
+      }
+      x += 6 * pitch;
+    }
+    svg.setAttribute('viewBox', `0 0 ${Math.max(x, 20)} ${7 * pitch + 2}`);
+  }
+
+  function resample(values, maxVal, buckets) {
+    const denom = Math.max(maxVal, 1e-6);
+    const out = new Array(buckets).fill(0);
+    if (!values || !values.length) return out;
+    const n = values.length;
+    if (n <= buckets) {
+      const off = buckets - n;
+      for (let i = 0; i < n; i++) out[off + i] = Math.min(1, Math.max(0, values[i] / denom));
+    } else {
+      for (let b = 0; b < buckets; b++) {
+        const s = Math.floor((b * n) / buckets);
+        const e = Math.max(s + 1, Math.min(n, Math.floor(((b + 1) * n) / buckets)));
+        let pk = 0;
+        for (let i = s; i < e; i++) if (values[i] > pk) pk = values[i];
+        out[b] = Math.min(1, Math.max(0, pk / denom));
+      }
+    }
+    return out;
+  }
+
+  function drawEqualizer(svg, values) {
+    svg.replaceChildren();
+    const cols = 22, rows = 9, px = 9.4, py = 9.2, x0 = 9, yBot = 84;
+    const bins = resample(values, 100, cols);
+    for (let c = 0; c < cols; c++) {
+      const lit = Math.ceil(bins[c] * rows);
+      const hotCol = bins[c] >= 0.78 || (c === cols - 1 && bins[c] >= 0.65);
+      for (let r = 0; r < rows; r++) {
+        let fill = '#26262d';
+        if (r < lit) {
+          const rf = (r + 1) / rows;
+          if (rf >= 0.78 || (hotCol && r + 1 === lit)) fill = '#f04438';
+          else if (r + 1 === lit) fill = '#ececf1';
+          else fill = '#9a9aa6';
+        }
+        svg.appendChild(svgEl('circle', { cx: (x0 + c * px).toFixed(1), cy: (yBot - r * py).toFixed(1), r: 2.3, fill }));
+      }
+    }
+  }
+
+  function drawRingGauge(svg, pct) {
+    svg.replaceChildren();
+    const cx = 54, cy = 54, outerN = 36, innerN = 24;
+    const frac = Math.min(100, Math.max(0, pct)) / 100;
+    const activeOuter = Math.round(frac * outerN);
+    const activeInner = Math.round(frac * innerN);
+    for (let i = 0; i < outerN; i++) {
+      const a = -Math.PI / 2 + (i / outerN) * Math.PI * 2;
+      const x = cx + Math.cos(a) * 44, y = cy + Math.sin(a) * 44;
+      let fill = '#26262d';
+      if (i < activeOuter) fill = ((i + 1) / outerN > 0.8 || (pct >= 80 && i + 2 >= activeOuter)) ? '#f04438' : '#ececf1';
+      svg.appendChild(svgEl('circle', { cx: x.toFixed(1), cy: y.toFixed(1), r: 2.2, fill }));
+    }
+    for (let i = 0; i < innerN; i++) {
+      const a = -Math.PI / 2 + (i / innerN) * Math.PI * 2;
+      const x = cx + Math.cos(a) * 35, y = cy + Math.sin(a) * 35;
+      let fill = '#26262d';
+      if (i < activeInner) fill = (pct >= 82 && i + 1 >= activeInner) ? '#601e1b' : '#5c5c68';
+      svg.appendChild(svgEl('circle', { cx: x.toFixed(1), cy: y.toFixed(1), r: 1.4, fill }));
+    }
+    const label = `${Math.round(pct)}%`;
+    const g = svgEl('g', { transform: `translate(${label.length > 3 ? 25 : 31}, 43)` });
+    let lx = 0;
+    for (const ch of label) {
+      const rows = FONT_5X7[ch] || [0,0,0,0,0,0,0];
+      for (let ry = 0; ry < 7; ry++) {
+        for (let col = 0; col < 5; col++) {
+          if (rows[ry] & (1 << (4 - col))) {
+            g.appendChild(svgEl('rect', { x: lx + col * 3, y: ry * 3, width: 2, height: 2, rx: 0.4, fill: pct >= 85 ? '#f04438' : '#ececf1' }));
+          }
+        }
+      }
+      lx += 17;
+    }
+    svg.appendChild(g);
+  }
+
+  function drawEcgWaveform(svg, values, enabled) {
+    svg.replaceChildren();
+    const cols = 34, px = 6.1, x0 = 7, baseY = 82, span = 66;
+    for (let c = 0; c < cols; c++) {
+      svg.appendChild(svgEl('circle', { cx: (x0 + c * px).toFixed(1), cy: baseY, r: 1.1, fill: '#26262d' }));
+      if (c % 2 === 0) svg.appendChild(svgEl('circle', { cx: (x0 + c * px).toFixed(1), cy: 48, r: 1, fill: '#26262d' }));
+    }
+    if (!enabled) return;
+    const bins = resample(values, 100, cols);
+    let pkI = 0, pkV = -1;
+    bins.forEach((v, i) => { if (v > pkV) { pkV = v; pkI = i; } });
+    let prevY = null;
+    for (let c = 0; c < cols; c++) {
+      const x = x0 + c * px;
+      const y = baseY - bins[c] * span;
+      const isPeak = bins[c] >= 0.5 || (pkV > 0.02 && c === pkI);
+      if (prevY !== null) {
+        const lo = Math.min(y, prevY), hi = Math.max(y, prevY);
+        for (let sy = lo + 4; sy < hi - 2; sy += 4) {
+          svg.appendChild(svgEl('circle', { cx: x.toFixed(1), cy: sy.toFixed(1), r: 1.1, fill: isPeak ? '#601e1b' : '#5c5c68' }));
+        }
+      }
+      svg.appendChild(svgEl('circle', { cx: x.toFixed(1), cy: y.toFixed(1), r: isPeak ? 2.4 : 1.5, fill: isPeak ? '#f04438' : '#ececf1' }));
+      prevY = y;
+    }
+  }
+
+  function drawPeakTrace(svg, values, maxVal) {
+    svg.replaceChildren();
+    const cols = 28, px = 7.3, x0 = 9, yBot = 82, span = 64;
+    for (let c = 0; c < cols; c++) {
+      svg.appendChild(svgEl('circle', { cx: (x0 + c * px).toFixed(1), cy: yBot, r: 1.1, fill: '#26262d' }));
+    }
+    const bins = resample(values, maxVal, cols);
+    let pkI = cols - 1, pkV = -1;
+    bins.forEach((v, i) => { if (v >= pkV) { pkV = v; pkI = i; } });
+    const pts = bins.map((f, i) => [x0 + i * px, yBot - f * span]);
+    for (let i = 0; i < pts.length - 1; i++) {
+      svg.appendChild(svgEl('circle', {
+        cx: ((pts[i][0] + pts[i+1][0]) / 2).toFixed(1),
+        cy: ((pts[i][1] + pts[i+1][1]) / 2).toFixed(1),
+        r: 1.1, fill: '#9a9aa6'
+      }));
+    }
+    pts.forEach(([x, y], i) => {
+      const hot = i === pkI && pkV > 0.01;
+      svg.appendChild(svgEl('circle', { cx: x.toFixed(1), cy: y.toFixed(1), r: hot ? 2.6 : 1.6, fill: hot ? '#ff6052' : '#ececf1' }));
+    });
+    if (pkV > 0.01) {
+      const [px0, py0] = pts[pkI];
+      svg.appendChild(svgEl('circle', { cx: px0.toFixed(1), cy: py0.toFixed(1), r: 6.2, fill: 'none', stroke: '#f04438', 'stroke-width': 1.4 }));
+    }
+  }
+
+  function drawDualTrace(svg, rxVals, txVals, maxVal) {
+    svg.replaceChildren();
+    const cols = 28, px = 7.3, x0 = 9, midY = 46, half = 34;
+    for (let c = 0; c < cols; c++) {
+      svg.appendChild(svgEl('circle', { cx: (x0 + c * px).toFixed(1), cy: midY, r: 1.1, fill: '#26262d' }));
+    }
+    const rx = resample(rxVals, maxVal, cols);
+    const tx = resample(txVals, maxVal, cols);
+    for (let c = 0; c < cols; c++) {
+      const x = x0 + c * px;
+      const last = c === cols - 1;
+      svg.appendChild(svgEl('circle', { cx: x.toFixed(1), cy: (midY - rx[c] * half).toFixed(1), r: last ? 2.5 : 1.5, fill: last ? '#f04438' : '#ececf1' }));
+      svg.appendChild(svgEl('circle', { cx: x.toFixed(1), cy: (midY + tx[c] * half).toFixed(1), r: 1.3, fill: '#9a9aa6' }));
+    }
+  }
+
+  function drawConformalRuler(svg, qHat, budget) {
+    svg.replaceChildren();
+    const dots = 38, pitch = 8.1, x0 = 6, cy = 12;
+    const scaleMax = Math.max(budget * 2, 2);
+    const bIdx = Math.round((budget / scaleMax) * dots);
+    const fIdx = Math.ceil(Math.min(1, Math.max(0, qHat / scaleMax)) * dots);
+    for (let i = 0; i < dots; i++) {
+      let fill = '#26262d';
+      if (i < fIdx) fill = i >= bIdx ? '#f04438' : '#ececf1';
+      svg.appendChild(svgEl('circle', { cx: (x0 + i * pitch).toFixed(1), cy, r: 2.3, fill }));
+    }
+    const bx = x0 + Math.min(bIdx, dots - 1) * pitch;
+    svg.appendChild(svgEl('line', { x1: bx, y1: 2, x2: bx, y2: 22, stroke: '#5c5c68', 'stroke-width': 1.4 }));
+  }
+
+  function fmtMib(b) { return `${(b / 1048576).toFixed(1)} MiB`; }
+  function fmtRate(bps) {
+    if (bps >= 1048576) return `${(bps / 1048576).toFixed(1)} MiB/s`;
+    if (bps >= 1024) return `${(bps / 1024).toFixed(1)} KiB/s`;
+    return `${bps} B/s`;
+  }
+  function fmtCompactRate(bps) {
+    if (bps >= 1073741824) return `${(bps / 1073741824).toFixed(1)}G`;
+    if (bps >= 1048576) return `${(bps / 1048576).toFixed(1)}M`;
+    if (bps >= 1024) return `${Math.round(bps / 1024)}K`;
+    return `${bps}B`;
+  }
+  function formatLavd(lavd) {
+    if (!lavd || lavd.class === 'idle') return '-';
+    const s = Math.round(lavd.latency_criticality_score || 0);
+    if (lavd.class === 'latency_critical') return `LC(${s})`;
+    if (lavd.class === 'batch_hog') return `HOG(${s})`;
+    return `MIX(${s})`;
+  }
+  function formatOutcome(o) {
+    if (o === 'applied') return { tag: 'APPLIED', kind: 'applied' };
+    if (o === 'dry_run_logged') return { tag: 'DRY-RUN', kind: 'dryrun' };
+    if (o === 'diagnostic_only') return { tag: 'DIAG', kind: 'other' };
+    if (o === 'access_denied_backoff') return { tag: 'DENIED', kind: 'other' };
+    if (o === 'identity_mismatch_skipped') return { tag: 'PID-CHG', kind: 'other' };
+    if (o === 'planned') return { tag: 'PLANNED', kind: 'dryrun' };
+    if (o && typeof o === 'object' && o.failed) return { tag: 'FAILED', kind: 'applied' };
+    return { tag: String(o || 'EVENT').toUpperCase(), kind: 'other' };
+  }
+  function formatAction(a) {
+    if (!a || typeof a !== 'object') return 'Action';
+    switch (a.kind) {
+      case 'restrain_process': {
+        const parts = [a.level, a.priority];
+        if (a.core_tier) parts.push(a.core_tier);
+        if (a.eco_qos) parts.push(`Eco:${a.eco_qos}`);
+        return parts.filter(Boolean).join(' · ');
+      }
+      case 'restore_process':
+        return `Restore -> ${a.priority || 'original'} & cores`;
+      case 'apply_static_rule': {
+        const p = [];
+        if (a.priority) p.push(`Prio ${a.priority}`);
+        if (a.core_tier) p.push(`Place ${a.core_tier}`);
+        if (a.affinity_mask) p.push(`Mask 0x${Number(a.affinity_mask).toString(16)}`);
+        if (a.eco_qos) p.push(`Eco ${a.eco_qos}`);
+        return p.join(' · ') || 'Static rule matched';
+      }
+      case 'trim_working_set':
+        return `SmartTrim ${fmtMib(a.rss_bytes || 0)} (RAM ${a.system_memory_load_percent || 0}%)`;
+      case 'refault_backoff':
+        return `Refault backoff (${Math.round(a.page_fault_rate_per_sec || 0)} PF/s · ${a.next_cooldown_secs || 0}s)`;
+      case 'report_deadlock_cycle':
+        return `Deadlock FG #${a.foreground_pid} <-> #${a.involved_pid}`;
+      case 'switch_power_plan':
+        return `Power -> ${a.plan_name || 'custom'}`;
+      case 'restore_power_plan':
+        return 'Restore original Power Plan';
+      default:
+        return a.kind ? String(a.kind).replace(/_/g, ' ') : 'Event';
+    }
+  }
+
+  // State
+  let paused = false;
+  let stateInFlight = false;
+  let inspectSeq = 0;
+  let tabHidden = document.visibilityState === 'hidden';
+  let portsVisible = false;
+  let portsListeningOnly = true;
+  let currentDryRun = true;
+  let latestProcs = [];
+  let sortKey = 'cpu';
+  let sortDir = 'descending';
+  const rowCache = new Map();
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+
+  const $ = (id) => document.getElementById(id);
+  renderDotText($('brand-wordmark'), 'TASKGOV', 3, 1.1, '#f2f2f5');
+
+  const procTable = $('proc-table');
+  const procTbody = $('proc-tbody');
+  const filterInput = $('proc-filter');
+  const clearBtn = $('btn-clear-filter');
+  const dialog = $('inspect-dialog');
+
+  function setToast(msg) { $('toast-msg').textContent = msg; }
+
+  // Modern sortable table via Invoker Commands + feature-detected fallback
+  function handleSortButton(btn) {
+    const th = btn.closest('th');
+    if (!th) return;
+    const key = th.dataset.key;
+    const nextDir = (sortKey === key && sortDir === 'descending') ? 'ascending' : 'descending';
+    sortKey = key;
+    sortDir = nextDir;
+    for (const h of procTable.tHead.rows[0].cells) h.removeAttribute('aria-sort');
+    th.setAttribute('aria-sort', nextDir);
+    renderProcessTable();
+    $('sort-status').textContent = `Sorted by ${btn.textContent.trim()}, ${nextDir}, ${procTbody.rows.length} rows`;
+  }
+
+  procTable.addEventListener('command', (ev) => {
+    if (ev.command === '--sort') handleSortButton(ev.source);
+  });
+  if (!('commandForElement' in HTMLButtonElement.prototype)) {
+    for (const btn of procTable.tHead.querySelectorAll('button[command="--sort"]')) {
+      btn.addEventListener('click', () => handleSortButton(btn));
+    }
+  }
+
+  // Light-dismiss fallback for browsers without native <dialog closedby="any">
+  if (!('closedBy' in HTMLDialogElement.prototype)) {
+    const isOutside = (e) => {
+      const r = dialog.getBoundingClientRect();
+      return e.clientX < r.left || e.clientX > r.right || e.clientY < r.top || e.clientY > r.bottom;
+    };
+    let downOut = false;
+    dialog.addEventListener('pointerdown', (e) => { downOut = isOutside(e); });
+    dialog.addEventListener('pointerup', (e) => {
+      if (downOut && isOutside(e)) dialog.close();
+      downOut = false;
+    });
+    dialog.addEventListener('pointercancel', () => { downOut = false; });
+  }
+  dialog.addEventListener('close', () => { dialog.returnValue = ''; });
+
+  function metricOf(p, key) {
+    switch (key) {
+      case 'pid': return p.identity.pid;
+      case 'name': return p.name || '';
+      case 'cpu': return p.cpu_percent || 0;
+      case 'rss': return p.working_set_bytes || 0;
+      case 'pf': return p.page_fault_rate_per_sec || 0;
+      case 'handles': return p.handle_count || 0;
+      case 'io': return (p.io_read_bytes_per_sec || 0) + (p.io_write_bytes_per_sec || 0);
+      default: return 0;
+    }
+  }
+
+  function makeCell(label, align) {
+    const td = document.createElement('td');
+    td.dataset.label = label;
+    if (align) td.dataset.align = align;
+    return td;
+  }
+
+  function getOrCreateRow(pid) {
+    let tr = rowCache.get(pid);
+    if (tr) return tr;
+    tr = document.createElement('tr');
+    tr.dataset.pid = String(pid);
+    const cPid = makeCell('PID');
+    const cName = document.createElement('th');
+    cName.scope = 'row';
+    const cCpu = makeCell('CPU %');
+    const cRss = makeCell('RSS');
+    const cPf = makeCell('PF/s');
+    const cHnd = makeCell('HANDLES');
+    const cIo = makeCell('I/O R+W');
+    const cLavd = makeCell('WINLAVD');
+    const cAct = makeCell('INSPECT');
+    const btn = document.createElement('button');
+    btn.type = 'button';
+    btn.className = 'inspect-btn';
+    btn.textContent = 'INSPECT';
+    btn.addEventListener('click', (e) => { e.stopPropagation(); openInspector(pid); });
+    cAct.appendChild(btn);
+    tr.addEventListener('click', () => openInspector(pid));
+    tr.append(cPid, cName, cCpu, cRss, cPf, cHnd, cIo, cLavd, cAct);
+    rowCache.set(pid, tr);
+    return tr;
+  }
+
+  function renderProcessTable() {
+    const q = filterInput.value.trim().toLowerCase();
+    clearBtn.hidden = !q;
+    const filtered = q
+      ? latestProcs.filter((p) => p.name.toLowerCase().includes(q) || String(p.identity.pid).includes(q))
+      : latestProcs.slice();
+
+    const factor = sortDir === 'ascending' ? 1 : -1;
+    const isText = sortKey === 'name';
+    filtered.sort((a, b) => {
+      const av = metricOf(a, sortKey), bv = metricOf(b, sortKey);
+      const cmp = isText ? collator.compare(av, bv) : (av - bv);
+      if (cmp !== 0) return factor * cmp;
+      return (b.working_set_bytes || 0) - (a.working_set_bytes || 0);
+    });
+
+    const sumCpu = filtered.reduce((acc, p) => acc + (p.cpu_percent || 0), 0);
+    const sumRss = filtered.reduce((acc, p) => acc + (p.working_set_bytes || 0), 0);
+    $('proc-caption').textContent = `07 LIVE PROCESSES (${latestProcs.length})`;
+    $('reconcile-meta').textContent = q
+      ? `Showing ${filtered.length} of ${latestProcs.length} · ${sumCpu.toFixed(1)}% CPU · ${(sumRss / 1073741824).toFixed(2)} GiB RSS`
+      : `All ${latestProcs.length} processes · ${sumCpu.toFixed(1)}% sum CPU · ${(sumRss / 1073741824).toFixed(2)} GiB RSS`;
+
+    const top = filtered.slice(0, 80);
+    const keep = new Set(top.map((p) => p.identity.pid));
+    for (const [pid, row] of rowCache.entries()) {
+      if (!keep.has(pid)) {
+        row.remove();
+        rowCache.delete(pid);
+      }
+    }
+
+    const move = typeof procTbody.moveBefore === 'function';
+    for (const p of top) {
+      const pid = p.identity.pid;
+      const tr = getOrCreateRow(pid);
+      const hot = (p.cpu_percent || 0) >= 25 || (p.lavd && p.lavd.class === 'batch_hog');
+      tr.dataset.hot = hot ? 'true' : 'false';
+      const cells = tr.children;
+      cells[0].textContent = String(pid);
+      cells[1].replaceChildren();
+      if (p.is_foreground) {
+        const pip = document.createElement('span');
+        pip.className = 'fg-pip';
+        pip.setAttribute('aria-hidden', 'true');
+        cells[1].appendChild(pip);
+      }
+      cells[1].appendChild(document.createTextNode(p.name));
+      cells[2].textContent = `${(p.cpu_percent || 0).toFixed(1)}%`;
+      cells[3].textContent = fmtMib(p.working_set_bytes || 0);
+      cells[4].textContent = String(Math.round(p.page_fault_rate_per_sec || 0));
+      cells[5].textContent = String(p.handle_count || 0);
+      cells[6].textContent = fmtRate((p.io_read_bytes_per_sec || 0) + (p.io_write_bytes_per_sec || 0));
+      cells[7].textContent = formatLavd(p.lavd);
+
+      if (move && tr.parentNode === procTbody) procTbody.moveBefore(tr, null);
+      else procTbody.appendChild(tr);
+    }
+  }
+
+  function renderAudit(decisions) {
+    const list = $('audit-list');
+    list.replaceChildren();
+    $('audit-title').textContent = `08 DECISION TIMELINE (${decisions.length})`;
+    if (!decisions.length) {
+      const li = document.createElement('li');
+      li.className = 'timeline-item';
+      const dot = document.createElement('span'); dot.className = 'timeline-dot';
+      const head = document.createElement('div'); head.className = 'timeline-head'; head.textContent = 'Nominal — no interventions triggered';
+      const sub = document.createElement('div'); sub.className = 'timeline-act'; sub.textContent = 'Conformal latency & WinLAVD load within thresholds.';
+      li.append(dot, head, sub);
+      list.appendChild(li);
+      return;
+    }
+    for (const d of decisions.slice(0, 40)) {
+      const li = document.createElement('li');
+      li.className = 'timeline-item';
+      const { tag, kind } = formatOutcome(d.outcome);
+      const dot = document.createElement('span'); dot.className = 'timeline-dot'; dot.dataset.kind = kind;
+      const head = document.createElement('div'); head.className = 'timeline-head'; head.dataset.kind = kind;
+      head.textContent = `[${tag}] ${d.process_name}${d.pid ? ' #' + d.pid : ''}`;
+      const sub = document.createElement('div'); sub.className = 'timeline-act'; sub.textContent = formatAction(d.action);
+      li.append(dot, head, sub);
+      list.appendChild(li);
+    }
+  }
+
+  async function openInspector(pid) {
+    const seq = ++inspectSeq;
+    $('inspect-title').textContent = `Inspecting PID ${pid}…`;
+    $('inspect-path').textContent = 'Loading kernel handle table…';
+    $('inspect-stats').replaceChildren();
+    $('inspect-handles').replaceChildren();
+    dialog.showModal();
+    try {
+      const res = await fetch(`/api/inspect?pid=${encodeURIComponent(pid)}`);
+      const data = await res.json();
+      if (seq !== inspectSeq) return;
+      const p = data.process;
+      if (p) {
+        $('inspect-title').textContent = `${p.name} (PID ${pid})`;
+        $('inspect-path').textContent = p.image_path || 'Image path unavailable (protected / kernel process)';
+        const stats = [
+          ['CPU', `${(p.cpu_percent || 0).toFixed(1)}%`],
+          ['RSS', fmtMib(p.working_set_bytes || 0)],
+          ['PRIVATE', fmtMib(p.private_bytes || 0)],
+          ['THREADS', String(p.thread_count || 0)],
+          ['HANDLES', String(p.handle_count || 0)],
+          ['WINLAVD', formatLavd(p.lavd)],
+        ];
+        const grid = $('inspect-stats');
+        for (const [k, v] of stats) {
+          const box = document.createElement('div'); box.className = 'modal-stat';
+          const sp = document.createElement('span'); sp.textContent = k;
+          const st = document.createElement('strong'); st.textContent = v;
+          box.append(sp, st);
+          grid.appendChild(box);
+        }
+      }
+      const hWrap = $('inspect-handles');
+      if (data.handles && data.handles.by_type && data.handles.by_type.length) {
+        const maxC = Math.max(1, ...data.handles.by_type.map((t) => t.count || 0));
+        data.handles.by_type.slice(0, 10).forEach((t, idx) => {
+          const row = document.createElement('div'); row.className = 'handle-row';
+          const lbl = document.createElement('span'); lbl.textContent = t.type_name;
+          const track = document.createElement('div'); track.className = 'handle-bar-track';
+          const fill = document.createElement('div'); fill.className = 'handle-bar-fill';
+          if (idx === 0) fill.dataset.top = 'true';
+          fill.style.width = `${Math.min(100, Math.max(4, Math.round(((t.count || 0) / maxC) * 100)))}%`;
+          track.appendChild(fill);
+          const cnt = document.createElement('span'); cnt.style.textAlign = 'right'; cnt.textContent = String(t.count);
+          row.append(lbl, track, cnt);
+          hWrap.appendChild(row);
+        });
+      } else {
+        const pEl = document.createElement('div');
+        pEl.className = 'modal-path';
+        pEl.textContent = 'Kernel handles unavailable or access denied for this process.';
+        hWrap.appendChild(pEl);
+      }
+    } catch (err) {
+      if (seq === inspectSeq) $('inspect-path').textContent = `Inspect failed: ${err}`;
+    }
+  }
+
+  async function refreshState() {
+    if (paused || tabHidden || stateInFlight) return;
+    stateInFlight = true;
+    try {
+      const res = await fetch('/api/state');
+      const data = await res.json();
+      if (!data.ok) {
+        $('live-dot').dataset.live = 'false';
+        $('link-label').textContent = 'DISCONNECTED';
+        setToast(data.error || 'Telemetry unavailable');
+        return;
+      }
+
+      currentDryRun = Boolean(data.dry_run);
+      $('live-dot').dataset.live = 'true';
+      $('link-label').textContent = `${data.mode === 'service_ipc' ? 'SVC IPC' : 'STANDALONE'} · v0.3`;
+
+      const modeBtn = $('btn-mode');
+      modeBtn.dataset.enforcing = currentDryRun ? 'false' : 'true';
+      modeBtn.textContent = currentDryRun ? 'DRY-RUN' : 'ENFORCE';
+
+      const s = data.snapshot.sample;
+      const hist = data.history || [];
+      const svcMib = (s.self_kpi.rss_bytes || 0) / 1048576;
+      const webMib = (data.web_rss_bytes || 0) / 1048576;
+      $('kpi-meta').textContent = data.mode === 'service_ipc'
+        ? `SVC ${s.self_kpi.cpu_percent.toFixed(2)}% · ${svcMib.toFixed(1)}M + WEB ${webMib.toFixed(1)}M`
+        : `SELF ${s.self_kpi.cpu_percent.toFixed(2)}% · ${webMib.toFixed(1)}M · H ${s.self_kpi.handle_count}`;
+
+      // 01 CPU
+      const cpuHot = s.total_cpu_percent >= 80;
+      $('card-cpu').dataset.alert = cpuHot ? 'true' : 'false';
+      renderDotText($('hero-cpu'), `${s.total_cpu_percent.toFixed(1)}%`, 3.6, 1.1, cpuHot ? '#f04438' : '#f2f2f5');
+      drawEqualizer($('plot-cpu'), hist.map((x) => x.total_cpu_percent || 0));
+      $('foot-cpu').textContent = `${s.process_count} PROCS · ${s.thread_count} THREADS`;
+
+      // 02 RAM
+      $('card-ram').dataset.alert = s.memory_load_percent >= 85 ? 'true' : 'false';
+      drawRingGauge($('plot-ram'), s.memory_load_percent || 0);
+      $('ram-used').textContent = `${(s.used_phys_bytes / 1073741824).toFixed(1)}G`;
+      $('ram-total').textContent = `${(s.total_phys_bytes / 1073741824).toFixed(1)}G`;
+
+      // 03 GPU
+      const gpuVal = s.gpu_percent;
+      const gpuHot = gpuVal !== null && gpuVal >= 80;
+      $('card-gpu').dataset.alert = gpuHot ? 'true' : 'false';
+      renderDotText($('hero-gpu'), gpuVal !== null ? `${gpuVal.toFixed(1)}%` : 'N/A', 3.6, 1.1, gpuHot ? '#f04438' : '#f2f2f5');
+      drawEcgWaveform($('plot-gpu'), hist.map((x) => x.gpu_percent || 0), gpuVal !== null);
+      if (gpuVal !== null) {
+        const vram = Math.max(s.gpu_dedicated_used_bytes || 0, s.gpu_shared_used_bytes || 0) / 1048576;
+        $('foot-gpu').textContent = `VRAM ${Math.round(vram)} MiB · PDH LIVE`;
+      } else {
+        $('foot-gpu').textContent = 'PDH DISABLED / N/A';
+      }
+
+      // 04 DISK
+      const totalIo = (s.total_io_read_bps || 0) + (s.total_io_write_bps || 0);
+      const diskSeries = hist.map((x) => ((x.total_io_read_bps || 0) + (x.total_io_write_bps || 0)) / 1024);
+      renderDotText($('hero-disk'), fmtCompactRate(totalIo), 3.6, 1.1, '#f2f2f5');
+      drawPeakTrace($('plot-disk'), diskSeries, Math.max(64, ...diskSeries));
+      $('foot-disk').textContent = `R ${fmtRate(s.total_io_read_bps || 0)} · W ${fmtRate(s.total_io_write_bps || 0)}`;
+
+      // 05 NETWORK
+      const totalNet = (s.net_rx_bps || 0) + (s.net_tx_bps || 0);
+      const rxS = hist.map((x) => (x.net_rx_bps || 0) / 1024);
+      const txS = hist.map((x) => (x.net_tx_bps || 0) / 1024);
+      renderDotText($('hero-net'), fmtCompactRate(totalNet), 3.6, 1.1, '#f2f2f5');
+      drawDualTrace($('plot-net'), rxS, txS, Math.max(32, ...rxS, ...txS));
+      $('foot-net').textContent = `RX ${fmtRate(s.net_rx_bps || 0)} · TX ${fmtRate(s.net_tx_bps || 0)}`;
+
+      // 06 Conformal Governor
+      const conf = s.conformal_latency;
+      const qHat = conf ? conf.conformal_upper_ms : 0;
+      const budget = conf ? conf.budget_ms : 5;
+      const cusum = conf ? conf.e_cusum_value : 0;
+      const over = qHat > budget;
+      $('card-gov').dataset.alert = over ? 'true' : 'false';
+      drawConformalRuler($('plot-conformal'), qHat, budget);
+      $('gov-qhat').dataset.alert = over ? 'true' : 'false';
+      $('gov-qhat').textContent = `q_hat ${qHat.toFixed(2)} ms / budget ${budget.toFixed(1)} ms`;
+      const wct = data.snapshot.wct_dependency || { acyclic_blocker_pids: [], deadlock_cycle_pids: [] };
+      $('gov-upip').textContent = `e-CUSUM ${cusum.toFixed(2)} · uPIP ${wct.acyclic_blocker_pids.length} blk / ${wct.deadlock_cycle_pids.length} dlk`;
+      const fgProc = (data.snapshot.processes || []).find((p) => p.identity.pid === s.foreground_pid);
+      $('gov-fg').textContent = fgProc ? `FG ${fgProc.name} (${s.foreground_pid})` : 'FG none';
+      $('gov-rest').textContent = `RESTRAINED ${data.enforced_restraints} enforced / ${data.active_restraints} active`;
+
+      latestProcs = data.snapshot.processes || [];
+      renderProcessTable();
+      renderAudit(data.decisions || []);
+      $('updated-at').textContent = `Updated ${new Date().toLocaleTimeString()} · tick #${data.tick_count}`;
+    } catch (err) {
+      $('live-dot').dataset.live = 'false';
+      setToast(`Polling error: ${err}`);
+    } finally {
+      stateInFlight = false;
+    }
+  }
+
+  async function refreshPorts() {
+    try {
+      const res = await fetch('/api/ports');
+      const data = await res.json();
+      if (!data.ok) return;
+      const raw = data.ports || [];
+      const shown = portsListeningOnly
+        ? raw.filter((p) => !p.protocol.startsWith('TCP') || p.state === 'LISTEN')
+        : raw;
+      $('ports-caption').textContent = `09 NETWORK ENDPOINTS (${shown.length})`;
+      $('ports-meta').textContent = `${shown.length} shown of ${raw.length} total endpoints`;
+      const tbody = $('ports-tbody');
+      tbody.replaceChildren();
+      for (const p of shown.slice(0, 120)) {
+        const tr = document.createElement('tr');
+        const cols = [
+          [p.protocol, 'left'],
+          [`${p.local_addr}:${p.local_port}`, 'left'],
+          [p.remote_addr && p.remote_port ? `${p.remote_addr}:${p.remote_port}` : '*:*', 'left'],
+          [p.state || '-', 'left'],
+          [String(p.pid), 'right'],
+          [p.process_name, 'left'],
+        ];
+        for (const [val, al] of cols) {
+          const td = document.createElement('td');
+          if (al === 'left') td.dataset.align = 'left';
+          td.textContent = val;
+          tr.appendChild(td);
+        }
+        tbody.appendChild(tr);
+      }
+    } catch (_) {}
+  }
+
+  // Controls
+  $('btn-mode').addEventListener('click', async () => {
+    const nextDry = !currentDryRun;
+    try {
+      const res = await fetch('/api/dry-run', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dry_run: nextDry }),
+      });
+      const out = await res.json();
+      if (out.ok) {
+        setToast(nextDry ? 'Switched Governor to DRY-RUN' : 'Switched Governor to ENFORCE');
+        refreshState();
+      } else {
+        setToast(`Mode change rejected: ${out.error}`);
+      }
+    } catch (err) {
+      setToast(`Mode request failed: ${err}`);
+    }
+  });
+
+  $('btn-restore').addEventListener('click', async () => {
+    try {
+      const res = await fetch('/api/restore-all', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: '{}',
+      });
+      const out = await res.json();
+      setToast(out.ok ? 'RestoreAll executed' : `RestoreAll error: ${out.error}`);
+      refreshState();
+    } catch (err) {
+      setToast(`RestoreAll failed: ${err}`);
+    }
+  });
+
+  $('mobile-sort').addEventListener('change', (ev) => {
+    sortKey = ev.target.value;
+    sortDir = sortKey === 'name' || sortKey === 'pid' ? 'ascending' : 'descending';
+    for (const h of procTable.tHead.rows[0].cells) {
+      if (h.dataset.key === sortKey) h.setAttribute('aria-sort', sortDir);
+      else h.removeAttribute('aria-sort');
+    }
+    renderProcessTable();
+  });
+
+  $('btn-pause').addEventListener('click', () => {
+    paused = !paused;
+    $('btn-pause').dataset.active = paused ? 'true' : 'false';
+    $('btn-pause').textContent = paused ? 'RESUME' : 'PAUSE';
+    $('live-dot').dataset.live = paused ? 'false' : 'true';
+    setToast(paused ? 'Telemetry polling paused' : 'Telemetry polling resumed');
+    if (!paused) refreshState();
+  });
+
+  filterInput.addEventListener('input', () => renderProcessTable());
+  clearBtn.addEventListener('click', () => { filterInput.value = ''; renderProcessTable(); filterInput.focus(); });
+
+  $('btn-ports-listen').addEventListener('click', () => {
+    portsListeningOnly = !portsListeningOnly;
+    $('btn-ports-listen').dataset.active = portsListeningOnly ? 'true' : 'false';
+    $('btn-ports-listen').textContent = portsListeningOnly ? 'LISTENING ONLY' : 'ALL ENDPOINTS';
+    refreshPorts();
+  });
+  $('btn-ports-refresh').addEventListener('click', () => refreshPorts());
+
+  // Efficient background processing (modern-web-guidance)
+  document.addEventListener('visibilitychange', () => {
+    tabHidden = document.visibilityState === 'hidden';
+    if (!tabHidden && !paused) refreshState();
+  });
+
+  const portsSection = $('ports-section');
+  if ('oncontentvisibilityautostatechange' in portsSection) {
+    portsSection.addEventListener('contentvisibilityautostatechange', (ev) => {
+      portsVisible = !ev.skipped;
+      if (portsVisible) refreshPorts();
+    });
+  } else if ('IntersectionObserver' in window) {
+    new IntersectionObserver((entries) => {
+      portsVisible = entries.some((e) => e.isIntersecting);
+      if (portsVisible) refreshPorts();
+    }, { rootMargin: '200px' }).observe(portsSection);
+  } else {
+    portsVisible = true;
+    refreshPorts();
+  }
+
+  refreshState();
+  setInterval(() => { if (!paused && !tabHidden) refreshState(); }, 1000);
+  setInterval(() => { if (!paused && !tabHidden && portsVisible) refreshPorts(); }, 5000);
+})();
+</script>
+</body>
+</html>

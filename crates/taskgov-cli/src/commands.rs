@@ -15,7 +15,7 @@ use crate::bench::{self, BenchOptions};
 use crate::cli_args::{Commands, ConfigCommands, SortBy};
 use crate::commands_govern::{cmd_eco, cmd_govern, cmd_place, cmd_power, cmd_priority};
 use crate::format::{fmt_mib, fmt_rate, print_tree_node, truncate_str};
-use crate::{gui, mcp, service_host, tui};
+use crate::{gui, mcp, service_host, tui, web};
 
 pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
     match command {
@@ -97,6 +97,7 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             pipe,
             standalone,
             headless_ticks,
+            screenshot,
         } => gui::run_gui(gui::GuiOptions {
             config,
             enforce,
@@ -105,6 +106,24 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             pipe,
             standalone,
             headless_ticks,
+            screenshot,
+        }),
+        Commands::Web {
+            bind,
+            config,
+            enforce,
+            no_gpu,
+            pipe,
+            standalone,
+            max_requests,
+        } => web::run_web(web::WebOptions {
+            bind,
+            pipe,
+            config,
+            enforce,
+            no_gpu,
+            standalone,
+            max_requests,
         }),
         Commands::Mcp {
             config,

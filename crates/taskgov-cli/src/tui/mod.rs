@@ -750,7 +750,7 @@ mod tests {
             }
             rendered.push('\n');
         }
-        for title in ["CPU", "RAM", "GPU", "Disk I/O", "Net"] {
+        for title in ["01 CPU", "02 RAM", "03 GPU", "04 DISK I/O", "05 NETWORK"] {
             assert!(
                 rendered.contains(title),
                 "expected 5-dim telemetry card `{title}` in TUI render"

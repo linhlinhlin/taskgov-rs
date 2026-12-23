@@ -19,7 +19,7 @@ use serde::Serialize;
 use taskgov_core::{ProcessSnapshot, SampleOptions, SystemCollector};
 use taskgov_policy::{DecisionOutcome, GovernorRuntime};
 use taskgov_sys::{
-    set_current_thread_above_normal, DrawOp, HighResTimer, NativeWindow, QpcClock, Rgb,
+    set_current_thread_above_normal, DrawOp, FontTier, HighResTimer, NativeWindow, QpcClock, Rgb,
 };
 
 use super::{benchmark_governor_config, compute_latency_stats, LatencyStats};
@@ -509,6 +509,8 @@ fn run_single_realworld_run(
                     color: Rgb(241, 245, 249),
                     bold: true,
                     mono: false,
+                    size: FontTier::Body,
+                    align_right: false,
                 },
             ];
             if win.render_ops(&ops).is_err() {

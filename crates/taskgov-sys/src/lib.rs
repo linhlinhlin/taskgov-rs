@@ -142,7 +142,7 @@ pub use memory::{
     query_self_metrics, query_system_memory, query_system_times, SelfProcessMetrics,
     SystemMemoryRaw, SystemTimesRaw,
 };
-pub use native_gui::{current_gdi_object_count, DrawOp, GuiEvent, NativeWindow, Rgb};
+pub use native_gui::{current_gdi_object_count, DrawOp, FontTier, GuiEvent, NativeWindow, Rgb};
 pub use network::{
     enumerate_network_ports, query_network_counters, NetworkCountersRaw, PortProtocol,
     RawPortEntry, TcpState,

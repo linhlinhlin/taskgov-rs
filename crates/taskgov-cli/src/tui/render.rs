@@ -81,7 +81,7 @@ impl TuiApp {
         ])
         .style(
             Style::default()
-                .fg(Color::Cyan)
+                .fg(Color::DarkGray)
                 .add_modifier(Modifier::BOLD),
         );
 
@@ -89,16 +89,18 @@ impl TuiApp {
             .iter()
             .map(|p| {
                 let name = if p.is_foreground {
-                    format!("* {}", p.name)
+                    format!("● {}", p.name)
                 } else {
                     p.name.clone()
                 };
-                let style = if p.is_foreground {
-                    Style::default().fg(Color::Magenta)
-                } else if p.cpu_percent >= 20.0 {
-                    Style::default().fg(Color::LightRed)
-                } else {
+                let style = if p.cpu_percent >= 25.0 {
+                    Style::default().fg(Color::Red)
+                } else if p.is_foreground {
                     Style::default()
+                        .fg(Color::White)
+                        .add_modifier(Modifier::BOLD)
+                } else {
+                    Style::default().fg(Color::Gray)
                 };
                 Row::new(vec![
                     Cell::from(format!("{:>6}", p.identity.pid)),
@@ -412,13 +414,9 @@ impl TuiApp {
                 .skip(self.gov_scroll)
                 .map(|d| {
                     let color = match d.outcome {
-                        DecisionOutcome::DryRunLogged => Color::Yellow,
-                        DecisionOutcome::Applied => Color::Green,
-                        DecisionOutcome::DiagnosticOnly => Color::Magenta,
-                        DecisionOutcome::AccessDeniedBackoff => Color::DarkGray,
-                        DecisionOutcome::IdentityMismatchSkipped => Color::LightYellow,
-                        DecisionOutcome::Planned => Color::Cyan,
-                        DecisionOutcome::Failed(_) => Color::Red,
+                        DecisionOutcome::Applied | DecisionOutcome::Failed(_) => Color::Red,
+                        DecisionOutcome::DryRunLogged => Color::White,
+                        _ => Color::DarkGray,
                     };
                     let tag = outcome_tag(&d.outcome);
                     let src = source_label(&d.source);

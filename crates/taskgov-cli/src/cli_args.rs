@@ -374,6 +374,31 @@ pub enum Commands {
         /// Render N live offscreen Win32 GDI frames without showing a window (for automated soak KPI)
         #[arg(long, default_value_t = 0)]
         headless_ticks: usize,
+        /// Optional path to save a pixel-exact 24-bit BMP snapshot of the rendered Win32 GDI frame
+        #[arg(long)]
+        screenshot: Option<PathBuf>,
+    },
+
+    /// Launch the zero-dependency loopback Web Dashboard (127.0.0.1 only, thin-client IPC or standalone)
+    Web {
+        /// Loopback bind address (`127.0.0.1:<port>` or `[::1]:<port>` only)
+        #[arg(long, default_value = "127.0.0.1:7842")]
+        bind: String,
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        enforce: bool,
+        #[arg(long)]
+        no_gpu: bool,
+        /// Local Named Pipe endpoint of a running `wtm service` daemon
+        #[arg(long, default_value = DEFAULT_PIPE_NAME)]
+        pipe: String,
+        /// Force standalone local telemetry/governor loop instead of attaching to Service IPC
+        #[arg(long)]
+        standalone: bool,
+        /// Stop automatically after handling N HTTP requests (0 = run indefinitely; for automated QA)
+        #[arg(long, default_value_t = 0)]
+        max_requests: usize,
     },
 
     /// Run the Local MCP Server over stdio (JSON-RPC 2.0) for AI coding agents

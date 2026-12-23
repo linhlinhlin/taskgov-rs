@@ -1,0 +1,392 @@
+//! Zero-dependency local loopback Web Dashboard server (`wtm web`, `#![forbid(unsafe_code)]`).
+//!
+//! Attaches cleanly as a thin client to a running `wtm service` over Named Pipe IPC (or falls
+//! back to a bounded local standalone collector/governor) and serves a single-file offline-capable
+//! matte-obsidian dot-matrix dashboard built on `googlechrome/modern-web-guidance` & `taste-skill`.
+
+mod http;
+
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::time::{Duration, Instant};
+
+use serde_json::{json, Value};
+use taskgov_core::{SampleOptions, SystemCollector, SystemSnapshot};
+use taskgov_policy::{GovernorConfig, GovernorRuntime};
+use taskgov_sys::query_self_metrics;
+
+use self::http::{
+    parse_loopback_bind, read_http_request, verify_loopback_request, write_http_response,
+    HttpRequest,
+};
+use crate::format::unix_now_ms;
+use crate::service_ipc::{
+    fetch_inspect_handles, fetch_ports, fetch_tui_state, probe_service_pipe, request_restore_all,
+    request_set_dry_run,
+};
+
+const DASHBOARD_HTML: &str = include_str!("dashboard.html");
+
+/// Startup options for `wtm web`.
+#[derive(Debug, Clone)]
+pub struct WebOptions {
+    pub bind: String,
+    pub pipe: String,
+    pub config: Option<PathBuf>,
+    pub enforce: bool,
+    pub no_gpu: bool,
+    pub standalone: bool,
+    pub max_requests: usize,
+}
+
+enum WebBackend {
+    ServiceClient {
+        pipe: String,
+    },
+    Standalone {
+        collector: Box<SystemCollector>,
+        runtime: Box<GovernorRuntime>,
+        sample_opts: SampleOptions,
+        last_snap: Box<SystemSnapshot>,
+        last_sample_at: Instant,
+        active_restraints: usize,
+        enforced_restraints: usize,
+        started_at: Instant,
+        tick_count: u64,
+    },
+}
+
+impl WebBackend {
+    fn new(opts: &WebOptions) -> Result<Self, Box<dyn std::error::Error>> {
+        if !opts.standalone && opts.config.is_none() && probe_service_pipe(&opts.pipe) {
+            if opts.enforce {
+                let _ = request_set_dry_run(&opts.pipe, false);
+            }
+            return Ok(Self::ServiceClient {
+                pipe: opts.pipe.clone(),
+            });
+        }
+
+        let mut cfg = match &opts.config {
+            Some(p) => GovernorConfig::load_from_file(p)?,
+            None => GovernorConfig::default_recommended(),
+        };
+        if opts.enforce {
+            cfg.dry_run = false;
+        }
+        let mut collector = SystemCollector::new(120)?;
+        collector.set_conformal_budget_ms(cfg.probalance.latency_budget_ms);
+        let topo = collector.cpu_topology().clone();
+        let runtime = GovernorRuntime::new(cfg, &topo, 128);
+        let sample_opts = SampleOptions::governor_diagnostic(!opts.no_gpu, false);
+        let _ = collector.sample_with_options(sample_opts)?;
+        std::thread::sleep(Duration::from_millis(120));
+        let last_snap = collector.sample_with_options(sample_opts)?;
+
+        Ok(Self::Standalone {
+            collector: Box::new(collector),
+            runtime: Box::new(runtime),
+            sample_opts,
+            last_snap: Box::new(last_snap),
+            last_sample_at: Instant::now(),
+            active_restraints: 0,
+            enforced_restraints: 0,
+            started_at: Instant::now(),
+            tick_count: 1,
+        })
+    }
+
+    fn mode_label(&self) -> &'static str {
+        match self {
+            Self::ServiceClient { .. } => "service_ipc",
+            Self::Standalone { .. } => "standalone",
+        }
+    }
+
+    fn state_json(&mut self) -> Value {
+        let web_rss = query_self_metrics()
+            .map(|m| m.working_set_bytes)
+            .unwrap_or(0);
+        match self {
+            Self::ServiceClient { pipe } => match fetch_tui_state(pipe) {
+                Ok(st) => json!({
+                    "ok": true,
+                    "mode": "service_ipc",
+                    "connected": true,
+                    "web_rss_bytes": web_rss,
+                    "uptime_secs": st.uptime_secs,
+                    "tick_count": st.tick_count,
+                    "dry_run": st.dry_run,
+                    "active_restraints": st.active_restraints,
+                    "enforced_restraints": st.enforced_restraints,
+                    "topology": st.topology,
+                    "snapshot": st.snapshot,
+                    "history": st.history,
+                    "decisions": st.decisions,
+                }),
+                Err(err) => json!({
+                    "ok": false,
+                    "mode": "service_ipc",
+                    "connected": false,
+                    "error": err,
+                }),
+            },
+            Self::Standalone {
+                collector,
+                runtime,
+                sample_opts,
+                last_snap,
+                last_sample_at,
+                active_restraints,
+                enforced_restraints,
+                started_at,
+                tick_count,
+            } => {
+                if last_sample_at.elapsed() >= Duration::from_millis(450) {
+                    let opts = SampleOptions::governor_diagnostic(
+                        sample_opts.include_gpu,
+                        runtime.has_any_active_governance(),
+                    );
+                    if let Ok(snap) = collector.sample_with_options(opts) {
+                        let topo = collector.cpu_topology().clone();
+                        let sum = runtime.process_tick(&snap, &topo);
+                        *active_restraints = sum.active_restraints;
+                        *enforced_restraints = sum.enforced_restraints;
+                        **last_snap = snap;
+                        *last_sample_at = Instant::now();
+                        *tick_count += 1;
+                    }
+                }
+                let hist: Vec<_> = collector.history().iter().copied().collect();
+                let mut decs: Vec<_> = runtime.decision_log().iter().cloned().collect();
+                decs.reverse();
+                json!({
+                    "ok": true,
+                    "mode": "standalone",
+                    "connected": true,
+                    "web_rss_bytes": web_rss,
+                    "uptime_secs": started_at.elapsed().as_secs(),
+                    "tick_count": *tick_count,
+                    "dry_run": runtime.config().dry_run,
+                    "active_restraints": *active_restraints,
+                    "enforced_restraints": *enforced_restraints,
+                    "topology": collector.cpu_topology(),
+                    "snapshot": last_snap,
+                    "history": hist,
+                    "decisions": decs,
+                })
+            }
+        }
+    }
+
+    fn ports_json(&mut self) -> Value {
+        match self {
+            Self::ServiceClient { pipe } => match fetch_ports(pipe) {
+                Ok(ports) => json!({"ok": true, "ports": ports}),
+                Err(err) => json!({"ok": false, "error": err}),
+            },
+            Self::Standalone {
+                collector,
+                last_snap,
+                ..
+            } => match collector.snapshot_ports(&last_snap.processes) {
+                Ok(mut ports) => {
+                    ports.truncate(1500);
+                    json!({"ok": true, "ports": ports})
+                }
+                Err(err) => json!({"ok": false, "error": err.to_string()}),
+            },
+        }
+    }
+
+    fn inspect_json(&mut self, pid: u32) -> Value {
+        match self {
+            Self::ServiceClient { pipe } => {
+                let proc_info = fetch_tui_state(pipe).ok().and_then(|st| {
+                    st.snapshot
+                        .processes
+                        .into_iter()
+                        .find(|p| p.identity.pid == pid)
+                });
+                let handles = fetch_inspect_handles(pipe, pid).ok();
+                json!({
+                    "ok": proc_info.is_some() || handles.is_some(),
+                    "pid": pid,
+                    "process": proc_info,
+                    "handles": handles,
+                })
+            }
+            Self::Standalone {
+                collector,
+                last_snap,
+                ..
+            } => {
+                let proc_info = last_snap
+                    .processes
+                    .iter()
+                    .find(|p| p.identity.pid == pid)
+                    .cloned();
+                let handles = collector.inspect_process_handles(pid, 12).ok();
+                json!({
+                    "ok": proc_info.is_some() || handles.is_some(),
+                    "pid": pid,
+                    "process": proc_info,
+                    "handles": handles,
+                })
+            }
+        }
+    }
+
+    fn set_dry_run(&mut self, dry_run: bool) -> Value {
+        match self {
+            Self::ServiceClient { pipe } => match request_set_dry_run(pipe, dry_run) {
+                Ok(()) => json!({"ok": true, "dry_run": dry_run}),
+                Err(err) => json!({"ok": false, "error": err}),
+            },
+            Self::Standalone { runtime, .. } => {
+                runtime.set_dry_run(dry_run);
+                json!({"ok": true, "dry_run": dry_run})
+            }
+        }
+    }
+
+    fn restore_all(&mut self) -> Value {
+        match self {
+            Self::ServiceClient { pipe } => match request_restore_all(pipe) {
+                Ok(()) => json!({"ok": true, "restored": true}),
+                Err(err) => json!({"ok": false, "error": err}),
+            },
+            Self::Standalone {
+                runtime,
+                active_restraints,
+                enforced_restraints,
+                ..
+            } => {
+                let res = runtime.restore_all(unix_now_ms());
+                *active_restraints = runtime.active_restraint_count();
+                *enforced_restraints = runtime.enforced_restraint_count();
+                json!({"ok": true, "restored_count": res.len()})
+            }
+        }
+    }
+}
+
+impl Drop for WebBackend {
+    fn drop(&mut self) {
+        if let Self::Standalone { runtime, .. } = self {
+            if runtime.has_any_enforced_os_state() {
+                let _ = runtime.restore_all(unix_now_ms());
+            }
+        }
+    }
+}
+
+/// Runs the local loopback web dashboard (`wtm web`).
+pub fn run_web(opts: WebOptions) -> Result<(), Box<dyn std::error::Error>> {
+    let bind_addr = parse_loopback_bind(&opts.bind)?;
+    let listener = TcpListener::bind(bind_addr)?;
+    let local_addr = listener.local_addr()?;
+
+    let mut backend = WebBackend::new(&opts)?;
+    let mode = backend.mode_label();
+
+    println!(
+        "TaskGov-RS Web Console listening at http://{local_addr}/ (mode={mode}, loopback-only)"
+    );
+    let mut handled: usize = 0;
+
+    for incoming in listener.incoming() {
+        let Ok(mut stream) = incoming else {
+            continue;
+        };
+        handle_connection(&mut stream, local_addr, &mut backend);
+        handled += 1;
+        if opts.max_requests > 0 && handled >= opts.max_requests {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn handle_connection(
+    stream: &mut TcpStream,
+    bound_addr: std::net::SocketAddr,
+    backend: &mut WebBackend,
+) {
+    let req = match read_http_request(stream) {
+        Ok(r) => r,
+        Err(err) => {
+            let body = serde_json::to_vec(&json!({"ok": false, "error": err})).unwrap_or_default();
+            write_http_response(stream, 400, "Bad Request", "application/json", &body);
+            return;
+        }
+    };
+
+    if let Err(err) = verify_loopback_request(&req, bound_addr) {
+        let body = serde_json::to_vec(&json!({"ok": false, "error": err})).unwrap_or_default();
+        write_http_response(stream, 403, "Forbidden", "application/json", &body);
+        return;
+    }
+
+    route_request(stream, &req, backend);
+}
+
+fn route_request(stream: &mut TcpStream, req: &HttpRequest, backend: &mut WebBackend) {
+    match (req.method.as_str(), req.path.as_str()) {
+        ("GET", "/") | ("GET", "/index.html") => {
+            write_http_response(
+                stream,
+                200,
+                "OK",
+                "text/html; charset=utf-8",
+                DASHBOARD_HTML.as_bytes(),
+            );
+        }
+        ("GET", "/api/state") => {
+            let val = backend.state_json();
+            let bytes = serde_json::to_vec(&val).unwrap_or_default();
+            write_http_response(stream, 200, "OK", "application/json", &bytes);
+        }
+        ("GET", "/api/ports") => {
+            let val = backend.ports_json();
+            let bytes = serde_json::to_vec(&val).unwrap_or_default();
+            write_http_response(stream, 200, "OK", "application/json", &bytes);
+        }
+        ("GET", "/api/inspect") => {
+            let Some(pid) = req.query.get("pid").and_then(|s| s.parse::<u32>().ok()) else {
+                let bytes = serde_json::to_vec(&json!({"ok": false, "error": "invalid pid"}))
+                    .unwrap_or_default();
+                write_http_response(stream, 400, "Bad Request", "application/json", &bytes);
+                return;
+            };
+            let val = backend.inspect_json(pid);
+            let bytes = serde_json::to_vec(&val).unwrap_or_default();
+            write_http_response(stream, 200, "OK", "application/json", &bytes);
+        }
+        ("POST", "/api/dry-run") => {
+            let dry_run = serde_json::from_slice::<Value>(&req.body)
+                .ok()
+                .and_then(|v| v.get("dry_run").and_then(|b| b.as_bool()));
+            let Some(flag) = dry_run else {
+                let bytes =
+                    serde_json::to_vec(&json!({"ok": false, "error": "missing boolean dry_run"}))
+                        .unwrap_or_default();
+                write_http_response(stream, 400, "Bad Request", "application/json", &bytes);
+                return;
+            };
+            let val = backend.set_dry_run(flag);
+            let bytes = serde_json::to_vec(&val).unwrap_or_default();
+            write_http_response(stream, 200, "OK", "application/json", &bytes);
+        }
+        ("POST", "/api/restore-all") => {
+            let val = backend.restore_all();
+            let bytes = serde_json::to_vec(&val).unwrap_or_default();
+            write_http_response(stream, 200, "OK", "application/json", &bytes);
+        }
+        _ => {
+            let bytes =
+                serde_json::to_vec(&json!({"ok": false, "error": "not found"})).unwrap_or_default();
+            write_http_response(stream, 404, "Not Found", "application/json", &bytes);
+        }
+    }
+}

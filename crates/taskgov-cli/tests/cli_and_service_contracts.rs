@@ -501,6 +501,20 @@ fn service_console_daemon_serves_live_named_pipe_ipc_and_stops_cleanly() {
         gui_stdout.contains("GUI_HEADLESS_OK mode=service_ipc"),
         "expected GUI to auto-attach as service_ipc thin client, got: {gui_stdout}"
     );
+    let gdi_start = gui_stdout
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("gdi_start="))
+        .and_then(|v| v.parse::<u32>().ok())
+        .expect("parse gdi_start from gui_stdout");
+    let gdi_end = gui_stdout
+        .split_whitespace()
+        .find_map(|tok| tok.strip_prefix("gdi_end="))
+        .and_then(|v| v.parse::<u32>().ok())
+        .expect("parse gdi_end from gui_stdout");
+    assert_eq!(
+        gdi_start, gdi_end,
+        "headless GUI thin client leaked GDI objects ({gdi_start} -> {gdi_end})"
+    );
 
     // Stop daemon cleanly via console IPC stop command.
     let stop_resp = send_ipc(json!({"cmd": "stop"})).expect("stop ipc");
@@ -557,5 +571,140 @@ fn b07_diagnostic_presets_preserve_network_telemetry_while_headless_governor_ski
     assert!(
         !headless.include_network,
         "headless governor must disable GetIfTable2 network polling"
+    );
+}
+
+#[test]
+fn web_console_enforces_loopback_csrf_and_serves_modern_dashboard_contract() {
+    use std::io::Read;
+    use std::net::{TcpListener, TcpStream};
+
+    struct WebChildGuard(Option<std::process::Child>);
+    impl Drop for WebChildGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
+    // 1. Non-loopback bind must be rejected immediately with non-zero exit code.
+    let bad_bind = Command::new(wtm_bin())
+        .args(["web", "--standalone", "--bind", "0.0.0.0:17899"])
+        .output()
+        .expect("run wtm web with non-loopback bind");
+    assert!(
+        !bad_bind.status.success(),
+        "wtm web must refuse non-loopback bind 0.0.0.0"
+    );
+
+    // 2. Pick a free loopback port and launch `wtm web --max-requests 8`.
+    let probe = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral port");
+    let port = probe.local_addr().expect("local addr").port();
+    drop(probe);
+    let bind_arg = format!("127.0.0.1:{port}");
+
+    let srv = Command::new(wtm_bin())
+        .args([
+            "web",
+            "--standalone",
+            "--no-gpu",
+            "--bind",
+            &bind_arg,
+            "--max-requests",
+            "8",
+        ])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .expect("spawn wtm web");
+    let mut srv_guard = WebChildGuard(Some(srv));
+
+    let send_raw = |raw_req: &str| -> String {
+        let mut s = None;
+        for _ in 0..40 {
+            if let Ok(conn) = TcpStream::connect(&bind_arg) {
+                s = Some(conn);
+                break;
+            }
+            thread::sleep(Duration::from_millis(80));
+        }
+        let mut conn = s.expect("connect to wtm web");
+        conn.write_all(raw_req.as_bytes()).expect("write raw req");
+        let _ = conn.shutdown(std::net::Shutdown::Write);
+        let mut out = String::new();
+        conn.read_to_string(&mut out).expect("read raw resp");
+        out
+    };
+
+    // Req 1: GET / returns offline modern dashboard + CSP headers
+    let html_resp = send_raw(&format!(
+        "GET / HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    ));
+    assert!(html_resp.starts_with("HTTP/1.1 200 OK"));
+    assert!(html_resp.contains("Content-Security-Policy:"));
+    assert!(html_resp.contains(r#"closedby="any""#));
+    assert!(html_resp.contains(r#"commandfor="proc-table""#));
+
+    // Req 2: B1 regression — Content-Length: usize::MAX MUST return 400 (NEVER panic/crash server!)
+    let overflow_resp = send_raw(&format!(
+        "POST /api/dry-run HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: 18446744073709551615\r\nConnection: close\r\n\r\n"
+    ));
+    assert!(
+        overflow_resp.starts_with("HTTP/1.1 400 Bad Request"),
+        "B1: usize::MAX Content-Length must return 400 without crashing, got: {overflow_resp}"
+    );
+
+    // Req 3: Server survived Req 2 and still serves live JSON state
+    let state_resp = send_raw(&format!(
+        "GET /api/state HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n"
+    ));
+    assert!(state_resp.starts_with("HTTP/1.1 200 OK"));
+    assert!(state_resp.contains(r#""ok":true"#));
+
+    // Req 4: Untrusted Host (DNS rebinding) rejected with 403
+    let bad_host =
+        send_raw("GET /api/state HTTP/1.1\r\nHost: evil.local:7842\r\nConnection: close\r\n\r\n");
+    assert!(bad_host.starts_with("HTTP/1.1 403 Forbidden"));
+
+    // Req 5: Cross-site GET to /api/inspect rejected with 403
+    let cross_api = send_raw(&format!(
+        "GET /api/inspect?pid=4 HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nSec-Fetch-Site: cross-site\r\nConnection: close\r\n\r\n"
+    ));
+    assert!(cross_api.starts_with("HTTP/1.1 403 Forbidden"));
+
+    // Req 6: B2 regression — CORS-safelisted `text/plain; x=application/json` POST rejected with 403
+    let body = r#"{"dry_run":false}"#;
+    let fake_ct = send_raw(&format!(
+        "POST /api/dry-run HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: text/plain; x=application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+    assert!(fake_ct.starts_with("HTTP/1.1 403 Forbidden"));
+
+    // Req 7: B2 regression — POST missing BOTH Origin and Sec-Fetch-Site rejected with 403
+    let no_origin = send_raw(&format!(
+        "POST /api/dry-run HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+    assert!(no_origin.starts_with("HTTP/1.1 403 Forbidden"));
+
+    // Req 8: Cross-origin POST rejected with 403
+    let cross_post = send_raw(&format!(
+        "POST /api/dry-run HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
+        body.len()
+    ));
+    assert!(cross_post.starts_with("HTTP/1.1 403 Forbidden"));
+
+    let exit = srv_guard
+        .0
+        .take()
+        .expect("web server child")
+        .wait()
+        .expect("wait wtm web exit");
+    assert!(
+        exit.success(),
+        "wtm web should exit cleanly after max_requests"
     );
 }

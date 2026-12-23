@@ -1,12 +1,15 @@
 //! Ultra-lightweight native Win32 Desktop GUI (`wtm gui`) — `#![forbid(unsafe_code)]`.
 //!
 //! Connects as a thin client to a running `wtm service` over local Named Pipe IPC (or runs
-//! standalone if no service is active) and renders all 5 real-time RingBuffer history graphs
-//! (`CPU`, `RAM`, `GPU`, `Disk I/O`, `Network`), live top processes, Conformal/uPIP status,
-//! and governor decision logs via `taskgov_sys::NativeWindow` double-buffered GDI (~6-10 MiB RSS,
-//! keeping combined `Service + GUI` well below the `< 35 MiB` KPI ceiling).
+//! standalone if no service is active) and renders a matte-obsidian dot-matrix Bento dashboard
+//! covering all 5 telemetry dimensions (`CPU`, `RAM`, `GPU`, `Disk I/O`, `Network`), Conformal
+//! latency gating, live sortable processes, and decision audit timeline via `taskgov_sys::NativeWindow`
+//! double-buffered GDI (~6-11 MiB RSS, 0 GDI handle leaks).
 
+mod dotmatrix;
 mod draw;
+mod panels;
+mod theme;
 
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
@@ -17,6 +20,7 @@ use taskgov_core::{
 use taskgov_policy::{GovernorConfig, GovernorDecision, GovernorRuntime};
 use taskgov_sys::{current_gdi_object_count, query_self_metrics, GuiEvent, NativeWindow};
 
+use self::theme::{GuiSort, HitRect, HitTarget};
 use crate::format::unix_now_ms;
 use crate::service_ipc::{
     fetch_tui_state, probe_service_pipe, request_restore_all, request_set_dry_run,
@@ -32,6 +36,7 @@ pub struct GuiOptions {
     pub pipe: String,
     pub standalone: bool,
     pub headless_ticks: usize,
+    pub screenshot: Option<PathBuf>,
 }
 
 pub(super) enum GuiBackend {
@@ -51,14 +56,18 @@ pub(super) enum GuiBackend {
 }
 
 pub(super) struct GuiApp {
-    pub(super) backend: GuiBackend,
-    pub(super) snapshot: SystemSnapshot,
-    pub(super) active_restraints: usize,
-    pub(super) enforced_restraints: usize,
-    pub(super) ui_rss_bytes: u64,
-    pub(super) ui_handles: u32,
-    pub(super) ui_gdi_objects: u32,
-    pub(super) toast: String,
+    backend: GuiBackend,
+    snapshot: SystemSnapshot,
+    active_restraints: usize,
+    enforced_restraints: usize,
+    ui_rss_bytes: u64,
+    ui_handles: u32,
+    ui_gdi_objects: u32,
+    sort_by: GuiSort,
+    proc_scroll: usize,
+    selected_row: usize,
+    paused: bool,
+    toast: String,
 }
 
 impl GuiApp {
@@ -88,6 +97,10 @@ impl GuiApp {
                     ui_rss_bytes,
                     ui_handles,
                     ui_gdi_objects,
+                    sort_by: GuiSort::Cpu,
+                    proc_scroll: 0,
+                    selected_row: 0,
+                    paused: false,
                     toast: format!("Connected to Service IPC `{}`", opts.pipe),
                 });
             }
@@ -121,7 +134,13 @@ impl GuiApp {
             ui_rss_bytes,
             ui_handles,
             ui_gdi_objects,
-            toast: "Standalone mode (press [E] to toggle Enforce, [X] RestoreAll, [Q] Quit)".into(),
+            sort_by: GuiSort::Cpu,
+            proc_scroll: 0,
+            selected_row: 0,
+            paused: false,
+            toast:
+                "Standalone mode — click controls or press [E] Mode / [X] Restore / [Space] Pause"
+                    .into(),
         })
     }
 
@@ -205,6 +224,9 @@ impl GuiApp {
                 }
             }
         }
+        let max_idx = self.snapshot.processes.len().saturating_sub(1);
+        self.selected_row = self.selected_row.min(max_idx);
+        self.proc_scroll = self.proc_scroll.min(max_idx);
     }
 
     fn toggle_mode(&mut self) {
@@ -248,6 +270,55 @@ impl GuiApp {
             }
         }
     }
+
+    fn scroll_rows(&mut self, delta: isize) {
+        let max_idx = self.snapshot.processes.len().saturating_sub(1);
+        let next = (self.selected_row as isize + delta).clamp(0, max_idx as isize) as usize;
+        self.selected_row = next;
+        if next < self.proc_scroll {
+            self.proc_scroll = next;
+        } else if next >= self.proc_scroll + 12 {
+            self.proc_scroll = next.saturating_sub(11);
+        }
+    }
+
+    fn handle_click(&mut self, x: i32, y: i32, hits: &[HitRect]) -> bool {
+        let Some(hit) = hits.iter().rev().find(|r| r.contains(x, y)) else {
+            return false;
+        };
+        match hit.target {
+            HitTarget::ToggleMode => self.toggle_mode(),
+            HitTarget::RestoreAll => self.restore_all(),
+            HitTarget::TogglePause => {
+                self.paused = !self.paused;
+                self.toast = if self.paused {
+                    "Live telemetry paused (press Space or RESUME)".into()
+                } else {
+                    "Live telemetry resumed".into()
+                };
+            }
+            HitTarget::SortBy(sort) => {
+                self.sort_by = sort;
+                self.proc_scroll = 0;
+                self.selected_row = 0;
+                self.toast = format!("Sorted live processes by {}", sort.label());
+            }
+            HitTarget::SelectProcessRow(idx) => {
+                self.selected_row = idx;
+                if let Some(p) = self.sorted_processes().get(idx) {
+                    self.toast = format!(
+                        "Selected {} (PID {}) · CPU {:.1}% · RSS {:.1} MiB · Handles {}",
+                        p.name,
+                        p.identity.pid,
+                        p.cpu_percent,
+                        p.working_set_bytes as f64 / (1024.0 * 1024.0),
+                        p.handle_count
+                    );
+                }
+            }
+        }
+        true
+    }
 }
 
 impl Drop for GuiApp {
@@ -263,21 +334,31 @@ impl Drop for GuiApp {
 /// Runs the lightweight native Win32 GDI desktop GUI (`wtm gui`).
 pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = GuiApp::new(&opts)?;
-    let visible = opts.headless_ticks == 0;
-    let mut win = NativeWindow::create("TaskGov-RS v0.3 — Resource Governor", 1180, 740, visible)?;
+    let visible = opts.headless_ticks == 0 && opts.screenshot.is_none();
+    let mut win = NativeWindow::create("TaskGov-RS v0.3 — Resource Governor", 1280, 820, visible)?;
     let tick_rate = Duration::from_millis(opts.interval_ms.max(100));
 
     let (w0, h0) = win.client_size();
-    win.render_ops(&app.build_draw_ops(w0, h0))?;
+    let (ops0, mut hits) = app.build_frame(w0, h0);
+    win.render_ops(&ops0)?;
 
-    if opts.headless_ticks > 0 {
+    if opts.headless_ticks > 0 || opts.screenshot.is_some() {
+        let ticks = opts
+            .headless_ticks
+            .max(if opts.screenshot.is_some() { 4 } else { 0 });
         let gdi_start = current_gdi_object_count();
-        for _ in 0..opts.headless_ticks {
+        for _ in 0..ticks {
             std::thread::sleep(tick_rate);
             let _ = win.poll_events();
             app.refresh();
             let (w, h) = win.client_size();
-            win.render_ops(&app.build_draw_ops(w, h))?;
+            let (ops, _) = app.build_frame(w, h);
+            win.render_ops(&ops)?;
+        }
+        if let Some(path) = &opts.screenshot {
+            let (w, h) = win.client_size();
+            let (ops, _) = app.build_frame(w, h);
+            win.render_ops_to_bmp(&ops, path)?;
         }
         let gdi_end = current_gdi_object_count();
         println!(
@@ -287,7 +368,7 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
             } else {
                 "standalone"
             },
-            opts.headless_ticks,
+            ticks,
             app.snapshot.processes.len(),
             app.ui_rss_bytes as f64 / (1024.0 * 1024.0),
             app.ui_handles,
@@ -313,6 +394,49 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                     app.restore_all();
                     should_redraw = true;
                 }
+                GuiEvent::KeyChar(' ') => {
+                    app.paused = !app.paused;
+                    app.toast = if app.paused {
+                        "Live telemetry paused".into()
+                    } else {
+                        "Live telemetry resumed".into()
+                    };
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('c') => {
+                    app.sort_by = GuiSort::Cpu;
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('m') => {
+                    app.sort_by = GuiSort::Memory;
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('h') => {
+                    app.sort_by = GuiSort::Handles;
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('p') => {
+                    app.sort_by = GuiSort::Pid;
+                    should_redraw = true;
+                }
+                GuiEvent::Up => {
+                    app.scroll_rows(-1);
+                    should_redraw = true;
+                }
+                GuiEvent::Down => {
+                    app.scroll_rows(1);
+                    should_redraw = true;
+                }
+                GuiEvent::Wheel { delta } if delta != 0 => {
+                    app.scroll_rows(if delta > 0 { -2 } else { 2 });
+                    should_redraw = true;
+                }
+                GuiEvent::Wheel { .. } => {}
+                GuiEvent::Click { x, y } => {
+                    if app.handle_click(x, y, &hits) {
+                        should_redraw = true;
+                    }
+                }
                 GuiEvent::KeyChar('r') | GuiEvent::Repaint => {
                     if ev == GuiEvent::KeyChar('r') {
                         app.refresh();
@@ -322,14 +446,16 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                 GuiEvent::KeyChar(_) => {}
             }
         }
-        if last_tick.elapsed() >= tick_rate {
+        if !app.paused && last_tick.elapsed() >= tick_rate {
             app.refresh();
             last_tick = Instant::now();
             should_redraw = true;
         }
         if should_redraw {
             let (w, h) = win.client_size();
-            win.render_ops(&app.build_draw_ops(w, h))?;
+            let (ops, next_hits) = app.build_frame(w, h);
+            hits = next_hits;
+            win.render_ops(&ops)?;
         }
         std::thread::sleep(Duration::from_millis(25));
     }
