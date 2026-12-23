@@ -613,6 +613,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "taskgov-setup"
+version = "0.3.0"
+dependencies = [
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "taskgov-sys"
 version = "0.3.0"
 dependencies = [

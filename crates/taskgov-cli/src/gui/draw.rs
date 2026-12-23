@@ -1,30 +1,31 @@
-//! Top rail, 5-dimension dot-matrix Bento telemetry cards, and Conformal Governor strip for
-//! `wtm gui` (`#![forbid(unsafe_code)]`).
+//! Calm desktop application shell & primary `Processes` view for `wtm gui`
+//! (`#![forbid(unsafe_code)]`).
 //!
-//! Lower operational panels (`07 LIVE PROCESSES` and `08 DECISION TIMELINE`) live in
-//! [`super::panels`] so every module stays cleanly modular and well under the 900 LOC gate.
+//! Secondary views (`Performance`, `Activity`, `Diagnostics`) live in [`super::views`].
 
+use taskgov_core::{LatencyClass, ProcessSnapshot};
 use taskgov_sys::{DrawOp, FontTier, Rgb};
 
-use super::dotmatrix::{
-    draw_conformal_ruler, draw_dot_dual_trace, draw_dot_ecg_waveform, draw_dot_equalizer,
-    draw_dot_peak_trace, draw_dot_ring_gauge, draw_dot_text,
-};
+use super::charts::{draw_brand_mark, push_text, push_text_centered};
 use super::theme::{
-    HitRect, HitTarget, BG_CANVAS, BG_CARD, BG_INSET, BORDER_HAIR, BORDER_STRONG, DOT_DIM,
-    INK_MUTED, INK_ON_ACCENT, INK_PRIMARY, INK_SECONDARY, SIGNAL_RED,
+    GuiSort, GuiView, HitRect, HitTarget, BG_CANVAS, BG_ELEVATED, BG_SIDEBAR, BG_SURFACE,
+    BORDER_HAIR, BORDER_STRONG, INK_MUTED, INK_PRIMARY, INK_SECONDARY, PRIMARY_BG, PRIMARY_INK,
+    SIGNAL_RED, SIGNAL_RED_BG, SIGNAL_RED_INK,
 };
 use super::{GuiApp, GuiBackend};
-use crate::format::{fmt_rate, truncate_str};
+use crate::format::{fmt_mib, fmt_rate, truncate_str};
 
 impl GuiApp {
     pub(super) fn build_frame(&self, width: i32, height: i32) -> (Vec<DrawOp>, Vec<HitRect>) {
-        let mut ops = Vec::with_capacity(1400);
-        let mut hits = Vec::with_capacity(48);
-        let pad = 16;
-        let gap = 12;
+        let mut ops = Vec::with_capacity(512);
+        let mut hits = Vec::with_capacity(64);
         let w = width.max(920);
         let h = height.max(620);
+
+        if self.show_welcome {
+            self.draw_welcome_view(&mut ops, &mut hits, w, h);
+            return (ops, hits);
+        }
 
         ops.push(DrawOp::FillRect {
             x: 0,
@@ -34,154 +35,248 @@ impl GuiApp {
             color: BG_CANVAS,
         });
 
-        self.draw_top_rail(&mut ops, &mut hits, pad, 12, w - pad * 2);
+        let sidebar_w = 204;
+        self.draw_sidebar(&mut ops, &mut hits, sidebar_w, h);
 
-        let cards_y = 58;
-        let card_h = 204;
-        self.draw_telemetry_bento(&mut ops, pad, cards_y, w - pad * 2, card_h, gap);
+        let main_x = sidebar_w;
+        let main_w = w - sidebar_w;
+        self.draw_header(&mut ops, &mut hits, main_x, main_w);
 
-        let gov_y = cards_y + card_h + gap;
-        let gov_h = 72;
-        self.draw_governor_strip(&mut ops, pad, gov_y, w - pad * 2, gov_h);
+        let content_x = main_x + 28;
+        let content_y = 74;
+        let content_w = main_w - 56;
+        let content_h = (h - content_y - 24).max(240);
 
-        let lower_y = gov_y + gov_h + gap;
-        let footer_h = 26;
-        let lower_h = (h - lower_y - footer_h - 8).max(200);
-        let proc_w = ((w - pad * 2 - gap) * 64) / 100;
-        let audit_x = pad + proc_w + gap;
-        let audit_w = (w - pad * 2 - gap) - proc_w;
-
-        self.draw_process_card(&mut ops, &mut hits, pad, lower_y, proc_w, lower_h);
-        self.draw_audit_card(&mut ops, audit_x, lower_y, audit_w, lower_h);
-
-        push_text(
-            &mut ops,
-            pad,
-            h - footer_h,
-            (w - pad * 2) * 58 / 100,
-            20,
-            &self.toast,
-            INK_SECONDARY,
-            false,
-            true,
-            FontTier::Small,
-            false,
-        );
-        push_text(
-            &mut ops,
-            pad + (w - pad * 2) * 58 / 100,
-            h - footer_h,
-            (w - pad * 2) * 42 / 100,
-            20,
-            "[E] Mode   [X] Restore   [Space] Pause   [↑/↓] Scroll   [Q] Quit",
-            INK_MUTED,
-            false,
-            true,
-            FontTier::Small,
-            true,
-        );
+        match self.active_view {
+            GuiView::Processes => self.draw_processes_view(
+                &mut ops, &mut hits, content_x, content_y, content_w, content_h,
+            ),
+            GuiView::Performance => {
+                self.draw_performance_view(&mut ops, content_x, content_y, content_w, content_h)
+            }
+            GuiView::Activity => {
+                self.draw_activity_view(&mut ops, content_x, content_y, content_w, content_h)
+            }
+            GuiView::Diagnostics => {
+                self.draw_diagnostics_view(&mut ops, content_x, content_y, content_w, content_h)
+            }
+        }
 
         (ops, hits)
     }
 
-    fn draw_top_rail(
-        &self,
-        ops: &mut Vec<DrawOp>,
-        hits: &mut Vec<HitRect>,
-        x: i32,
-        y: i32,
-        w: i32,
-    ) {
-        draw_dot_text(ops, x + 2, y + 6, "TASKGOV", 3, 1, INK_PRIMARY);
-
-        let (link_lbl, is_live) = match &self.backend {
-            GuiBackend::ServiceClient {
-                connected: true, ..
-            } => ("SVC IPC", true),
-            GuiBackend::ServiceClient {
-                connected: false, ..
-            } => ("IPC LOST", false),
-            GuiBackend::Standalone { .. } => ("STANDALONE", true),
-        };
-        let pill_x = x + 148;
-        ops.push(DrawOp::Circle {
-            cx: pill_x,
-            cy: y + 16,
-            r: 4,
-            fill: Some(if is_live && !self.paused {
-                SIGNAL_RED
-            } else {
-                DOT_DIM
-            }),
-            stroke: None,
+    fn draw_sidebar(&self, ops: &mut Vec<DrawOp>, hits: &mut Vec<HitRect>, sw: i32, h: i32) {
+        ops.push(DrawOp::FillRect {
+            x: 0,
+            y: 0,
+            w: sw,
+            h,
+            color: BG_SIDEBAR,
         });
+        ops.push(DrawOp::Line {
+            x1: sw - 1,
+            y1: 0,
+            x2: sw - 1,
+            y2: h,
+            color: BORDER_HAIR,
+        });
+
+        draw_brand_mark(ops, 20, 20, 22);
         push_text(
             ops,
-            pill_x + 10,
-            y + 6,
+            52,
+            19,
             132,
-            20,
-            &format!("{link_lbl} · v0.3"),
-            INK_SECONDARY,
-            false,
+            24,
+            "TaskGov",
+            INK_PRIMARY,
             true,
+            false,
+            FontTier::Title,
+            false,
+        );
+
+        let mut ny = 76;
+        let decisions_len = self.decisions().len();
+        for view in GuiView::ALL {
+            let active = self.active_view == view;
+            if active {
+                ops.push(DrawOp::RoundRect {
+                    x: 12,
+                    y: ny,
+                    w: sw - 24,
+                    h: 34,
+                    radius: 8,
+                    fill: Some(BG_ELEVATED),
+                    stroke: None,
+                });
+            }
+            push_text(
+                ops,
+                24,
+                ny + 7,
+                sw - 72,
+                20,
+                view.label(),
+                if active { INK_PRIMARY } else { INK_SECONDARY },
+                false,
+                false,
+                FontTier::Body,
+                false,
+            );
+            if view == GuiView::Activity && decisions_len > 0 {
+                push_text(
+                    ops,
+                    sw - 58,
+                    ny + 8,
+                    36,
+                    18,
+                    &decisions_len.to_string(),
+                    INK_MUTED,
+                    false,
+                    true,
+                    FontTier::Small,
+                    true,
+                );
+            }
+            hits.push(HitRect {
+                x: 12,
+                y: ny,
+                w: sw - 24,
+                h: 34,
+                target: HitTarget::SelectView(view),
+            });
+            ny += 40;
+        }
+
+        // Bottom quiet connection indicator + Welcome guide link.
+        let link_text = match &self.backend {
+            GuiBackend::ServiceClient {
+                connected: true, ..
+            } => "Background service",
+            GuiBackend::ServiceClient {
+                connected: false, ..
+            } => "Service disconnected",
+            GuiBackend::Standalone { .. } => "Standalone mode",
+        };
+        let link_col = match &self.backend {
+            GuiBackend::ServiceClient {
+                connected: false, ..
+            } => SIGNAL_RED,
+            _ => INK_MUTED,
+        };
+        push_text(
+            ops,
+            20,
+            h - 68,
+            sw - 40,
+            18,
+            link_text,
+            link_col,
+            false,
+            false,
             FontTier::Small,
             false,
         );
-
-        let btn_h = 28;
-        let btn_y = y + 2;
-        let pause_w = 78;
-        let restore_w = 88;
-        let mode_w = 98;
-        let pause_x = x + w - pause_w;
-        let restore_x = pause_x - 8 - restore_w;
-        let mode_x = restore_x - 8 - mode_w;
-
-        let is_enforce = !self.is_dry_run();
-        draw_pill_button(
+        draw_button(
             ops,
             hits,
-            mode_x,
-            btn_y,
-            mode_w,
-            btn_h,
-            if is_enforce { "ENFORCE" } else { "DRY-RUN" },
-            if is_enforce { SIGNAL_RED } else { BG_INSET },
-            if is_enforce {
-                SIGNAL_RED
+            14,
+            h - 44,
+            sw - 28,
+            30,
+            "Welcome guide",
+            BG_SIDEBAR,
+            BORDER_HAIR,
+            INK_SECONDARY,
+            HitTarget::OpenWelcome,
+        );
+    }
+
+    fn draw_header(&self, ops: &mut Vec<DrawOp>, hits: &mut Vec<HitRect>, x: i32, w: i32) {
+        let left_x = x + 28;
+        push_text(
+            ops,
+            left_x,
+            18,
+            220,
+            28,
+            self.active_view.label(),
+            INK_PRIMARY,
+            true,
+            false,
+            FontTier::Title,
+            false,
+        );
+
+        let fg_name = self.snapshot.sample.foreground_pid.and_then(|pid| {
+            self.snapshot
+                .processes
+                .iter()
+                .find(|p| p.identity.pid == pid)
+                .map(|p| truncate_str(&p.name, 26))
+        });
+        let sub = if !self.toast.is_empty() {
+            self.toast.clone()
+        } else if let Some(fg) = fg_name {
+            format!("Active window: {fg}")
+        } else {
+            String::new()
+        };
+        if !sub.is_empty() {
+            push_text(
+                ops,
+                left_x,
+                46,
+                420,
+                18,
+                &sub,
+                INK_MUTED,
+                false,
+                false,
+                FontTier::Small,
+                false,
+            );
+        }
+
+        // Right controls: ONE filled primary button + contextual quiet secondary buttons.
+        let right_edge = x + w - 28;
+        let is_enforcing = !self.is_dry_run();
+        let prim_w = if is_enforcing { 148 } else { 156 };
+        let prim_x = right_edge - prim_w;
+        draw_button(
+            ops,
+            hits,
+            prim_x,
+            20,
+            prim_w,
+            34,
+            if is_enforcing {
+                "Pause protection"
             } else {
-                BORDER_STRONG
+                "Enable protection"
             },
-            if is_enforce {
-                INK_ON_ACCENT
+            if is_enforcing { SIGNAL_RED } else { PRIMARY_BG },
+            if is_enforcing { SIGNAL_RED } else { PRIMARY_BG },
+            if is_enforcing {
+                SIGNAL_RED_INK
             } else {
-                INK_PRIMARY
+                PRIMARY_INK
             },
             HitTarget::ToggleMode,
         );
-        draw_pill_button(
-            ops,
-            hits,
-            restore_x,
-            btn_y,
-            restore_w,
-            btn_h,
-            "RESTORE",
-            BG_CARD,
-            BORDER_HAIR,
-            INK_SECONDARY,
-            HitTarget::RestoreAll,
-        );
-        draw_pill_button(
+
+        let pause_w = 84;
+        let pause_x = prim_x - 10 - pause_w;
+        draw_button(
             ops,
             hits,
             pause_x,
-            btn_y,
+            20,
             pause_w,
-            btn_h,
-            if self.paused { "RESUME" } else { "PAUSE" },
-            if self.paused { BG_INSET } else { BG_CARD },
+            34,
+            if self.paused { "Resume" } else { "Pause" },
+            if self.paused { BG_ELEVATED } else { BG_CANVAS },
             if self.paused {
                 BORDER_STRONG
             } else {
@@ -195,505 +290,478 @@ impl GuiApp {
             HitTarget::TogglePause,
         );
 
-        let s = self.snapshot.sample;
-        let svc_mib = s.self_kpi.rss_bytes as f64 / (1024.0 * 1024.0);
-        let gui_mib = self.ui_rss_bytes as f64 / (1024.0 * 1024.0);
-        let kpi_text = if self.is_service_client() {
-            format!(
-                "SVC {:.2}% · {:.1}M + GUI {:.1}M = {:.1}M  |  GDI {}",
-                s.self_kpi.cpu_percent,
-                svc_mib,
-                gui_mib,
-                svc_mib + gui_mib,
-                self.ui_gdi_objects
-            )
-        } else {
-            format!(
-                "SELF {:.2}% · {:.1}M  |  H {}  |  GDI {}",
-                s.self_kpi.cpu_percent, gui_mib, self.ui_handles, self.ui_gdi_objects
-            )
-        };
-        let kpi_x = pill_x + 148;
-        let kpi_w = (mode_x - 16 - kpi_x).max(80);
-        push_text(
-            ops,
-            kpi_x,
-            y + 6,
-            kpi_w,
-            20,
-            &kpi_text,
-            INK_MUTED,
-            false,
-            true,
-            FontTier::Small,
-            true,
-        );
+        // Show `Restore defaults` ONLY when protection is active or restraints exist.
+        if is_enforcing || self.active_restraints > 0 || self.enforced_restraints > 0 {
+            let rest_w = 138;
+            let rest_x = pause_x - 10 - rest_w;
+            draw_button(
+                ops,
+                hits,
+                rest_x,
+                20,
+                rest_w,
+                34,
+                "Restore defaults",
+                BG_CANVAS,
+                BORDER_HAIR,
+                INK_SECONDARY,
+                HitTarget::RestoreAll,
+            );
+        }
     }
 
-    fn draw_telemetry_bento(
+    fn draw_processes_view(
         &self,
         ops: &mut Vec<DrawOp>,
+        hits: &mut Vec<HitRect>,
         x: i32,
         y: i32,
         w: i32,
         h: i32,
-        gap: i32,
     ) {
-        let card_w = (w - gap * 4) / 5;
+        // Compact borderless 4-metric summary strip (zero nested boxes).
         let s = self.snapshot.sample;
-        let hist = self.history();
-
-        let cpu_vals: Vec<f64> = hist.iter().map(|v| v.total_cpu_percent as f64).collect();
-        let gpu_vals: Vec<f64> = hist
-            .iter()
-            .map(|v| v.gpu_percent.unwrap_or(0.0) as f64)
-            .collect();
-        let disk_vals: Vec<f64> = hist
-            .iter()
-            .map(|v| v.total_io_read_bps.saturating_add(v.total_io_write_bps) as f64 / 1024.0)
-            .collect();
-        let rx_vals: Vec<f64> = hist.iter().map(|v| v.net_rx_bps as f64 / 1024.0).collect();
-        let tx_vals: Vec<f64> = hist.iter().map(|v| v.net_tx_bps as f64 / 1024.0).collect();
-
-        let disk_max = disk_vals.iter().copied().fold(64.0f64, f64::max);
-        let net_max = rx_vals
-            .iter()
-            .chain(tx_vals.iter())
-            .copied()
-            .fold(32.0f64, f64::max);
-
-        // 01 CPU LOAD
-        let c0 = x;
-        draw_card_frame(
-            ops,
-            c0,
-            y,
-            card_w,
-            h,
-            "01 CPU LOAD",
-            s.total_cpu_percent >= 80.0,
-        );
-        draw_dot_text(
-            ops,
-            c0 + 16,
-            y + 38,
-            &format!("{:.1}%", s.total_cpu_percent),
-            4,
-            1,
-            if s.total_cpu_percent >= 80.0 {
-                SIGNAL_RED
-            } else {
-                INK_PRIMARY
-            },
-        );
-        draw_dot_equalizer(ops, c0 + 12, y + 76, card_w - 24, 92, &cpu_vals, 100.0);
-        push_text(
-            ops,
-            c0 + 16,
-            y + h - 28,
-            card_w - 32,
-            18,
-            &format!("{} PROCS · {} THREADS", s.process_count, s.thread_count),
-            INK_MUTED,
-            false,
-            true,
-            FontTier::Small,
-            false,
-        );
-
-        // 02 MEMORY
-        let c1 = x + (card_w + gap);
-        draw_card_frame(
-            ops,
-            c1,
-            y,
-            card_w,
-            h,
-            "02 MEMORY",
-            s.memory_load_percent >= 85,
-        );
-        let ring_r = ((card_w.min(180)) / 4).clamp(38, 46);
-        let ring_cx = c1 + ring_r + 18;
-        let ring_cy = y + 104;
-        draw_dot_ring_gauge(
-            ops,
-            ring_cx,
-            ring_cy,
-            ring_r,
-            s.memory_load_percent,
-            &format!("{}%", s.memory_load_percent),
-        );
         let ram_used = s.used_phys_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
         let ram_tot = s.total_phys_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-        let meta_x = ring_cx + ring_r + 14;
-        let meta_w = (c1 + card_w - 12 - meta_x).max(52);
-        push_text(
-            ops,
-            meta_x,
-            y + 68,
-            meta_w,
-            16,
-            "USED",
-            INK_MUTED,
-            false,
-            true,
-            FontTier::Small,
-            false,
-        );
-        push_text(
-            ops,
-            meta_x,
-            y + 84,
-            meta_w,
-            20,
-            &format!("{ram_used:.1}G"),
-            INK_PRIMARY,
-            true,
-            true,
-            FontTier::Body,
-            false,
-        );
-        push_text(
-            ops,
-            meta_x,
-            y + 114,
-            meta_w,
-            16,
-            "TOTAL",
-            INK_MUTED,
-            false,
-            true,
-            FontTier::Small,
-            false,
-        );
-        push_text(
-            ops,
-            meta_x,
-            y + 130,
-            meta_w,
-            20,
-            &format!("{ram_tot:.1}G"),
-            INK_SECONDARY,
-            false,
-            true,
-            FontTier::Body,
-            false,
-        );
-        push_text(
-            ops,
-            c1 + 16,
-            y + h - 28,
-            card_w - 32,
-            18,
-            "SMARTTRIM v2 · REFAULT GUARD",
-            INK_MUTED,
-            false,
-            true,
-            FontTier::Small,
-            false,
-        );
-
-        // 03 GPU ENGINE
-        let c2 = x + (card_w + gap) * 2;
-        let gpu_pct = s.gpu_percent.unwrap_or(0.0);
-        draw_card_frame(ops, c2, y, card_w, h, "03 GPU ENGINE", gpu_pct >= 80.0);
-        let gpu_hero = match s.gpu_percent {
-            Some(p) => format!("{p:.1}%"),
-            None => "N/A".into(),
-        };
-        draw_dot_text(
-            ops,
-            c2 + 16,
-            y + 38,
-            &gpu_hero,
-            4,
-            1,
-            if gpu_pct >= 80.0 {
-                SIGNAL_RED
-            } else {
-                INK_PRIMARY
-            },
-        );
-        draw_dot_ecg_waveform(
-            ops,
-            c2 + 12,
-            y + 76,
-            card_w - 24,
-            92,
-            &gpu_vals,
-            s.gpu_percent.is_some(),
-        );
-        let gpu_foot = match s.gpu_percent {
-            Some(_) => {
-                let vram = s
-                    .gpu_dedicated_used_bytes
-                    .unwrap_or(0)
-                    .max(s.gpu_shared_used_bytes.unwrap_or(0)) as f64
-                    / (1024.0 * 1024.0);
-                format!("VRAM {vram:.0} MiB · PDH LIVE")
-            }
-            None => "PDH DISABLED / N/A".into(),
-        };
-        push_text(
-            ops,
-            c2 + 16,
-            y + h - 28,
-            card_w - 32,
-            18,
-            &gpu_foot,
-            INK_MUTED,
-            false,
-            true,
-            FontTier::Small,
-            false,
-        );
-
-        // 04 DISK I/O
-        let c3 = x + (card_w + gap) * 3;
-        let total_io = s.total_io_read_bps.saturating_add(s.total_io_write_bps);
-        draw_card_frame(
-            ops,
-            c3,
-            y,
-            card_w,
-            h,
-            "04 DISK I/O",
-            total_io >= 150 * 1024 * 1024,
-        );
-        draw_dot_text(
-            ops,
-            c3 + 16,
-            y + 38,
-            &compact_dot_rate(total_io),
-            4,
-            1,
-            INK_PRIMARY,
-        );
-        draw_dot_peak_trace(ops, c3 + 12, y + 76, card_w - 24, 92, &disk_vals, disk_max);
-        push_text(
-            ops,
-            c3 + 16,
-            y + h - 28,
-            card_w - 32,
-            18,
-            &format!(
-                "R {}  ·  W {}",
-                fmt_rate(s.total_io_read_bps),
-                fmt_rate(s.total_io_write_bps)
-            ),
-            INK_MUTED,
-            false,
-            true,
-            FontTier::Small,
-            false,
-        );
-
-        // 05 NETWORK
-        let c4 = x + (card_w + gap) * 4;
-        let last_w = w - (card_w + gap) * 4;
-        let total_net = s.net_rx_bps.saturating_add(s.net_tx_bps);
-        draw_card_frame(ops, c4, y, last_w, h, "05 NETWORK", false);
-        draw_dot_text(
-            ops,
-            c4 + 16,
-            y + 38,
-            &compact_dot_rate(total_net),
-            4,
-            1,
-            INK_PRIMARY,
-        );
-        draw_dot_dual_trace(
-            ops,
-            c4 + 12,
-            y + 76,
-            last_w - 24,
-            92,
-            &rx_vals,
-            &tx_vals,
-            net_max,
-        );
-        push_text(
-            ops,
-            c4 + 16,
-            y + h - 28,
-            last_w - 32,
-            18,
-            &format!(
-                "RX {}  ·  TX {}",
-                fmt_rate(s.net_rx_bps),
-                fmt_rate(s.net_tx_bps)
-            ),
-            INK_MUTED,
-            false,
-            true,
-            FontTier::Small,
-            false,
-        );
-    }
-
-    fn draw_governor_strip(&self, ops: &mut Vec<DrawOp>, x: i32, y: i32, w: i32, h: i32) {
-        let s = self.snapshot.sample;
-        let (q_hat, budget, cusum) = s
+        let gpu_txt = s
+            .gpu_percent
+            .map(|p| format!("{p:.1}%"))
+            .unwrap_or_else(|| "Unavailable".into());
+        let (resp_txt, resp_alert) = s
             .conformal_latency
-            .map(|c| (c.conformal_upper_ms, c.budget_ms, c.e_cusum_value))
-            .unwrap_or((0.0, 5.0, 0.0));
-        let over_budget = q_hat > budget;
-
-        ops.push(DrawOp::RoundRect {
-            x,
-            y,
-            w,
-            h,
-            radius: 14,
-            fill: Some(BG_CARD),
-            stroke: Some(if over_budget { SIGNAL_RED } else { BORDER_HAIR }),
-        });
-
-        push_text(
-            ops,
-            x + 16,
-            y + 10,
-            240,
-            16,
-            "06 CONFORMAL LATENCY GATE",
-            INK_MUTED,
-            false,
-            true,
-            FontTier::Small,
-            false,
-        );
-        let ruler_w = (w * 28 / 100).clamp(180, 340);
-        draw_conformal_ruler(ops, x + 16, y + 34, ruler_w, q_hat, budget);
-
-        let stat_x = x + 28 + ruler_w;
-        push_text(
-            ops,
-            stat_x,
-            y + 12,
-            250,
-            18,
-            &format!("q_hat {q_hat:.2} ms / budget {budget:.1} ms"),
-            if over_budget { SIGNAL_RED } else { INK_PRIMARY },
-            true,
-            true,
-            FontTier::Body,
-            false,
-        );
-        push_text(
-            ops,
-            stat_x,
-            y + 38,
-            250,
-            18,
-            &format!(
-                "e-CUSUM {cusum:.2}  ·  uPIP {} blk / {} dlk",
-                self.snapshot.wct_dependency.acyclic_blocker_pids.len(),
-                self.snapshot.wct_dependency.deadlock_cycle_pids.len()
-            ),
-            INK_MUTED,
-            false,
-            true,
-            FontTier::Small,
-            false,
-        );
-
-        let right_x = (stat_x + 264).min(x + w - 260);
-        let right_w = (x + w - 16 - right_x).max(160);
-        let fg_label = s
-            .foreground_pid
-            .and_then(|pid| {
-                self.snapshot
-                    .processes
-                    .iter()
-                    .find(|p| p.identity.pid == pid)
-                    .map(|p| format!("{} ({pid})", truncate_str(&p.name, 22)))
+            .map(|c| {
+                (
+                    format!("{:.1} ms", c.conformal_upper_ms),
+                    c.conformal_upper_ms > c.budget_ms,
+                )
             })
-            .unwrap_or_else(|| "none".into());
-        ops.push(DrawOp::Circle {
-            cx: right_x + 6,
-            cy: y + 21,
-            r: 4,
-            fill: Some(SIGNAL_RED),
-            stroke: None,
-        });
-        push_text(
-            ops,
-            right_x + 16,
-            y + 12,
-            right_w - 16,
-            18,
-            &format!("FG  {fg_label}"),
-            INK_PRIMARY,
-            true,
-            true,
-            FontTier::Body,
-            false,
-        );
-        push_text(
-            ops,
-            right_x + 16,
-            y + 38,
-            right_w - 16,
-            18,
-            &format!(
-                "RESTRAINED  {} enforced / {} active",
-                self.enforced_restraints, self.active_restraints
-            ),
-            if self.enforced_restraints > 0 {
-                SIGNAL_RED
-            } else {
-                INK_MUTED
-            },
-            false,
-            true,
-            FontTier::Small,
-            false,
-        );
-    }
-}
+            .unwrap_or_else(|| ("—".into(), false));
 
-fn draw_card_frame(
-    ops: &mut Vec<DrawOp>,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    title: &str,
-    alert: bool,
-) {
-    ops.push(DrawOp::RoundRect {
-        x,
-        y,
-        w,
-        h,
-        radius: 14,
-        fill: Some(BG_CARD),
-        stroke: Some(if alert { SIGNAL_RED } else { BORDER_HAIR }),
-    });
-    push_text(
-        ops,
-        x + 16,
-        y + 12,
-        w - 44,
-        18,
-        title,
-        INK_MUTED,
-        false,
-        true,
-        FontTier::Small,
-        false,
-    );
-    ops.push(DrawOp::Circle {
-        cx: x + w - 18,
-        cy: y + 21,
-        r: 3,
-        fill: Some(if alert { SIGNAL_RED } else { DOT_DIM }),
-        stroke: None,
-    });
+        let col_w = w / 4;
+        let metrics = [
+            (
+                "CPU",
+                format!("{:.1}%", s.total_cpu_percent),
+                s.total_cpu_percent >= 80.0,
+            ),
+            (
+                "Memory",
+                format!("{ram_used:.1} / {ram_tot:.1} GB"),
+                s.memory_load_percent >= 85,
+            ),
+            ("GPU", gpu_txt, s.gpu_percent.unwrap_or(0.0) >= 80.0),
+            ("Response time", resp_txt, resp_alert),
+        ];
+        for (i, (lbl, val, alert)) in metrics.iter().enumerate() {
+            let mx = x + (i as i32) * col_w;
+            push_text(
+                ops,
+                mx,
+                y,
+                col_w - 16,
+                18,
+                lbl,
+                INK_MUTED,
+                false,
+                false,
+                FontTier::Small,
+                false,
+            );
+            push_text(
+                ops,
+                mx,
+                y + 20,
+                col_w - 16,
+                30,
+                val,
+                if *alert { SIGNAL_RED } else { INK_PRIMARY },
+                true,
+                true,
+                FontTier::Title,
+                false,
+            );
+        }
+
+        // Dominant element: full-width clickable process table.
+        let tbl_y = y + 66;
+        let drawer_h = if self.selected_pid.is_some() { 84 } else { 0 };
+        let tbl_h = (h - 66 - drawer_h - if drawer_h > 0 { 12 } else { 0 }).max(180);
+
+        let col_chev_w = 22;
+        let col_status_w = 88;
+        let col_disk_w = 96;
+        let col_mem_w = 92;
+        let col_cpu_w = 72;
+        let col_pid_w = 68;
+        let col_chev_x = x + w - col_chev_w;
+        let col_status_x = col_chev_x - 8 - col_status_w;
+        let col_disk_x = col_status_x - 12 - col_disk_w;
+        let col_mem_x = col_disk_x - 12 - col_mem_w;
+        let col_cpu_x = col_mem_x - 12 - col_cpu_w;
+        let col_pid_x = col_cpu_x - 12 - col_pid_w;
+        let col_name_x = x + 12;
+        let col_name_w = (col_pid_x - 14 - col_name_x).max(120);
+
+        // Sortable header buttons (body UI font, subtle underline rule).
+        let hdrs: [(i32, i32, &str, Option<GuiSort>, bool); 6] = [
+            (
+                col_name_x,
+                col_name_w,
+                "Process",
+                Some(GuiSort::Name),
+                false,
+            ),
+            (col_pid_x, col_pid_w, "PID", Some(GuiSort::Pid), true),
+            (col_cpu_x, col_cpu_w, "CPU", Some(GuiSort::Cpu), true),
+            (col_mem_x, col_mem_w, "Memory", Some(GuiSort::Memory), true),
+            (col_disk_x, col_disk_w, "Disk", Some(GuiSort::DiskIo), true),
+            (col_status_x, col_status_w, "Status", None, true),
+        ];
+        for (hx, hw, label, sort_opt, right) in hdrs {
+            let is_sorted = sort_opt == Some(self.sort_by);
+            let txt = if is_sorted {
+                format!("{label} v")
+            } else {
+                label.to_string()
+            };
+            push_text(
+                ops,
+                hx,
+                tbl_y + 4,
+                hw,
+                22,
+                &txt,
+                if is_sorted { INK_PRIMARY } else { INK_MUTED },
+                false,
+                false,
+                FontTier::Small,
+                right,
+            );
+            if let Some(sort) = sort_opt {
+                hits.push(HitRect {
+                    x: hx,
+                    y: tbl_y,
+                    w: hw,
+                    h: 28,
+                    target: HitTarget::SortBy(sort),
+                });
+            }
+        }
+        ops.push(DrawOp::Line {
+            x1: x,
+            y1: tbl_y + 30,
+            x2: x + w,
+            y2: tbl_y + 30,
+            color: BORDER_HAIR,
+        });
+
+        let sorted = self.sorted_processes();
+        let cap = if self.show_all_rows {
+            sorted.len()
+        } else {
+            25.min(sorted.len())
+        };
+        let show_more_h = if !self.show_all_rows && sorted.len() > cap {
+            34
+        } else {
+            0
+        };
+        let row_h = 30;
+        let max_vis = ((tbl_h - 36 - show_more_h) / row_h).max(1) as usize;
+        let start = self.proc_scroll.min(cap.saturating_sub(1));
+
+        for (i, p) in sorted
+            .iter()
+            .take(cap)
+            .skip(start)
+            .take(max_vis)
+            .enumerate()
+        {
+            let abs_idx = start + i;
+            let ry = tbl_y + 36 + (i as i32) * row_h;
+            let selected = self.selected_pid == Some(p.identity.pid);
+            if selected {
+                ops.push(DrawOp::RoundRect {
+                    x,
+                    y: ry,
+                    w,
+                    h: row_h - 2,
+                    radius: 6,
+                    fill: Some(BG_ELEVATED),
+                    stroke: None,
+                });
+            }
+            hits.push(HitRect {
+                x,
+                y: ry,
+                w,
+                h: row_h - 2,
+                target: HitTarget::SelectProcessRow(abs_idx),
+            });
+
+            let is_exc = p.cpu_percent >= 25.0 || p.lavd.class == LatencyClass::BatchHog;
+            let io_bps = p
+                .io_read_bytes_per_sec
+                .saturating_add(p.io_write_bytes_per_sec);
+
+            // Never change font weight on selection (zero layout shift).
+            push_text(
+                ops,
+                col_name_x,
+                ry + 4,
+                col_name_w,
+                20,
+                &truncate_str(&p.name, 34),
+                INK_PRIMARY,
+                false,
+                false,
+                FontTier::Body,
+                false,
+            );
+            push_text(
+                ops,
+                col_pid_x,
+                ry + 4,
+                col_pid_w,
+                20,
+                &p.identity.pid.to_string(),
+                INK_MUTED,
+                false,
+                true,
+                FontTier::Body,
+                true,
+            );
+            push_text(
+                ops,
+                col_cpu_x,
+                ry + 4,
+                col_cpu_w,
+                20,
+                &format!("{:.1}%", p.cpu_percent),
+                if is_exc { SIGNAL_RED } else { INK_PRIMARY },
+                false,
+                true,
+                FontTier::Body,
+                true,
+            );
+            push_text(
+                ops,
+                col_mem_x,
+                ry + 4,
+                col_mem_w,
+                20,
+                &fmt_mib(p.working_set_bytes),
+                INK_SECONDARY,
+                false,
+                true,
+                FontTier::Body,
+                true,
+            );
+            push_text(
+                ops,
+                col_disk_x,
+                ry + 4,
+                col_disk_w,
+                20,
+                &fmt_rate(io_bps),
+                INK_MUTED,
+                false,
+                true,
+                FontTier::Body,
+                true,
+            );
+
+            // Exception-only badges (zero badges for ordinary processes!).
+            if is_exc {
+                ops.push(DrawOp::RoundRect {
+                    x: col_status_x + 12,
+                    y: ry + 4,
+                    w: col_status_w - 12,
+                    h: 20,
+                    radius: 5,
+                    fill: Some(SIGNAL_RED_BG),
+                    stroke: None,
+                });
+                push_text_centered(
+                    ops,
+                    col_status_x + 12,
+                    ry + 4,
+                    col_status_w - 12,
+                    20,
+                    "High load",
+                    SIGNAL_RED,
+                    false,
+                    FontTier::Small,
+                );
+            } else if p.is_foreground {
+                push_text(
+                    ops,
+                    col_status_x,
+                    ry + 5,
+                    col_status_w,
+                    18,
+                    "Active",
+                    INK_SECONDARY,
+                    false,
+                    false,
+                    FontTier::Small,
+                    true,
+                );
+            }
+
+            // Visible pre-hover click cue (`>` chevron).
+            push_text(
+                ops,
+                col_chev_x,
+                ry + 4,
+                col_chev_w - 4,
+                20,
+                ">",
+                if selected { INK_PRIMARY } else { INK_MUTED },
+                false,
+                false,
+                FontTier::Body,
+                true,
+            );
+        }
+
+        if show_more_h > 0 {
+            let more_y = tbl_y + tbl_h - 32;
+            draw_button(
+                ops,
+                hits,
+                x,
+                more_y,
+                168,
+                28,
+                &format!("Show all ({})", sorted.len()),
+                BG_SURFACE,
+                BORDER_HAIR,
+                INK_SECONDARY,
+                HitTarget::ToggleShowMore,
+            );
+        }
+
+        // Non-nested inline inspector drawer when a process row is selected.
+        if let Some(pid) = self.selected_pid {
+            if let Some(p) = self
+                .snapshot
+                .processes
+                .iter()
+                .find(|p| p.identity.pid == pid)
+            {
+                let dy = tbl_y + tbl_h + 12;
+                ops.push(DrawOp::RoundRect {
+                    x,
+                    y: dy,
+                    w,
+                    h: drawer_h,
+                    radius: 10,
+                    fill: Some(BG_SURFACE),
+                    stroke: Some(BORDER_HAIR),
+                });
+                push_text(
+                    ops,
+                    x + 18,
+                    dy + 12,
+                    w - 130,
+                    22,
+                    &format!("{}  (PID {})", p.name, p.identity.pid),
+                    INK_PRIMARY,
+                    true,
+                    false,
+                    FontTier::Body,
+                    false,
+                );
+                let path_str = p
+                    .image_path
+                    .as_deref()
+                    .unwrap_or("Protected or kernel process");
+                push_text(
+                    ops,
+                    x + 18,
+                    dy + 36,
+                    w - 130,
+                    18,
+                    &truncate_str(path_str, 84),
+                    INK_MUTED,
+                    false,
+                    true,
+                    FontTier::Small,
+                    false,
+                );
+                push_text(
+                    ops,
+                    x + 18,
+                    dy + 56,
+                    w - 130,
+                    18,
+                    &format!(
+                        "Threads {}   Handles {}   Page faults {:.0}/s   Private {}",
+                        p.thread_count,
+                        p.handle_count,
+                        p.page_fault_rate_per_sec,
+                        fmt_mib(p.private_bytes)
+                    ),
+                    INK_SECONDARY,
+                    false,
+                    true,
+                    FontTier::Small,
+                    false,
+                );
+                draw_button(
+                    ops,
+                    hits,
+                    x + w - 82,
+                    dy + 12,
+                    66,
+                    28,
+                    "Close",
+                    BG_SURFACE,
+                    BORDER_HAIR,
+                    INK_SECONDARY,
+                    HitTarget::CloseInspector,
+                );
+            }
+        }
+    }
+
+    pub(super) fn sorted_processes(&self) -> Vec<&ProcessSnapshot> {
+        let mut sorted: Vec<&ProcessSnapshot> = self.snapshot.processes.iter().collect();
+        match self.sort_by {
+            GuiSort::Cpu => sorted.sort_by(|a, b| {
+                b.cpu_percent
+                    .total_cmp(&a.cpu_percent)
+                    .then_with(|| b.working_set_bytes.cmp(&a.working_set_bytes))
+            }),
+            GuiSort::Memory => sorted.sort_by(|a, b| {
+                b.working_set_bytes
+                    .cmp(&a.working_set_bytes)
+                    .then_with(|| b.cpu_percent.total_cmp(&a.cpu_percent))
+            }),
+            GuiSort::DiskIo => sorted.sort_by(|a, b| {
+                let da = a
+                    .io_read_bytes_per_sec
+                    .saturating_add(a.io_write_bytes_per_sec);
+                let db = b
+                    .io_read_bytes_per_sec
+                    .saturating_add(b.io_write_bytes_per_sec);
+                db.cmp(&da)
+                    .then_with(|| b.cpu_percent.total_cmp(&a.cpu_percent))
+            }),
+            GuiSort::Pid => sorted.sort_by_key(|p| p.identity.pid),
+            GuiSort::Name => sorted.sort_by(|a, b| {
+                a.name
+                    .to_ascii_lowercase()
+                    .cmp(&b.name.to_ascii_lowercase())
+            }),
+        }
+        sorted
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
-pub(super) fn draw_pill_button(
+pub(super) fn draw_button(
     ops: &mut Vec<DrawOp>,
     hits: &mut Vec<HitRect>,
     x: i32,
@@ -711,63 +779,20 @@ pub(super) fn draw_pill_button(
         y,
         w,
         h,
-        radius: 7,
+        radius: 8,
         fill: Some(fill),
         stroke: Some(stroke),
     });
-    let pad = ((w - (label.len() as i32 * 7)) / 2).max(4);
-    push_text(
+    push_text_centered(
         ops,
-        x + pad,
-        y + 1,
-        (w - pad * 2).max(16),
-        h - 2,
+        x + 8,
+        y,
+        (w - 16).max(20),
+        h,
         label,
         text_color,
         true,
-        true,
         FontTier::Small,
-        false,
     );
     hits.push(HitRect { x, y, w, h, target });
-}
-
-#[allow(clippy::too_many_arguments)]
-pub(super) fn push_text(
-    ops: &mut Vec<DrawOp>,
-    x: i32,
-    y: i32,
-    w: i32,
-    h: i32,
-    text: &str,
-    color: Rgb,
-    bold: bool,
-    mono: bool,
-    size: FontTier,
-    align_right: bool,
-) {
-    ops.push(DrawOp::Text {
-        x,
-        y,
-        w,
-        h,
-        text: text.to_string(),
-        color,
-        bold,
-        mono,
-        size,
-        align_right,
-    });
-}
-
-fn compact_dot_rate(bps: u64) -> String {
-    if bps >= 1024 * 1024 * 1024 {
-        format!("{:.1}G", bps as f64 / (1024.0 * 1024.0 * 1024.0))
-    } else if bps >= 1024 * 1024 {
-        format!("{:.1}M", bps as f64 / (1024.0 * 1024.0))
-    } else if bps >= 1024 {
-        format!("{:.0}K", bps as f64 / 1024.0)
-    } else {
-        format!("{bps}B")
-    }
 }

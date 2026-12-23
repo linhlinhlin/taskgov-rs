@@ -110,6 +110,14 @@ impl From<CliPowerPlan> for PowerSchemeGuid {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliGuiView {
+    Processes,
+    Performance,
+    Activity,
+    Diagnostics,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum BenchSuite {
     All,
     Saturation,
@@ -377,6 +385,12 @@ pub enum Commands {
         /// Optional path to save a pixel-exact 24-bit BMP snapshot of the rendered Win32 GDI frame
         #[arg(long)]
         screenshot: Option<PathBuf>,
+        /// Show the 2-step first-run Welcome & Setup onboarding sheet on launch
+        #[arg(long)]
+        welcome: bool,
+        /// Initial desktop navigation view (`processes`, `performance`, `activity`, `diagnostics`)
+        #[arg(long, value_enum, default_value_t = CliGuiView::Processes)]
+        view: CliGuiView,
     },
 
     /// Launch the zero-dependency loopback Web Dashboard (127.0.0.1 only, thin-client IPC or standalone)
@@ -399,6 +413,22 @@ pub enum Commands {
         /// Stop automatically after handling N HTTP requests (0 = run indefinitely; for automated QA)
         #[arg(long, default_value_t = 0)]
         max_requests: usize,
+        /// Print the first-run Welcome onboarding URL (`/?welcome=1`)
+        #[arg(long)]
+        welcome: bool,
+    },
+
+    /// Uninstall TaskGov from the current user profile (removes service task, shortcuts, PATH, and Add/Remove entry)
+    Uninstall {
+        /// Preserve `<install-dir>\taskgov.toml` while removing binaries and shortcuts
+        #[arg(long)]
+        keep_config: bool,
+        /// Explicit TaskGov installation directory (auto-detected from installed `wtm.exe` or `%LOCALAPPDATA%\TaskGov`)
+        #[arg(long)]
+        install_dir: Option<PathBuf>,
+        /// Local Named Pipe endpoint used to stop the running background service cleanly
+        #[arg(long, default_value = DEFAULT_PIPE_NAME)]
+        pipe: String,
     },
 
     /// Run the Local MCP Server over stdio (JSON-RPC 2.0) for AI coding agents

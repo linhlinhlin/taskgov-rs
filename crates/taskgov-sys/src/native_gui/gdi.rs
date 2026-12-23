@@ -6,34 +6,23 @@
 
 use core::mem::{size_of, zeroed};
 use core::ptr;
-use std::collections::HashMap;
 use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
 use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateFontW, CreatePen, CreateSolidBrush, DeleteDC, DeleteObject, DrawTextW, Ellipse, FillRect,
-    GetDIBits, GetStockObject, LineTo, MoveToEx, Polyline, ReleaseDC, RoundRect, SelectObject,
-    SetBkMode, SetTextColor, BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY,
-    CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET, DIB_RGB_COLORS, DT_END_ELLIPSIS, DT_LEFT, DT_RIGHT,
+    CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, DeleteDC, DeleteObject,
+    DrawTextW, Ellipse, FillRect, GetDC, GetDIBits, GetStockObject, LineTo, MoveToEx, Polyline,
+    ReleaseDC, RoundRect, SelectObject, SetBkMode, SetDCBrushColor, SetDCPenColor, SetTextColor,
+    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DC_BRUSH, DC_PEN,
+    DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
     DT_SINGLELINE, DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, HPEN, NULL_BRUSH, NULL_PEN,
     OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
 };
 
 use super::{DrawOp, FontTier};
 use crate::{SysError, SysResult};
-
-pub(super) struct OwnedBrush(pub(super) HBRUSH);
-impl Drop for OwnedBrush {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = DeleteObject(self.0 as HGDIOBJ);
-            }
-        }
-    }
-}
 
 pub(super) struct OwnedPen(pub(super) HPEN);
 impl Drop for OwnedPen {
@@ -100,7 +89,8 @@ pub(super) struct SelectedGdiObj {
 }
 impl Drop for SelectedGdiObj {
     fn drop(&mut self) {
-        if !self.hdc.is_null() && !self.prev.is_null() {
+        let hgdi_error = (-1isize) as HGDIOBJ;
+        if !self.hdc.is_null() && !self.prev.is_null() && self.prev != hgdi_error {
             unsafe {
                 let _ = SelectObject(self.hdc, self.prev);
             }
@@ -110,11 +100,14 @@ impl Drop for SelectedGdiObj {
 
 pub(super) struct FontSet {
     pub(super) ui_small: OwnedFont,
+    pub(super) ui_small_bold: OwnedFont,
     pub(super) ui_body: OwnedFont,
     pub(super) ui_bold: OwnedFont,
     pub(super) ui_title: OwnedFont,
+    pub(super) ui_hero: OwnedFont,
     pub(super) mono_small: OwnedFont,
     pub(super) mono_body: OwnedFont,
+    pub(super) mono_title: OwnedFont,
 }
 
 impl FontSet {
@@ -122,15 +115,81 @@ impl FontSet {
         if mono {
             match size {
                 FontTier::Small => self.mono_small.0,
-                FontTier::Body | FontTier::Title => self.mono_body.0,
+                FontTier::Body => self.mono_body.0,
+                FontTier::Title | FontTier::Hero => self.mono_title.0,
             }
         } else {
             match (size, bold) {
                 (FontTier::Small, false) => self.ui_small.0,
-                (FontTier::Small, true) => self.ui_bold.0,
+                (FontTier::Small, true) => self.ui_small_bold.0,
                 (FontTier::Body, false) => self.ui_body.0,
                 (FontTier::Body, true) => self.ui_bold.0,
                 (FontTier::Title, _) => self.ui_title.0,
+                (FontTier::Hero, _) => self.ui_hero.0,
+            }
+        }
+    }
+
+    pub(super) fn all_raw(&self) -> [HFONT; 9] {
+        [
+            self.ui_small.0,
+            self.ui_small_bold.0,
+            self.ui_body.0,
+            self.ui_bold.0,
+            self.ui_title.0,
+            self.ui_hero.0,
+            self.mono_small.0,
+            self.mono_body.0,
+            self.mono_title.0,
+        ]
+    }
+}
+
+/// Realizes every font in `fonts` onto a tiny temporary 128x32 offscreen DC once during window
+/// initialization so Windows GDI font/rasterizer caches reach steady state before tick 0.
+pub(super) fn prewarm_font_set(hwnd: HWND, fonts: &FontSet) {
+    let raw_dc = unsafe { GetDC(hwnd) };
+    if raw_dc.is_null() {
+        return;
+    }
+    let win_dc = WindowDc { hwnd, hdc: raw_dc };
+    let raw_mem = unsafe { CreateCompatibleDC(win_dc.hdc) };
+    if raw_mem.is_null() {
+        return;
+    }
+    let mem_dc = OwnedMemDc(raw_mem);
+    let raw_bmp = unsafe { CreateCompatibleBitmap(win_dc.hdc, 128, 32) };
+    if raw_bmp.is_null() {
+        return;
+    }
+    let bmp = OwnedBitmap(raw_bmp);
+    let _bmp_sel = SelectedGdiObj {
+        hdc: mem_dc.0,
+        prev: unsafe { SelectObject(mem_dc.0, bmp.0 as HGDIOBJ) },
+    };
+    let sample: Vec<u16> = "TaskGov 0123.4% > — Active High load"
+        .encode_utf16()
+        .collect();
+    for font in fonts.all_raw() {
+        if !font.is_null() {
+            let _f_sel = SelectedGdiObj {
+                hdc: mem_dc.0,
+                prev: unsafe { SelectObject(mem_dc.0, font as HGDIOBJ) },
+            };
+            let mut rc = RECT {
+                left: 0,
+                top: 0,
+                right: 128,
+                bottom: 32,
+            };
+            unsafe {
+                let _ = DrawTextW(
+                    mem_dc.0,
+                    sample.as_ptr(),
+                    sample.len() as i32,
+                    &mut rc,
+                    DT_LEFT | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
+                );
             }
         }
     }
@@ -164,49 +223,21 @@ pub(super) fn create_gdi_font(
     OwnedFont(raw)
 }
 
-/// Frame-local GDI resource cache that drops every brush/pen deterministically when painting ends.
-struct FrameGdiCache {
-    brushes: HashMap<u32, OwnedBrush>,
-    pens: HashMap<(u32, i32), OwnedPen>,
-}
-
-impl FrameGdiCache {
-    fn new() -> Self {
-        Self {
-            brushes: HashMap::with_capacity(16),
-            pens: HashMap::with_capacity(16),
-        }
-    }
-
-    fn brush(&mut self, colorref: u32) -> HBRUSH {
-        self.brushes
-            .entry(colorref)
-            .or_insert_with(|| OwnedBrush(unsafe { CreateSolidBrush(colorref) }))
-            .0
-    }
-
-    fn pen(&mut self, colorref: u32, width: i32) -> HPEN {
-        let w = width.max(1);
-        self.pens
-            .entry((colorref, w))
-            .or_insert_with(|| OwnedPen(unsafe { CreatePen(PS_SOLID, w, colorref) }))
-            .0
-    }
-}
-
 pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
     unsafe {
         SetBkMode(hdc, TRANSPARENT as i32);
     }
+    // Use Win32 stock `DC_BRUSH` / `DC_PEN` so solid fills & 1px strokes execute with ZERO
+    // per-frame GDI handle allocations and zero `gdi32full` lookaside-cache growth.
+    let dc_brush = unsafe { GetStockObject(DC_BRUSH) };
+    let dc_pen = unsafe { GetStockObject(DC_PEN) };
     let null_brush = unsafe { GetStockObject(NULL_BRUSH) };
     let null_pen = unsafe { GetStockObject(NULL_PEN) };
-    let mut cache = FrameGdiCache::new();
 
     for op in ops {
         match op {
             DrawOp::FillRect { x, y, w, h, color } => {
-                let br = cache.brush(color.to_colorref());
-                if !br.is_null() {
+                if !dc_brush.is_null() {
                     let rc = RECT {
                         left: *x,
                         top: *y,
@@ -214,16 +245,16 @@ pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
                         bottom: y.saturating_add(*h),
                     };
                     unsafe {
-                        let _ = FillRect(hdc, &rc, br);
+                        SetDCBrushColor(hdc, color.to_colorref());
+                        let _ = FillRect(hdc, &rc, dc_brush as HBRUSH);
                     }
                 }
             }
             DrawOp::StrokeRect { x, y, w, h, color } => {
-                let pen = cache.pen(color.to_colorref(), 1);
-                if !pen.is_null() {
+                if !dc_pen.is_null() {
                     let _pen_sel = SelectedGdiObj {
                         hdc,
-                        prev: unsafe { SelectObject(hdc, pen as HGDIOBJ) },
+                        prev: unsafe { SelectObject(hdc, dc_pen) },
                     };
                     let r = x.saturating_add(*w).saturating_sub(1);
                     let b = y.saturating_add(*h).saturating_sub(1);
@@ -235,6 +266,7 @@ pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
                         POINT { x: *x, y: *y },
                     ];
                     unsafe {
+                        SetDCPenColor(hdc, color.to_colorref());
                         let _ = Polyline(hdc, pts.as_ptr(), pts.len() as i32);
                     }
                 }
@@ -249,11 +281,17 @@ pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
                 stroke,
             } => {
                 let br_obj = match fill {
-                    Some(c) => cache.brush(c.to_colorref()) as HGDIOBJ,
+                    Some(c) => {
+                        unsafe { SetDCBrushColor(hdc, c.to_colorref()) };
+                        dc_brush
+                    }
                     None => null_brush,
                 };
                 let pen_obj = match stroke {
-                    Some(c) => cache.pen(c.to_colorref(), 1) as HGDIOBJ,
+                    Some(c) => {
+                        unsafe { SetDCPenColor(hdc, c.to_colorref()) };
+                        dc_pen
+                    }
                     None => null_pen,
                 };
                 if !br_obj.is_null() && !pen_obj.is_null() {
@@ -288,11 +326,8 @@ pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
             } => {
                 let rad = (*r).max(1);
                 if rad == 1 && stroke.is_none() {
-                    // Win32 `Ellipse` with `NULL_PEN` shrinks interior fills by 1px per side,
-                    // collapsing r=1 to zero pixels. Render a razor-sharp 2x2 LED pixel instead.
                     if let Some(c) = fill {
-                        let br = cache.brush(c.to_colorref());
-                        if !br.is_null() {
+                        if !dc_brush.is_null() {
                             let rc = RECT {
                                 left: *cx,
                                 top: *cy,
@@ -300,18 +335,25 @@ pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
                                 bottom: cy.saturating_add(2),
                             };
                             unsafe {
-                                let _ = FillRect(hdc, &rc, br);
+                                SetDCBrushColor(hdc, c.to_colorref());
+                                let _ = FillRect(hdc, &rc, dc_brush as HBRUSH);
                             }
                         }
                     }
                     continue;
                 }
                 let br_obj = match fill {
-                    Some(c) => cache.brush(c.to_colorref()) as HGDIOBJ,
+                    Some(c) => {
+                        unsafe { SetDCBrushColor(hdc, c.to_colorref()) };
+                        dc_brush
+                    }
                     None => null_brush,
                 };
                 let pen_obj = match stroke {
-                    Some(c) => cache.pen(c.to_colorref(), 1) as HGDIOBJ,
+                    Some(c) => {
+                        unsafe { SetDCPenColor(hdc, c.to_colorref()) };
+                        dc_pen
+                    }
                     None => null_pen,
                 };
                 if !br_obj.is_null() && !pen_obj.is_null() {
@@ -342,13 +384,13 @@ pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
                 y2,
                 color,
             } => {
-                let pen = cache.pen(color.to_colorref(), 1);
-                if !pen.is_null() {
+                if !dc_pen.is_null() {
                     let _pen_sel = SelectedGdiObj {
                         hdc,
-                        prev: unsafe { SelectObject(hdc, pen as HGDIOBJ) },
+                        prev: unsafe { SelectObject(hdc, dc_pen) },
                     };
                     unsafe {
+                        SetDCPenColor(hdc, color.to_colorref());
                         let _ = MoveToEx(hdc, *x1, *y1, ptr::null_mut());
                         let _ = LineTo(hdc, *x2, *y2);
                     }
@@ -360,15 +402,28 @@ pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
                 width,
             } => {
                 if points.len() >= 2 {
-                    let pen = cache.pen(color.to_colorref(), *width);
-                    if !pen.is_null() {
+                    let w = (*width).max(1);
+                    let pts: Vec<POINT> = points.iter().map(|&(x, y)| POINT { x, y }).collect();
+                    if w == 1 && !dc_pen.is_null() {
                         let _pen_sel = SelectedGdiObj {
                             hdc,
-                            prev: unsafe { SelectObject(hdc, pen as HGDIOBJ) },
+                            prev: unsafe { SelectObject(hdc, dc_pen) },
                         };
-                        let pts: Vec<POINT> = points.iter().map(|&(x, y)| POINT { x, y }).collect();
                         unsafe {
+                            SetDCPenColor(hdc, color.to_colorref());
                             let _ = Polyline(hdc, pts.as_ptr(), pts.len() as i32);
+                        }
+                    } else {
+                        let owned =
+                            OwnedPen(unsafe { CreatePen(PS_SOLID, w, color.to_colorref()) });
+                        if !owned.0.is_null() {
+                            let _pen_sel = SelectedGdiObj {
+                                hdc,
+                                prev: unsafe { SelectObject(hdc, owned.0 as HGDIOBJ) },
+                            };
+                            unsafe {
+                                let _ = Polyline(hdc, pts.as_ptr(), pts.len() as i32);
+                            }
                         }
                     }
                 }
@@ -384,6 +439,7 @@ pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
                 mono,
                 size,
                 align_right,
+                align_center,
             } => {
                 let font = fonts.select(*size, *bold, *mono);
                 let _font_sel = if !font.is_null() {
@@ -401,7 +457,13 @@ pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
                     bottom: y.saturating_add(*h),
                 };
                 let wide: Vec<u16> = text.encode_utf16().collect();
-                let align = if *align_right { DT_RIGHT } else { DT_LEFT };
+                let align = if *align_center {
+                    DT_CENTER
+                } else if *align_right {
+                    DT_RIGHT
+                } else {
+                    DT_LEFT
+                };
                 unsafe {
                     SetTextColor(hdc, color.to_colorref());
                     let _ = DrawTextW(
@@ -409,7 +471,7 @@ pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
                         wide.as_ptr(),
                         wide.len() as i32,
                         &mut rc,
-                        align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS,
+                        align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                     );
                 }
             }

@@ -37,6 +37,7 @@ pub struct WebOptions {
     pub no_gpu: bool,
     pub standalone: bool,
     pub max_requests: usize,
+    pub welcome: bool,
 }
 
 enum WebBackend {
@@ -290,8 +291,9 @@ pub fn run_web(opts: WebOptions) -> Result<(), Box<dyn std::error::Error>> {
     let mut backend = WebBackend::new(&opts)?;
     let mode = backend.mode_label();
 
+    let suffix = if opts.welcome { "?welcome=1" } else { "" };
     println!(
-        "TaskGov-RS Web Console listening at http://{local_addr}/ (mode={mode}, loopback-only)"
+        "TaskGov Web Console listening at http://{local_addr}/{suffix} (mode={mode}, loopback-only)"
     );
     let mut handled: usize = 0;
 

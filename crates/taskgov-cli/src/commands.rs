@@ -12,10 +12,10 @@ use taskgov_policy::{ConfigFormat, GovernorConfig};
 use taskgov_sys::trim_process_working_set;
 
 use crate::bench::{self, BenchOptions};
-use crate::cli_args::{Commands, ConfigCommands, SortBy};
+use crate::cli_args::{CliGuiView, Commands, ConfigCommands, SortBy};
 use crate::commands_govern::{cmd_eco, cmd_govern, cmd_place, cmd_power, cmd_priority};
 use crate::format::{fmt_mib, fmt_rate, print_tree_node, truncate_str};
-use crate::{gui, mcp, service_host, tui, web};
+use crate::{gui, mcp, service_host, tui, uninstall, web};
 
 pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
     match command {
@@ -98,16 +98,28 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             standalone,
             headless_ticks,
             screenshot,
-        } => gui::run_gui(gui::GuiOptions {
-            config,
-            enforce,
-            interval_ms,
-            no_gpu,
-            pipe,
-            standalone,
-            headless_ticks,
-            screenshot,
-        }),
+            welcome,
+            view,
+        } => {
+            let initial_view = match view {
+                CliGuiView::Processes => gui::GuiView::Processes,
+                CliGuiView::Performance => gui::GuiView::Performance,
+                CliGuiView::Activity => gui::GuiView::Activity,
+                CliGuiView::Diagnostics => gui::GuiView::Diagnostics,
+            };
+            gui::run_gui(gui::GuiOptions {
+                config,
+                enforce,
+                interval_ms,
+                no_gpu,
+                pipe,
+                standalone,
+                headless_ticks,
+                screenshot,
+                welcome,
+                initial_view,
+            })
+        }
         Commands::Web {
             bind,
             config,
@@ -116,6 +128,7 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             pipe,
             standalone,
             max_requests,
+            welcome,
         } => web::run_web(web::WebOptions {
             bind,
             pipe,
@@ -124,7 +137,13 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             no_gpu,
             standalone,
             max_requests,
+            welcome,
         }),
+        Commands::Uninstall {
+            keep_config,
+            install_dir,
+            pipe,
+        } => uninstall::run_uninstall(keep_config, install_dir, &pipe),
         Commands::Mcp {
             config,
             allow_control,

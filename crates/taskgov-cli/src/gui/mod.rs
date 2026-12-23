@@ -1,16 +1,17 @@
-//! Ultra-lightweight native Win32 Desktop GUI (`wtm gui`) — `#![forbid(unsafe_code)]`.
+//! Lightweight native Win32 Desktop application (`wtm gui`) — `#![forbid(unsafe_code)]`.
 //!
-//! Connects as a thin client to a running `wtm service` over local Named Pipe IPC (or runs
-//! standalone if no service is active) and renders a matte-obsidian dot-matrix Bento dashboard
-//! covering all 5 telemetry dimensions (`CPU`, `RAM`, `GPU`, `Disk I/O`, `Network`), Conformal
-//! latency gating, live sortable processes, and decision audit timeline via `taskgov_sys::NativeWindow`
-//! double-buffered GDI (~6-11 MiB RSS, 0 GDI handle leaks).
+//! Attaches as a thin client to a running `wtm service` over Named Pipe IPC (or runs standalone),
+//! renders a Windows 11 Dark-Titlebar desktop shell with sidebar navigation (`Processes`,
+//! `Performance`, `Activity`, `Diagnostics`) and a Recordly-inspired 2-step first-run welcome
+//! flow, staying under `< 12 MiB` UI RSS with strictly `0` GDI leaks.
 
-mod dotmatrix;
+mod charts;
 mod draw;
-mod panels;
 mod theme;
+mod views;
+mod welcome;
 
+use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -20,7 +21,8 @@ use taskgov_core::{
 use taskgov_policy::{GovernorConfig, GovernorDecision, GovernorRuntime};
 use taskgov_sys::{current_gdi_object_count, query_self_metrics, GuiEvent, NativeWindow};
 
-use self::theme::{GuiSort, HitRect, HitTarget};
+pub use self::theme::GuiView;
+use self::theme::{GuiSort, HitRect, HitTarget, WelcomeStage};
 use crate::format::unix_now_ms;
 use crate::service_ipc::{
     fetch_tui_state, probe_service_pipe, request_restore_all, request_set_dry_run,
@@ -37,6 +39,8 @@ pub struct GuiOptions {
     pub standalone: bool,
     pub headless_ticks: usize,
     pub screenshot: Option<PathBuf>,
+    pub welcome: bool,
+    pub initial_view: GuiView,
 }
 
 pub(super) enum GuiBackend {
@@ -63,11 +67,42 @@ pub(super) struct GuiApp {
     ui_rss_bytes: u64,
     ui_handles: u32,
     ui_gdi_objects: u32,
+    active_view: GuiView,
     sort_by: GuiSort,
     proc_scroll: usize,
-    selected_row: usize,
+    selected_pid: Option<u32>,
+    show_all_rows: bool,
     paused: bool,
+    show_welcome: bool,
+    welcome_stage: WelcomeStage,
     toast: String,
+}
+
+fn onboarding_marker_path() -> Option<PathBuf> {
+    std::env::var_os("LOCALAPPDATA")
+        .map(PathBuf::from)
+        .map(|d| d.join("TaskGov").join("onboarding.done"))
+}
+
+fn mark_onboarding_complete() {
+    if let Some(p) = onboarding_marker_path() {
+        if let Some(parent) = p.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        let _ = fs::write(&p, "1");
+    }
+}
+
+fn should_show_welcome(opts: &GuiOptions) -> bool {
+    if opts.welcome {
+        return true;
+    }
+    if opts.headless_ticks > 0 || opts.screenshot.is_some() {
+        return false;
+    }
+    onboarding_marker_path()
+        .map(|p| !p.is_file())
+        .unwrap_or(false)
 }
 
 impl GuiApp {
@@ -76,6 +111,7 @@ impl GuiApp {
         let ui_rss_bytes = self_m.map(|m| m.working_set_bytes).unwrap_or(0);
         let ui_handles = self_m.map(|m| m.handle_count).unwrap_or(0);
         let ui_gdi_objects = current_gdi_object_count();
+        let show_welcome = should_show_welcome(opts);
 
         if !opts.standalone && opts.config.is_none() && probe_service_pipe(&opts.pipe) {
             if let Ok(mut st) = fetch_tui_state(&opts.pipe) {
@@ -97,11 +133,15 @@ impl GuiApp {
                     ui_rss_bytes,
                     ui_handles,
                     ui_gdi_objects,
+                    active_view: opts.initial_view,
                     sort_by: GuiSort::Cpu,
                     proc_scroll: 0,
-                    selected_row: 0,
+                    selected_pid: None,
+                    show_all_rows: false,
                     paused: false,
-                    toast: format!("Connected to Service IPC `{}`", opts.pipe),
+                    show_welcome,
+                    welcome_stage: WelcomeStage::Intro,
+                    toast: String::new(),
                 });
             }
         }
@@ -134,13 +174,15 @@ impl GuiApp {
             ui_rss_bytes,
             ui_handles,
             ui_gdi_objects,
+            active_view: opts.initial_view,
             sort_by: GuiSort::Cpu,
             proc_scroll: 0,
-            selected_row: 0,
+            selected_pid: None,
+            show_all_rows: false,
             paused: false,
-            toast:
-                "Standalone mode — click controls or press [E] Mode / [X] Restore / [Space] Pause"
-                    .into(),
+            show_welcome,
+            welcome_stage: WelcomeStage::Intro,
+            toast: String::new(),
         })
     }
 
@@ -152,6 +194,13 @@ impl GuiApp {
         match &self.backend {
             GuiBackend::ServiceClient { dry_run, .. } => *dry_run,
             GuiBackend::Standalone { runtime, .. } => runtime.config().dry_run,
+        }
+    }
+
+    pub(super) fn topology_logical_count(&self) -> usize {
+        match &self.backend {
+            GuiBackend::ServiceClient { topology, .. } => topology.logical_count,
+            GuiBackend::Standalone { collector, .. } => collector.cpu_topology().logical_count,
         }
     }
 
@@ -203,7 +252,7 @@ impl GuiApp {
                 }
                 Err(err) => {
                     *connected = false;
-                    self.toast = format!("Service IPC unreachable: {err}");
+                    self.toast = format!("Service unreachable: {err}");
                 }
             },
             GuiBackend::Standalone {
@@ -224,9 +273,6 @@ impl GuiApp {
                 }
             }
         }
-        let max_idx = self.snapshot.processes.len().saturating_sub(1);
-        self.selected_row = self.selected_row.min(max_idx);
-        self.proc_scroll = self.proc_scroll.min(max_idx);
     }
 
     fn toggle_mode(&mut self) {
@@ -237,20 +283,20 @@ impl GuiApp {
                     Ok(()) => {
                         *dry_run = next_dry;
                         self.toast = if next_dry {
-                            "Service switched to DRY-RUN".into()
+                            "Protection paused (observe only)".into()
                         } else {
-                            "Service switched to ENFORCE".into()
+                            "Protection enabled".into()
                         };
                     }
-                    Err(e) => self.toast = format!("set_dry_run error: {e}"),
+                    Err(e) => self.toast = format!("Could not switch mode: {e}"),
                 }
             }
             GuiBackend::Standalone { runtime, .. } => {
                 runtime.set_dry_run(next_dry);
                 self.toast = if next_dry {
-                    "Standalone Governor -> DRY-RUN".into()
+                    "Protection paused (observe only)".into()
                 } else {
-                    "Standalone Governor -> ENFORCE".into()
+                    "Protection enabled".into()
                 };
             }
         }
@@ -259,8 +305,8 @@ impl GuiApp {
     fn restore_all(&mut self) {
         match &mut self.backend {
             GuiBackend::ServiceClient { pipe, .. } => match request_restore_all(pipe) {
-                Ok(()) => self.toast = "Service RestoreAll requested".into(),
-                Err(e) => self.toast = format!("RestoreAll error: {e}"),
+                Ok(()) => self.toast = "Restored default priorities".into(),
+                Err(e) => self.toast = format!("Restore failed: {e}"),
             },
             GuiBackend::Standalone { runtime, .. } => {
                 let res = runtime.restore_all(unix_now_ms());
@@ -272,14 +318,13 @@ impl GuiApp {
     }
 
     fn scroll_rows(&mut self, delta: isize) {
-        let max_idx = self.snapshot.processes.len().saturating_sub(1);
-        let next = (self.selected_row as isize + delta).clamp(0, max_idx as isize) as usize;
-        self.selected_row = next;
-        if next < self.proc_scroll {
-            self.proc_scroll = next;
-        } else if next >= self.proc_scroll + 12 {
-            self.proc_scroll = next.saturating_sub(11);
-        }
+        let cap = if self.show_all_rows {
+            self.snapshot.processes.len()
+        } else {
+            25.min(self.snapshot.processes.len())
+        };
+        let max_idx = cap.saturating_sub(1);
+        self.proc_scroll = (self.proc_scroll as isize + delta).clamp(0, max_idx as isize) as usize;
     }
 
     fn handle_click(&mut self, x: i32, y: i32, hits: &[HitRect]) -> bool {
@@ -287,34 +332,45 @@ impl GuiApp {
             return false;
         };
         match hit.target {
+            HitTarget::SelectView(v) => {
+                self.active_view = v;
+                self.toast.clear();
+            }
             HitTarget::ToggleMode => self.toggle_mode(),
             HitTarget::RestoreAll => self.restore_all(),
             HitTarget::TogglePause => {
                 self.paused = !self.paused;
                 self.toast = if self.paused {
-                    "Live telemetry paused (press Space or RESUME)".into()
+                    "Live sampling paused".into()
                 } else {
-                    "Live telemetry resumed".into()
+                    String::new()
                 };
+            }
+            HitTarget::OpenWelcome => {
+                self.welcome_stage = WelcomeStage::Intro;
+                self.show_welcome = true;
             }
             HitTarget::SortBy(sort) => {
                 self.sort_by = sort;
                 self.proc_scroll = 0;
-                self.selected_row = 0;
-                self.toast = format!("Sorted live processes by {}", sort.label());
             }
             HitTarget::SelectProcessRow(idx) => {
-                self.selected_row = idx;
                 if let Some(p) = self.sorted_processes().get(idx) {
-                    self.toast = format!(
-                        "Selected {} (PID {}) · CPU {:.1}% · RSS {:.1} MiB · Handles {}",
-                        p.name,
-                        p.identity.pid,
-                        p.cpu_percent,
-                        p.working_set_bytes as f64 / (1024.0 * 1024.0),
-                        p.handle_count
-                    );
+                    self.selected_pid = if self.selected_pid == Some(p.identity.pid) {
+                        None
+                    } else {
+                        Some(p.identity.pid)
+                    };
                 }
+            }
+            HitTarget::CloseInspector => self.selected_pid = None,
+            HitTarget::ToggleShowMore => self.show_all_rows = !self.show_all_rows,
+            HitTarget::WelcomeNext => self.welcome_stage = WelcomeStage::Setup,
+            HitTarget::WelcomeBack => self.welcome_stage = WelcomeStage::Intro,
+            HitTarget::WelcomeToggleMode => self.toggle_mode(),
+            HitTarget::WelcomeSkip | HitTarget::WelcomeFinish => {
+                mark_onboarding_complete();
+                self.show_welcome = false;
             }
         }
         true
@@ -331,16 +387,17 @@ impl Drop for GuiApp {
     }
 }
 
-/// Runs the lightweight native Win32 GDI desktop GUI (`wtm gui`).
+/// Runs the lightweight native Win32 desktop console (`wtm gui`).
 pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = GuiApp::new(&opts)?;
     let visible = opts.headless_ticks == 0 && opts.screenshot.is_none();
-    let mut win = NativeWindow::create("TaskGov-RS v0.3 — Resource Governor", 1280, 820, visible)?;
+    let mut win = NativeWindow::create("TaskGov", 1220, 780, visible)?;
     let tick_rate = Duration::from_millis(opts.interval_ms.max(100));
 
     let (w0, h0) = win.client_size();
     let (ops0, mut hits) = app.build_frame(w0, h0);
     win.render_ops(&ops0)?;
+    let _ = win.poll_events();
 
     if opts.headless_ticks > 0 || opts.screenshot.is_some() {
         let ticks = opts
@@ -383,55 +440,60 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
         let mut should_redraw = false;
         for ev in win.poll_events() {
             match ev {
-                GuiEvent::CloseRequested | GuiEvent::Escape | GuiEvent::KeyChar('q') => {
-                    return Ok(());
+                GuiEvent::CloseRequested | GuiEvent::KeyChar('q') => return Ok(()),
+                GuiEvent::Escape => {
+                    if app.show_welcome {
+                        mark_onboarding_complete();
+                        app.show_welcome = false;
+                        should_redraw = true;
+                    } else if app.selected_pid.is_some() {
+                        app.selected_pid = None;
+                        should_redraw = true;
+                    } else {
+                        return Ok(());
+                    }
                 }
-                GuiEvent::KeyChar('e') => {
+                GuiEvent::KeyChar('1') if !app.show_welcome => {
+                    app.active_view = GuiView::Processes;
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('2') if !app.show_welcome => {
+                    app.active_view = GuiView::Performance;
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('3') if !app.show_welcome => {
+                    app.active_view = GuiView::Activity;
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('4') if !app.show_welcome => {
+                    app.active_view = GuiView::Diagnostics;
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('e') if !app.show_welcome => {
                     app.toggle_mode();
                     should_redraw = true;
                 }
-                GuiEvent::KeyChar('x') => {
+                GuiEvent::KeyChar('x') if !app.show_welcome => {
                     app.restore_all();
                     should_redraw = true;
                 }
-                GuiEvent::KeyChar(' ') => {
+                GuiEvent::KeyChar(' ') if !app.show_welcome => {
                     app.paused = !app.paused;
-                    app.toast = if app.paused {
-                        "Live telemetry paused".into()
-                    } else {
-                        "Live telemetry resumed".into()
-                    };
                     should_redraw = true;
                 }
-                GuiEvent::KeyChar('c') => {
-                    app.sort_by = GuiSort::Cpu;
-                    should_redraw = true;
-                }
-                GuiEvent::KeyChar('m') => {
-                    app.sort_by = GuiSort::Memory;
-                    should_redraw = true;
-                }
-                GuiEvent::KeyChar('h') => {
-                    app.sort_by = GuiSort::Handles;
-                    should_redraw = true;
-                }
-                GuiEvent::KeyChar('p') => {
-                    app.sort_by = GuiSort::Pid;
-                    should_redraw = true;
-                }
-                GuiEvent::Up => {
+                GuiEvent::Up if !app.show_welcome => {
                     app.scroll_rows(-1);
                     should_redraw = true;
                 }
-                GuiEvent::Down => {
+                GuiEvent::Down if !app.show_welcome => {
                     app.scroll_rows(1);
                     should_redraw = true;
                 }
-                GuiEvent::Wheel { delta } if delta != 0 => {
+                GuiEvent::Wheel { delta } if delta != 0 && !app.show_welcome => {
                     app.scroll_rows(if delta > 0 { -2 } else { 2 });
                     should_redraw = true;
                 }
-                GuiEvent::Wheel { .. } => {}
+                GuiEvent::Up | GuiEvent::Down | GuiEvent::Wheel { .. } => {}
                 GuiEvent::Click { x, y } => {
                     if app.handle_click(x, y, &hits) {
                         should_redraw = true;

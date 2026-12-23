@@ -1,19 +1,22 @@
 # TaskGov-RS v0.3 — Deterministic Windows Process Manager & Proactive Resource Governor
 
-Workspace Rust hoàn chỉnh cho **Project 14: TaskGov-RS** — Trình quản lý tiến trình Windows, bộ điều phối tài nguyên chủ động khép kín vòng lặp (`WinLAVD v3`, Bounded Conformal PID + Anytime-Valid Betting e-CUSUM, Multi-Resource QoS theo từng tài nguyên độc lập, Adaptive `uPIP-WCT`, Event-Driven `SetWinEventHook` + Least-Privilege Session-1→0 Relay), 24/7 Windows Service + Thin-Client Named Pipe IPC, bộ ba giao diện đồng bộ ngôn ngữ thiết kế **Matte-Obsidian Dot-Matrix** (**Native Win32 GDI `wtm gui`**, **Zero-Dependency Local Web Console `wtm web`**, và **TUI 5 chiều `wtm tui`**), cùng Local MCP JSON-RPC 2.0.
+Workspace Rust hoàn chỉnh cho **Project 14: TaskGov-RS** — Trình quản lý tiến trình Windows, bộ điều phối tài nguyên chủ động khép kín vòng lặp (`WinLAVD v3`, Bounded Conformal PID + Anytime-Valid Betting e-CUSUM, Multi-Resource QoS theo từng tài nguyên độc lập, Adaptive `uPIP-WCT`, Event-Driven `SetWinEventHook` + Least-Privilege Session-1→0 Relay), 24/7 Windows Service + Thin-Client Named Pipe IPC, bộ cài nhanh gốc Windows 11 không hộp kiểm **`TaskGovSetup.exe` (`380 KiB`)**, giao diện desktop tĩnh lặng tối giản (**Native Win32 GDI `wtm gui`** có thanh tiêu đề tối Windows 11 + màn hình chào mừng 2 bước, **Zero-Dependency Local Web Console `wtm web`**, và **TUI 5 chiều `wtm tui`**), cùng Local MCP JSON-RPC 2.0.
 
-![TaskGov-RS Native Win32 GDI Dot-Matrix Desktop Console](docs/taskgov_gui_console.png)
-![TaskGov-RS Loopback Web Console (Modern Web Guidance + Dot-Matrix Bento)](docs/taskgov_web_console.png)
+![TaskGov-RS Native Windows 11 Fast Installer](docs/taskgov_setup_installer.png)
+![TaskGov-RS First-Run 2-Step Welcome Onboarding](docs/taskgov_gui_welcome.png)
+![TaskGov-RS Native Win32 Desktop Console — Processes](docs/taskgov_gui_console.png)
+![TaskGov-RS Native Win32 Desktop Console — Performance](docs/taskgov_gui_performance.png)
+![TaskGov-RS Loopback Web Console](docs/taskgov_web_console.png)
 ![TaskGov-RS v0.3 Hardware Benchmark Summary](docs/taskgov_benchmark_summary.png)
 ![TaskGov-RS v0.3 Real-World Cargo+FFmpeg & Combined UI+Service GPU-ON Soak](docs/taskgov_realworld_and_soak.png)
 
-## Kiến trúc 4 Crate & 5 Đột phá Kỹ thuật v0.3
+## Kiến trúc 5 Crate & Đột phá Kỹ thuật v0.3
 
 - **`crates/taskgov-sys`** (biên `unsafe` cô lập duy nhất, RAII 100% trên mọi `HANDLE` / `SC_HANDLE` / `HWCT` / `PDH_HQUERY` / `HWINEVENTHOOK` / `SECURITY_DESCRIPTOR`):
   - **Independent Multi-Resource Ownership & Faithful Restoration (`actuator.rs`, `process_qos.rs`)**: Đọc/ghi/khôi phục nguyên trạng 6 thuộc tính OS qua `VerifiedProcessHandle` chống PID-reuse TOCTOU: `PriorityClass`, `SetProcessDefaultCpuSets` (theo đúng hợp đồng `ERROR_INSUFFICIENT_BUFFER`), `SetProcessAffinityMask`, `ProcessPowerThrottling` (giữ nguyên EcoQoS/HighQoS/Default gốc cho các bit được hỗ trợ), `ProcessMemoryPriority`, và `ProcessIoPriority` (`NtQuery/SetInformationProcess(0x21)` — từ chối rõ ràng giá trị kernel không xác định thay vì ép về `Normal`). Khôi phục chọn lọc theo mặt nạ độc lập `ResourceRestoreMask` (`priority`, `cores`, `power_throttling`, `memory_priority`, `io_priority`) để mọi quy tắc (kể cả `eco_qos = "default"`) chỉ hoàn nguyên đúng tài nguyên đã chạm mà không ghi đè thay đổi của ứng dụng trên các tài nguyên khác.
   - **Bounded Event-Driven Foreground Hook (`win_event.rs`)**: `ForegroundEventWatcher` dùng `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` chế độ `WINEVENT_OUTOFCONTEXT` với vòng lặp `MsgWaitForMultipleObjectsEx(200 ms)` + cờ hủy độc lập `stop_flag` bảo đảm thoát hữu hạn khi khởi động quá hạn (`<= 3.2 s`) hoặc `Drop` (`~215 ms` cộng jitter lịch chạy ngay cả khi `PostThreadMessageW(WM_QUIT)` thất bại); `query_verified_foreground()` tái xác thực live `(pid, Option<creation_time_100ns>)` (không dùng sentinel `0`) và xóa tường minh khi không còn cửa sổ foreground.
   - **Least-Privilege Dual Named Pipe IPC & Anti-Squatting (`ipc.rs`, `service.rs`)**: Tách biệt pipe quản trị (`\\.\pipe\taskgov-rs-v1`, ACL mặc định LocalSystem/Admin + `FILE_FLAG_FIRST_PIPE_INSTANCE` chống chiếm chỗ pipe) khỏi pipe relay foreground chuyên biệt (`\\.\pipe\taskgov-rs-v1-fg`, SDDL `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)` chỉ cho phép `ping` và `set_foreground_pid`, từ chối tuyệt đối `set_dry_run` và `stop`).
-  - **Zero-Leak Native Win32 GDI Dot-Matrix Canvas (`native_gui/`), Real `HWND` Probe (`hwnd_probe.rs`), & Thread-Safe WCT (`wait_chain.rs`)**: Hỗ trợ `RoundRect`, `Circle` (kể cả pixel LED 2×2 `r=1`), `Polyline`, 6 cấp `HFONT` phân tầng, `GetDIBits` chụp ảnh BMP 24-bit, bắt sự kiện chuột/cuộn (`WM_LBUTTONDOWN`/`WM_MOUSEWHEEL`), và bộ đệm `FrameGdiCache` theo khung hình giải phóng tất định qua RAII (`SelectedGdiObj`) bảo đảm **0 rò GDI** (`18 -> 18`); khóa `WCT_API_LOCK` tuần tự hóa toàn bộ `OpenThreadWaitChainSession` / `GetThreadWaitChain` / `CloseThreadWaitChainSession`, ngăn chặn triệt để lỗi `STATUS_ACCESS_VIOLATION (0xc0000005)` từ bảng toàn cục không khóa của `advapi32.dll`.
+  - **Zero-Alloc Stock-Object Win32 GDI Canvas (`native_gui/`), Real `HWND` Probe (`hwnd_probe.rs`), & Thread-Safe WCT (`wait_chain.rs`)**: Hỗ trợ thanh tiêu đề tối Windows 11 (`DWMWA_USE_IMMERSIVE_DARK_MODE` + `DWMWA_CAPTION_COLOR`), `RoundRect`, `Circle`, `Polyline`, 9 cấp `HFONT` phân tầng khởi tạo trước (`prewarm_font_set`), `GetDIBits` chụp ảnh BMP 24-bit, bắt sự kiện chuột/cuộn (`WM_LBUTTONDOWN`/`WM_MOUSEWHEEL`), và dùng hoàn toàn đối tượng chuẩn Win32 `DC_BRUSH`/`DC_PEN` + `SetDCBrushColor`/`SetDCPenColor` (0 cấp phát GDI mỗi khung hình, cố định tuyệt đối **`10 -> 10`** đối tượng GDI trên mọi màn hình); khóa `WCT_API_LOCK` tuần tự hóa toàn bộ `OpenThreadWaitChainSession` / `GetThreadWaitChain` / `CloseThreadWaitChainSession`, ngăn chặn triệt để lỗi `STATUS_ACCESS_VIOLATION (0xc0000005)` từ bảng toàn cục không khóa của `advapi32.dll`.
   - **Unified Topology Partitioner (`HybridPE` + `UniformSmtReserve`)**, **Power Plan (`power_plan.rs`)**, **High-Res Sensing (`HighResTimer`, `QpcClock`, `NamedMutex`)**, và **Zero-Syscall Thread Aggregate Counters** (`process.rs`: đọc `read_unaligned` trong đúng giới hạn `valid_len`/`entry_end` của buffer `NtQuerySystemInformation` hiện hữu).
 - **`crates/taskgov-core`** (`#![forbid(unsafe_code)]`):
   - **Zero-Syscall CPU-Bounded Voluntary-Wait `WinLAVD v3` (`lavd.rs`)**: Lấy cảm hứng từ `scx_lavd` (Changwoo Min, Linux `sched_ext` 2024–2026), giải quyết hai bài toán thực tế trên Windows 11 userspace: (1) *involuntary preemption thrashing* qua `wait_signal = 0.70 * sync_wait_ratio + 0.30 * waiting_ratio` với dốc bão hòa `((wait_signal - 0.12)/0.28).clamp(0,1)`, và (2) *oversized thread-pool condvar spoofing* phát hiện từ đo trực tiếp `ffmpeg.exe` (`libx264` 33–51 luồng đốt 52–99% CPU nhưng ~60% luồng pool đỗ trên condvar) qua hệ số suy giảm bão hòa `hog_attenuation = ((50.0 - cpu_percent)/15.0).clamp(0,1)` cùng trần `cpu_percent <= 40.0` cho nhóm `LatencyCritical` — giữ **0 syscall phụ**.
@@ -28,11 +31,14 @@ Workspace Rust hoàn chỉnh cho **Project 14: TaskGov-RS** — Trình quản l�
     - **Bounded-Depth Composition BFS (`formal_composition_model_check/`, `depth <= 8`)**: Duyệt trực tiếp trên `GovernorEngine` thật qua **`246` trạng thái / `4,577` chuyển tiếp** trên 3 hồ sơ (`StaticThrottle+ProBalance`, `ProBalance+WinLAVD+ExternalRealtime`, `StaticEcoDefaultOnly`), mô hình hóa độc lập cả 5 tài nguyên OS và áp `RestoreProcess` theo đúng `restore_mask` (`C1`–`C6`, `partial_rollback=41`, `composed=21`, `lavd=92`, `rt_release=92`, `eco_default=8`, **0 phản ví dụ** trong không gian mô hình và độ sâu đã duyệt).
     - **5,000-Tick Bit-Exact Virtual-Clock DST (`dst_governor_sim.rs`, digest `0x6c9f7aff5c8b6f36`)**: `1,242` quyết định, `524` enforced, `42` uPIP, `10` deadlocks, `13` refault backoffs, `17/17` power switches/restores.
 - **`crates/taskgov-cli`** (`#![forbid(unsafe_code)]`, binary `wtm`):
-  - **Unified Matte-Obsidian Dot-Matrix Tri-Interface + 24/7 Service IPC (`service_host.rs`, `service_ipc.rs`, `gui/`, `web/`, `tui/`)**: Cả ba giao diện đều tự động gắn thin-client vào `wtm service` qua Named Pipe (tự dự phòng `--standalone`) với hệ màu đơn sắc tối giản + 1 điểm nhấn đỏ son (`#F04438`) cho trạng thái trực tiếp/vượt ngưỡng/foreground:
-    - **`wtm gui`** (`crates/taskgov-cli/src/gui/`): Cửa sổ desktop gốc Win32 GDI double-buffer vẽ chữ số LED dot-matrix 5×7, 5 hình ảnh dữ liệu chuyên biệt theo từng chiều (LED Equalizer CPU, vòng tròn đồng tâm RAM, sóng ECG GPU, đường đỉnh vòng mục tiêu Disk I/O, ray kép RX/TX Network), thước ngưỡng Conformal, bảng tiến trình tương tác khóa cột bằng chuột/cuộn, và đường thời gian quyết định (~11.14 MiB RSS, 0 rò GDI).
-    - **`wtm web`** (`crates/taskgov-cli/src/web/`): Máy chủ HTTP cục bộ **0 crate ngoài** chỉ lắng nghe loopback (`127.0.0.1` / `[::1]`, chặn DNS-rebinding `Host`, chặn CSRF `Origin`/`Sec-Fetch-Site`, giới hạn yêu cầu `<= 8 KiB`, CSP nghiêm ngặt) phục vụ bảng điều khiển HTML5/SVG ngoại tuyến 100% áp dụng chuẩn **Modern Web Guidance** (`<dialog closedby="any">` kèm `overscroll-behavior: contain` + fallback, bảng sắp xếp `<button commandfor="proc-table" command="--sort">` + `moveBefore()`, CSS Container Queries `@container`, `content-visibility: auto` trì hoãn tải bảng cổng mạng, tự tạm dừng khi ẩn tab).
-    - **`wtm tui`** (`crates/taskgov-cli/src/tui/`): 4 tab `ratatui` + 5 thẻ đánh số (`01 CPU` .. `05 NETWORK`) đồng bộ phân cấp đơn sắc + đỏ son.
+  - **Calm Restraint Desktop Tri-Interface, Recordly-Style First-Run Onboarding & 24/7 Service IPC (`service_host.rs`, `service_ipc.rs`, `gui/`, `web/`, `tui/`, `uninstall.rs`)**: Thiết kế tối giản kỷ luật desktop (thanh điều hướng trái cố định, 1 thành phần chủ đạo và đúng 1 nút chính trên mỗi màn hình, bỏ hoàn toàn tiền tố `01`/`02` và chữ IN HOA, thẻ trạng thái chỉ hiện cho ngoại lệ `High load`, hàng tiến trình bấm trọn dòng có dấu `›` sẵn trước khi rê chuột, biểu đồ đường thẳng + điểm vuông luôn hiện điểm đơn lẻ):
+    - **`wtm gui`** (`crates/taskgov-cli/src/gui/`): Ứng dụng desktop gốc Win32 GDI thanh tiêu đề tối Windows 11 với 4 mục (`Processes`, `Performance`, `Activity`, `Diagnostics`), luồng chào mừng 2 bước lần đầu (`--welcome`, lưu mốc `onboarding.done`), chỉ số tổng quan không khung thừa, và hộp chi tiết tiến trình nội tuyến (**`11.46 MiB` RSS**, **`10 -> 10`** GDI cố định).
+    - **`wtm web`** (`crates/taskgov-cli/src/web/`): Máy chủ HTTP cục bộ **0 crate ngoài** chỉ lắng nghe loopback (`127.0.0.1` / `[::1]`, chặn DNS-rebinding `Host`, chặn CSRF `Origin`/`Sec-Fetch-Site`, kiểm tra chặt MIME `application/json`, giới hạn yêu cầu `<= 8 KiB` / timeout `2 s`, CSP nghiêm ngặt) phục vụ ứng dụng web 1 tệp ngoại tuyến 100% theo chuẩn **Modern Web Guidance** (trạng thái tab/bộ lọc/sắp xếp lưu trong URL `URLSearchParams`, modal chào mừng 2 bước + inspector `<dialog closedby="any">` không lồng nhau với `overscroll-behavior: contain`, sắp xếp `<button commandfor="proc-table" command="--sort">` + `moveBefore()`, danh sách giới hạn 25 dòng kèm `Show more`, CSS Container Queries `@container` khớp đồng bộ bộ chọn sắp xếp di động, tự tạm dừng khi ẩn tab).
+    - **`wtm tui`** (`crates/taskgov-cli/src/tui/`) & **`wtm uninstall`** (`uninstall.rs`): Giao diện terminal 4 tab `ratatui`, cùng trình gỡ cài đặt sạch theo chuẩn Windows Installed Apps (gửi lệnh `stop` êm qua Named Pipe trước khi dừng dịch vụ để `ServiceRestoreGuard` hoàn nguyên trạng thái OS, hỗ trợ `--keep-config` và `--install-dir`).
   - CLI mô-đun (`commands.rs`, `commands_govern.rs`), **Session-1→Session-0 Foreground Relay (`wtm service relay`)** kết nối mặc định vào pipe đặc quyền tối thiểu `\\.\pipe\taskgov-rs-v1-fg`, **Local MCP JSON-RPC 2.0**, và **bộ benchmark phần cứng 6 suite AB/BA** (`wtm bench --suite all` gồm cả Suite 6 thực tế `cargo build + ffmpeg + Win32 HWND`).
+- **`crates/taskgov-setup`** (binary `TaskGovSetup.exe`, **`380 KiB`**, `#[forbid(unsafe_code)]` trên `installer.rs` + `ps_helpers.rs`, cô lập Win32/GDI+ trong `win_gui.rs` + `win_ipc.rs`):
+  - **Zero-Checkbox Windows 11 Native Fast Installer**: Cửa sổ không viền bo góc gốc Windows 11 (`DWMWCP_ROUND`, Per-Monitor DPI v2, GDI+ anti-aliased, thanh tiến trình đơn điệu mượt không bao giờ giật lùi, tự đóng sau khi mở `wtm gui --welcome`).
+  - **Bảo mật & Độ tin cậy cấp Production**: Truyền 100% tham số PowerShell qua biến môi trường `$env:TASKGOV_*` (không nội suy chuỗi, miễn nhiễm hoàn toàn với injection dấu nháy đơn ASCII & Unicode `U+2018`–`U+201B`), thoát đối số theo chuẩn `CommandLineToArgvW`, bắt buộc `https://` (chặn hạ cấp redirect sang `http://`), tự kiểm tra toàn vẹn **FIPS 180-4 SHA-256** bằng Rust thuần đối chiếu `SHA256SUMS.txt`, hoán đổi nhị phân nguyên tử có tự động rollback bản cũ khi lỗi, giám sát dịch vụ nền không cửa sổ console (`--supervise`) bằng **Win32 Job Object (`JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE`)** + backoff khôi phục sự cố (0 VBScript), kiểm tra sẵn sàng Named Pipe bằng `OVERLAPPED` I/O có timeout cứng & hủy đồng bộ an toàn, bảo toàn `REG_EXPAND_SZ` + phát `WM_SETTINGCHANGE`, và launcher không cửa sổ console (`--launch-gui`) cho shortcut Desktop / Start Menu.
 
 ## Kết quả Thực nghiệm Phần cứng (Intel Core i5-10300H 4C/8T Uniform, Windows 11 Build 26300, `release-fast`, `docs/bench_final_results.json`)
 
@@ -107,10 +113,10 @@ Thử nghiệm thực tế đúng đề bài Project 14: biên dịch song song 
 
 | Cấu hình chạy đồng thời (120 s, GPU PDH ON) | Chế độ gắn UI | CPU kết hợp (`Svc + UI`) | Peak RSS kết hợp (`Svc + UI`) | App Handle Leak (`File/Proc/Mutant/Key/Pcw/ALPC`) | UI Handles (`start -> end`) | GDI Objects (`start -> end`) | Kết luận KPI (`<1%`, `<35 MiB`, `0` leak) |
 |---|---|---:|---:|---:|---:|---:|---|
-| `wtm service` + `wtm tui` (`ratatui`) | `service_ipc` | **`0.182%`** (`0.110% + 0.073%`) | **`24.34 MiB`** (`13.84 + 10.50`) | **`0`** (`2nd-half delta = 0`) | **`83 -> 83 (0)`** | `n/a` | **PASS ALL** *(GPU 9.1%)* |
-| `wtm service` + `wtm gui` (Win32 GDI Dot-Matrix) | `service_ipc` | **`0.323%`** (`0.095% + 0.228%`) | **`24.66 MiB`** (`13.52 + 11.14`) | **`0`** (`2nd-half delta = 0`) | **`117 -> 117 (0)`** | **`18 -> 18 (0)`** | **PASS ALL** *(GPU 1.1%)* |
+| `wtm service` + `wtm tui` (`ratatui`) | `service_ipc` | **`0.203%`** (`0.130% + 0.072%`) | **`25.48 MiB`** (`14.46 + 11.02`) | **`0`** (`2nd-half delta = 0`) | **`107 -> 107 (0)`** | `n/a` | **PASS ALL** *(GPU 3.4%)* |
+| `wtm service` + `wtm gui` (Win32 GDI `DC_BRUSH`) | `service_ipc` | **`0.268%`** (`0.134% + 0.134%`) | **`26.07 MiB`** (`14.61 + 11.46`) | **`0`** (`2nd-half delta = 0`) | **`119 -> 119 (0)`** | **`10 -> 10 (0)`** | **PASS ALL** *(GPU 6.4%)* |
 
-- **Lý do kỹ thuật chọn Native Win32 GDI (`wtm gui`) + `ratatui` (`wtm tui`) + Loopback `wtm web` thay cho `eframe`/`wgpu` `egui`**: Bảng tổng quan đề bài liệt kê `egui` và mục bàn giao cho phép `egui/TUI` trong khi KPI cứng buộc **`UI + Service < 35 MiB` Peak RSS**. Ngăn xếp đồ họa OpenGL/wgpu (`eframe`) nạp driver GPU thường tiêu thụ riêng `45–90 MiB` RSS vượt trần KPI; cửa sổ Win32 GDI dot-matrix gốc `wtm gui` (`11.14 MiB`) gắn thin-client với `wtm service` GPU-ON (`13.52 MiB`) giữ tổng `24.66 MiB` (`< 35 MiB`, 0 rò GDI), đồng thời `wtm web` cung cấp giao diện trình duyệt cục bộ tùy chọn 100% offline không tăng dung lượng dịch vụ.
+- **Lý do kỹ thuật chọn Native Win32 GDI (`wtm gui`) + `ratatui` (`wtm tui`) + Loopback `wtm web` thay cho `eframe`/`wgpu` `egui`**: Bảng tổng quan đề bài liệt kê `egui` và mục bàn giao cho phép `egui/TUI` trong khi KPI cứng buộc **`UI + Service < 35 MiB` Peak RSS**. Ngăn xếp đồ họa OpenGL/wgpu (`eframe`) nạp driver GPU thường tiêu thụ riêng `45–90 MiB` RSS vượt trần KPI; cửa sổ Win32 GDI gốc `wtm gui` (`11.46 MiB`, dùng stock `DC_BRUSH`/`DC_PEN`) gắn thin-client với `wtm service` GPU-ON (`14.61 MiB`) giữ tổng **`26.07 MiB`** (`< 35 MiB`, `0.268%` CPU, **`10 -> 10`** GDI cố định), đồng thời `wtm web` cung cấp giao diện trình duyệt cục bộ tùy chọn 100% offline không tăng dung lượng dịch vụ.
 
 ## Giới hạn Trung thực & Phạm vi Kiểm chứng
 
@@ -120,10 +126,19 @@ Thử nghiệm thực tế đúng đề bài Project 14: biên dịch song song 
 4. **Phạm vi Composition BFS & tiêm lỗi kernel thật**: Composition BFS duyệt trong độ sâu hữu hạn `depth <= 8` trên 3 hồ sơ chính sách cố định (`246` trạng thái / `4,577` chuyển tiếp) và không thay thế kiểm thử tiêm lỗi kernel Win32 thật giữa chừng một batch gọi API cho `PartialRollbackFailed`.
 5. **Phạm vi soak 2×120 giây vs vận hành 24/7 thực tế**: Cả hai pha soak GPU-ON (`Svc+TUI` và `Svc+GUI`) chạy liên tục 120 giây ở Dry-Run kèm cú nổ tải 16 luồng (tổng handle dịch vụ dao động `+3` trong nửa đầu do worker threadpool `ntdll!TpWorkerFactory`, nửa sau `+0` và 0 rò toàn bộ handle ứng dụng `File/Process/Mutant/Key/PcwObject/ALPC/IoCompletion/Semaphore`); kiểm chứng ổn định 24 giờ+ ở chế độ Enforce thực tế vẫn cần chạy trường diễn riêng.
 
-## Cổng Xác minh Tất định & Cách chạy
+## Cài đặt Nhanh, Đóng gói & Cổng Xác minh Tất định
 
 ```powershell
-# 1. Cổng xác minh cục bộ (rustfmt --check + Clippy -D warnings + 68 tests + 246-state Composition BFS + 124-state FSM BFS + 5000-tick DST + Contracts + release-fast)
+# 0. Cài đặt nhanh 1 lệnh trên Windows (tải HTTPS + kiểm tra SHA-256 từ GitHub Releases, 0 VBScript)
+irm https://raw.githubusercontent.com/linhlinhlin/taskgov-rs/main/tools/install.ps1 | iex
+
+# Hoặc đóng gói bộ phát hành cục bộ (TaskGovSetup.exe + wtm.exe + SHA256SUMS.txt UTF-8 không BOM)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\package_release.ps1 -Profile release
+# Sau đó chạy bộ cài nhanh đồ họa không hộp kiểm trực tiếp từ dist\TaskGov-v0.3.0-win64\TaskGovSetup.exe
+# Hoặc gỡ cài đặt sạch mọi lúc:
+wtm uninstall
+
+# 1. Cổng xác minh cục bộ (rustfmt --check + Clippy -D warnings + 78 tests + 246-state Composition BFS + 124-state FSM BFS + 5000-tick DST + Contracts + release-fast)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify.ps1
 
 # 2. Chạy trọn bộ benchmark phần cứng 6 suite AB/BA (gồm Suite 6 thực tế cargo build + ffmpeg + Win32 HWND)
@@ -135,8 +150,8 @@ powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify_soak_ui_servi
 
 # 4. Chạy dịch vụ nền (console/SCM) + bộ ba giao diện Desktop GUI / Loopback Web / TUI + Session-1 Relay
 .\target\release-fast\wtm.exe service run --console
-.\target\release-fast\wtm.exe gui
-.\target\release-fast\wtm.exe web --bind 127.0.0.1:7842
+.\target\release-fast\wtm.exe gui --welcome
+.\target\release-fast\wtm.exe web --bind 127.0.0.1:7842 --welcome
 .\target\release-fast\wtm.exe tui
 .\target\release-fast\wtm.exe service relay
 

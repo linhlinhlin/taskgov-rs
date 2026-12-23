@@ -1,59 +1,88 @@
-//! Matte-obsidian + single-vermilion design tokens and interactive hit-test regions for `wtm gui`.
+//! Restraint-first matte-obsidian desktop palette, view enums, and hit-test regions for `wtm gui`.
 //!
-//! Follows a restrained monochrome hardware-console aesthetic inspired by dot-matrix instrumentation:
-//! quiet near-black canvas, matte rounded Bento cards with subtle `1px` hairlines, crisp off-white
-//! typography, and ONE focal vermilion accent reserved strictly for live signals, peaks, over-budget
-//! alerts, foreground focus, and active enforcement.
+//! Designed around quiet surfaces, minimal borders, sentence-case clarity, one filled primary
+//! action per view, and color reserved strictly for exceptions and active protection.
 
 use taskgov_sys::Rgb;
 
-pub(super) const BG_CANVAS: Rgb = Rgb(11, 11, 13);
-pub(super) const BG_CARD: Rgb = Rgb(20, 20, 23);
-pub(super) const BG_INSET: Rgb = Rgb(27, 27, 32);
-pub(super) const BG_ROW_SELECTED: Rgb = Rgb(32, 32, 38);
-pub(super) const BORDER_HAIR: Rgb = Rgb(39, 39, 46);
-pub(super) const BORDER_STRONG: Rgb = Rgb(66, 66, 76);
-
-pub(super) const DOT_OFF: Rgb = Rgb(38, 38, 45);
-pub(super) const DOT_DIM: Rgb = Rgb(92, 92, 104);
-pub(super) const DOT_MID: Rgb = Rgb(154, 154, 166);
-pub(super) const DOT_ON: Rgb = Rgb(236, 236, 241);
+pub(super) const BG_CANVAS: Rgb = Rgb(14, 14, 17);
+pub(super) const BG_SIDEBAR: Rgb = Rgb(18, 18, 22);
+pub(super) const BG_SURFACE: Rgb = Rgb(22, 22, 27);
+pub(super) const BG_ELEVATED: Rgb = Rgb(29, 29, 36);
+pub(super) const BORDER_HAIR: Rgb = Rgb(37, 37, 45);
+pub(super) const BORDER_STRONG: Rgb = Rgb(58, 58, 70);
 
 pub(super) const INK_PRIMARY: Rgb = Rgb(242, 242, 245);
-pub(super) const INK_SECONDARY: Rgb = Rgb(178, 178, 188);
-pub(super) const INK_MUTED: Rgb = Rgb(124, 124, 136);
-pub(super) const INK_ON_ACCENT: Rgb = Rgb(255, 255, 255);
+pub(super) const INK_SECONDARY: Rgb = Rgb(168, 168, 179);
+pub(super) const INK_MUTED: Rgb = Rgb(118, 118, 130);
 
-pub(super) const SIGNAL_RED: Rgb = Rgb(240, 68, 56);
-pub(super) const SIGNAL_RED_SOFT: Rgb = Rgb(96, 30, 27);
-pub(super) const SIGNAL_RED_PEAK: Rgb = Rgb(255, 96, 82);
+pub(super) const PRIMARY_BG: Rgb = Rgb(242, 242, 245);
+pub(super) const PRIMARY_INK: Rgb = Rgb(14, 14, 17);
 
+pub(super) const SIGNAL_RED: Rgb = Rgb(229, 72, 55);
+pub(super) const SIGNAL_RED_BG: Rgb = Rgb(52, 23, 21);
+pub(super) const SIGNAL_RED_INK: Rgb = Rgb(255, 255, 255);
+pub(super) const SIGNAL_OK: Rgb = Rgb(76, 175, 116);
+pub(super) const SIGNAL_OK_BG: Rgb = Rgb(20, 42, 30);
+
+/// Primary desktop navigation section shown in `wtm gui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum GuiSort {
-    Cpu,
-    Memory,
-    Handles,
-    Pid,
+pub enum GuiView {
+    Processes,
+    Performance,
+    Activity,
+    Diagnostics,
 }
 
-impl GuiSort {
+impl GuiView {
+    pub(super) const ALL: [Self; 4] = [
+        Self::Processes,
+        Self::Performance,
+        Self::Activity,
+        Self::Diagnostics,
+    ];
+
     pub(super) const fn label(self) -> &'static str {
         match self {
-            Self::Cpu => "CPU",
-            Self::Memory => "RSS",
-            Self::Handles => "HND",
-            Self::Pid => "PID",
+            Self::Processes => "Processes",
+            Self::Performance => "Performance",
+            Self::Activity => "Activity",
+            Self::Diagnostics => "Diagnostics",
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GuiSort {
+    Cpu,
+    Memory,
+    DiskIo,
+    Pid,
+    Name,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum WelcomeStage {
+    Intro,
+    Setup,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HitTarget {
+    SelectView(GuiView),
     ToggleMode,
     RestoreAll,
     TogglePause,
+    OpenWelcome,
     SortBy(GuiSort),
     SelectProcessRow(usize),
+    CloseInspector,
+    ToggleShowMore,
+    WelcomeNext,
+    WelcomeBack,
+    WelcomeSkip,
+    WelcomeFinish,
+    WelcomeToggleMode,
 }
 
 #[derive(Debug, Clone, Copy)]

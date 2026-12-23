@@ -93,6 +93,29 @@ fn workspace_crate_dependency_dag_and_unsafe_isolation_hold() {
         );
     }
 
+    // Verify `taskgov-setup` keeps installer & PowerShell helpers safe and avoids core/policy bloat.
+    let setup_toml = fs::read_to_string(root.join("crates/taskgov-setup/Cargo.toml")).unwrap();
+    for forbidden in [
+        "taskgov-core",
+        "taskgov-policy",
+        "taskgov-cli",
+        "serde",
+        "clap",
+    ] {
+        assert!(
+            !setup_toml.contains(forbidden),
+            "taskgov-setup must stay lean and not depend on `{forbidden}`"
+        );
+    }
+    let setup_main = fs::read_to_string(root.join("crates/taskgov-setup/src/main.rs"))
+        .unwrap()
+        .replace("\r\n", "\n");
+    assert!(
+        setup_main.contains("#[forbid(unsafe_code)]\nmod installer;")
+            && setup_main.contains("#[forbid(unsafe_code)]\nmod ps_helpers;"),
+        "taskgov-setup/src/main.rs must enforce #[forbid(unsafe_code)] on installer and ps_helpers"
+    );
+
     // Anti-God-file LOC gate: every `.rs` source file across all crates must remain <= 900 LOC.
     let mut violations = Vec::new();
     check_rs_loc_recursive(&root.join("crates"), 900, &mut violations);

@@ -28,8 +28,8 @@ cargo $Toolchain test --workspace -- --nocapture
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 
 if (-not $SkipReleaseBuild) {
-    Write-Host "[5/5] Building release-fast binary (wtm)..." -ForegroundColor Cyan
-    cargo $Toolchain build --profile release-fast --bin wtm
+    Write-Host "[5/5] Building release-fast binaries (wtm + TaskGovSetup)..." -ForegroundColor Cyan
+    cargo $Toolchain build --profile release-fast --bin wtm --bin TaskGovSetup
     if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
 }
 

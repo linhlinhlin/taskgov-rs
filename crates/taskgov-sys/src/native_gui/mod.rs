@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use windows_sys::Win32::Foundation::{
     GetLastError, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
+use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, GetDC, SelectObject, ValidateRect,
     FF_MODERN, FF_SWISS, FIXED_PITCH, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HGDIOBJ, SRCCOPY,
@@ -31,8 +32,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use self::gdi::{
-    create_gdi_font, paint_draw_ops, write_dib_bmp, FontSet, OwnedBitmap, OwnedMemDc,
-    SelectedGdiObj, WindowDc,
+    create_gdi_font, paint_draw_ops, prewarm_font_set, write_dib_bmp, FontSet, OwnedBitmap,
+    OwnedMemDc, SelectedGdiObj, WindowDc,
 };
 use crate::{SysError, SysResult};
 
@@ -59,6 +60,7 @@ pub enum FontTier {
     Small,
     Body,
     Title,
+    Hero,
 }
 
 /// High-level user input event emitted by [`NativeWindow::poll_events`].
@@ -130,6 +132,7 @@ pub enum DrawOp {
         mono: bool,
         size: FontTier,
         align_right: bool,
+        align_center: bool,
     },
 }
 
@@ -293,6 +296,23 @@ impl NativeWindow {
         }));
         unsafe {
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, state_ptr as isize);
+            // Apply native Windows 11 dark titlebar & obsidian caption color (ignored safely on older builds).
+            const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+            const DWMWA_CAPTION_COLOR: u32 = 35;
+            let dark: i32 = 1;
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark as *const i32).cast(),
+                core::mem::size_of::<i32>() as u32,
+            );
+            let cap_color: COLORREF = Rgb(14, 14, 17).to_colorref();
+            let _ = DwmSetWindowAttribute(
+                hwnd,
+                DWMWA_CAPTION_COLOR,
+                (&cap_color as *const COLORREF).cast(),
+                core::mem::size_of::<COLORREF>() as u32,
+            );
             if visible {
                 let _ = ShowWindow(hwnd, SW_SHOW);
             }
@@ -301,13 +321,19 @@ impl NativeWindow {
         let ui_pitch = (VARIABLE_PITCH as u32) | (FF_SWISS as u32);
         let mono_pitch = (FIXED_PITCH as u32) | (FF_MODERN as u32);
         let fonts = FontSet {
-            ui_small: create_gdi_font(-11, FW_SEMIBOLD as i32, ui_pitch, "Segoe UI"),
-            ui_body: create_gdi_font(-13, FW_NORMAL as i32, ui_pitch, "Segoe UI"),
-            ui_bold: create_gdi_font(-13, FW_SEMIBOLD as i32, ui_pitch, "Segoe UI"),
-            ui_title: create_gdi_font(-16, FW_BOLD as i32, ui_pitch, "Segoe UI"),
-            mono_small: create_gdi_font(-11, FW_NORMAL as i32, mono_pitch, "Consolas"),
-            mono_body: create_gdi_font(-12, FW_NORMAL as i32, mono_pitch, "Consolas"),
+            ui_small: create_gdi_font(-12, FW_NORMAL as i32, ui_pitch, "Segoe UI"),
+            ui_small_bold: create_gdi_font(-12, FW_SEMIBOLD as i32, ui_pitch, "Segoe UI"),
+            ui_body: create_gdi_font(-14, FW_NORMAL as i32, ui_pitch, "Segoe UI"),
+            ui_bold: create_gdi_font(-14, FW_SEMIBOLD as i32, ui_pitch, "Segoe UI"),
+            ui_title: create_gdi_font(-19, FW_SEMIBOLD as i32, ui_pitch, "Segoe UI"),
+            ui_hero: create_gdi_font(-26, FW_BOLD as i32, ui_pitch, "Segoe UI"),
+            mono_small: create_gdi_font(-12, FW_NORMAL as i32, mono_pitch, "Consolas"),
+            mono_body: create_gdi_font(-13, FW_NORMAL as i32, mono_pitch, "Consolas"),
+            mono_title: create_gdi_font(-20, FW_BOLD as i32, mono_pitch, "Consolas"),
         };
+        // Pre-warm all cached fonts once so Windows GDI font realization happens before tick 0
+        // rather than triggering a 1-time lazy +1 GDI cache entry mid-soak.
+        prewarm_font_set(hwnd, &fonts);
 
         Ok(Self {
             hwnd,
@@ -494,9 +520,12 @@ mod tests {
                 mono: true,
                 size: FontTier::Small,
                 align_right: false,
+                align_center: false,
             },
         ];
 
+        win.render_ops(&ops).expect("warmup 1");
+        win.render_ops(&ops).expect("warmup 2");
         win.render_ops(&ops).expect("warmup 1");
         win.render_ops(&ops).expect("warmup 2");
         let gdi_before = current_gdi_object_count();

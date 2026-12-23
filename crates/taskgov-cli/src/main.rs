@@ -12,6 +12,7 @@ mod mcp;
 mod service_host;
 mod service_ipc;
 mod tui;
+mod uninstall;
 mod web;
 
 use clap::Parser;

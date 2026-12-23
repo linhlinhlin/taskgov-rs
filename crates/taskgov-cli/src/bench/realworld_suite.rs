@@ -511,6 +511,7 @@ fn run_single_realworld_run(
                     mono: false,
                     size: FontTier::Body,
                     align_right: false,
+                    align_center: false,
                 },
             ];
             if win.render_ops(&ops).is_err() {
