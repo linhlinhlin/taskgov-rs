@@ -205,6 +205,27 @@ impl GovernorRuntime {
         snapshot: Option<&SystemSnapshot>,
         now_ms: u64,
     ) -> ManualActionResult {
+        if action != ManualActionKind::Restore {
+            if let Some(proc) =
+                snapshot.and_then(|s| s.processes.iter().find(|p| p.identity.pid == pid))
+            {
+                if let Err((code, detail)) = check_manual_target_safety(
+                    pid,
+                    std::process::id(),
+                    &proc.name,
+                    proc.base_priority,
+                ) {
+                    return ManualActionResult::fail(
+                        pid,
+                        proc.name.clone(),
+                        action,
+                        code,
+                        detail,
+                        self.manual_restraints.contains_key(&proc.identity),
+                    );
+                }
+            }
+        }
         if let Some(exp_ct) = expected_creation_time_100ns {
             if exp_ct <= 0 {
                 return ManualActionResult::fail(

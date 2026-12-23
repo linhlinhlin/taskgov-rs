@@ -603,6 +603,7 @@ fn route_request(
                 return;
             };
             let expected_ct = match parsed.as_ref().and_then(|v| v.get("creation_time_str")) {
+                None | Some(Value::Null) => None,
                 Some(Value::String(s)) if !s.trim().is_empty() => match s.trim().parse::<i64>() {
                     Ok(ct) => Some(ct),
                     Err(_) => {
@@ -614,7 +615,14 @@ fn route_request(
                         return;
                     }
                 },
-                _ => None,
+                Some(_) => {
+                    let bytes = serde_json::to_vec(
+                        &json!({"ok": false, "code": "identity_mismatch", "error": "creation_time_str must be a non-empty integer string"}),
+                    )
+                    .unwrap_or_default();
+                    write_http_response(stream, 400, "Bad Request", "application/json", &bytes);
+                    return;
+                }
             };
             let val = backend.process_action(pid, expected_ct, action);
             let bytes = serde_json::to_vec(&val).unwrap_or_default();

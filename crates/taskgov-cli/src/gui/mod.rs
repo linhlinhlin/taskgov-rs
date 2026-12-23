@@ -15,6 +15,7 @@ mod inspector;
 mod palette;
 mod processes;
 mod runner;
+mod sidebar;
 mod spring;
 mod state;
 mod theme;
@@ -113,6 +114,7 @@ struct GuiApp {
     inspector_handles: Option<(u32, Option<HandleSummary>)>,
     inspector_cpu_history: VecDeque<f64>,
     overlay: GuiOverlay,
+    sidebar_collapsed: bool,
     show_all_rows: bool,
     paused: bool,
     prefs: UiPrefs,
@@ -197,6 +199,7 @@ impl GuiApp {
                     inspector_handles: None,
                     inspector_cpu_history: VecDeque::with_capacity(INSPECTOR_SPARK_CAP),
                     overlay,
+                    sidebar_collapsed: false,
                     show_all_rows: false,
                     paused: false,
                     prefs,
@@ -268,6 +271,7 @@ impl GuiApp {
                 inspector_handles: None,
                 inspector_cpu_history: VecDeque::with_capacity(INSPECTOR_SPARK_CAP),
                 overlay,
+                sidebar_collapsed: false,
                 show_all_rows: false,
                 paused: false,
                 prefs,
@@ -740,11 +744,19 @@ impl GuiApp {
             }
             return false;
         };
-        if !matches!(hit.target, HitTarget::FocusSearch | HitTarget::ClearSearch) {
+        if !matches!(
+            hit.target,
+            HitTarget::FocusSearch | HitTarget::ClearSearch | HitTarget::SidebarQuickSearch
+        ) {
             self.search_focused = false;
         }
         match hit.target {
             HitTarget::SelectView(v) => self.select_view(v),
+            HitTarget::ToggleSidebar => self.sidebar_collapsed = !self.sidebar_collapsed,
+            HitTarget::SidebarQuickSearch => {
+                self.select_view(GuiView::Processes);
+                self.search_focused = true;
+            }
             HitTarget::ToggleMode => self.toggle_mode(),
             HitTarget::RestoreAll => self.restore_all(),
             HitTarget::ToggleTheme => self.toggle_theme(),

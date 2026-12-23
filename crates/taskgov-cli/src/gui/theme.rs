@@ -29,22 +29,18 @@ impl GuiView {
         Self::Diagnostics,
     ];
 
-    #[inline]
-    pub(super) const fn index(self) -> usize {
-        match self {
-            Self::Processes => 0,
-            Self::Performance => 1,
-            Self::Analytics => 2,
-            Self::Activity => 3,
-            Self::Ports => 4,
-            Self::Diagnostics => 5,
-        }
-    }
-
     /// Exact vertical pixel origin of the sidebar navigation pill for spring target tracking.
+    /// Accounts for the two studio section headings (`Monitor`: 0..2, `System`: 3..5).
     #[inline]
     pub(super) const fn nav_pill_y(self) -> f64 {
-        70.0 + (self.index() as f64) * 36.0
+        match self {
+            Self::Processes => 124.0,
+            Self::Performance => 160.0,
+            Self::Analytics => 196.0,
+            Self::Activity => 262.0,
+            Self::Ports => 298.0,
+            Self::Diagnostics => 334.0,
+        }
     }
 }
 
@@ -116,6 +112,8 @@ impl GuiOverlay {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HitTarget {
     SelectView(GuiView),
+    ToggleSidebar,
+    SidebarQuickSearch,
     ToggleMode,
     RestoreAll,
     TogglePause,

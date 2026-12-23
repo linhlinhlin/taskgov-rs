@@ -283,3 +283,78 @@ pub(super) fn draw_search_icon(ops: &mut Vec<DrawOp>, x: i32, y: i32, color: Rgb
         width: 1.4,
     });
 }
+
+/// Draws a crisp 14×14 Linear/Radix panel-left sidebar collapse toggle icon.
+pub(super) fn draw_sidebar_toggle_icon(ops: &mut Vec<DrawOp>, x: i32, y: i32, color: Rgb) {
+    ops.push(DrawOp::RoundRect {
+        x,
+        y: y + 1,
+        w: 14,
+        h: 12,
+        radius: 3,
+        fill: None,
+        stroke: Some(color),
+    });
+    ops.push(DrawOp::Line {
+        x1: x + 5,
+        y1: y + 2,
+        x2: x + 5,
+        y2: y + 12,
+        color,
+    });
+}
+
+/// Draws a minimal 12×12 anti-aliased help-circle icon (`?`) for the sidebar utility row.
+pub(super) fn draw_help_icon(ops: &mut Vec<DrawOp>, x: i32, y: i32, color: Rgb) {
+    let cx = x as f32 + 6.0;
+    let cy = y as f32 + 6.0;
+    ops.push(DrawOp::CircleAa {
+        cx,
+        cy,
+        r: 5.2,
+        fill: None,
+        stroke: Some(color),
+        stroke_w: 1.25,
+    });
+    ops.push(DrawOp::PolylineAa {
+        points: vec![
+            (cx - 1.5, cy - 1.6),
+            (cx - 0.8, cy - 2.6),
+            (cx + 0.8, cy - 2.6),
+            (cx + 1.5, cy - 1.5),
+            (cx, cy - 0.1),
+            (cx, cy + 1.1),
+        ],
+        color,
+        width: 1.2,
+    });
+    ops.push(DrawOp::CircleAa {
+        cx,
+        cy: cy + 3.0,
+        r: 0.85,
+        fill: Some(color),
+        stroke: None,
+        stroke_w: 1.0,
+    });
+}
+
+/// Draws a clean 12×12 anti-aliased 4-point pulse star for the Governor Pulse sidebar card.
+pub(super) fn draw_pulse_star_icon(ops: &mut Vec<DrawOp>, x: i32, y: i32, color: Rgb) {
+    let cx = x as f32 + 6.0;
+    let cy = y as f32 + 6.0;
+    ops.push(DrawOp::PolylineAa {
+        points: vec![
+            (cx, cy - 5.0),
+            (cx + 1.4, cy - 1.4),
+            (cx + 5.0, cy),
+            (cx + 1.4, cy + 1.4),
+            (cx, cy + 5.0),
+            (cx - 1.4, cy + 1.4),
+            (cx - 5.0, cy),
+            (cx - 1.4, cy - 1.4),
+            (cx, cy - 5.0),
+        ],
+        color,
+        width: 1.15,
+    });
+}

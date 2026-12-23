@@ -383,20 +383,22 @@ impl GuiApp {
         let drawer_h = if inspected_proc.is_some() { 188 } else { 0 };
         let tbl_h = (h - (tbl_y - y) - drawer_h - if drawer_h > 0 { 10 } else { 0 }).max(140);
 
-        let col_chev_w = 20;
-        let col_status_w = 100;
-        let col_disk_w = 90;
-        let col_mem_w = 88;
-        let col_cpu_w = 72;
-        let col_pid_w = 64;
+        let compact = w < 680;
+        let gap = if compact { 8 } else { 10 };
+        let col_chev_w = 18;
+        let col_status_w = if compact { 90 } else { 100 };
+        let col_disk_w = if compact { 78 } else { 90 };
+        let col_mem_w = if compact { 78 } else { 88 };
+        let col_cpu_w = if compact { 64 } else { 72 };
+        let col_pid_w = if compact { 56 } else { 64 };
         let col_chev_x = x + w - col_chev_w;
-        let col_status_x = col_chev_x - 8 - col_status_w;
-        let col_disk_x = col_status_x - 10 - col_disk_w;
-        let col_mem_x = col_disk_x - 10 - col_mem_w;
-        let col_cpu_x = col_mem_x - 10 - col_cpu_w;
-        let col_pid_x = col_cpu_x - 10 - col_pid_w;
+        let col_status_x = col_chev_x - if compact { 6 } else { 8 } - col_status_w;
+        let col_disk_x = col_status_x - gap - col_disk_w;
+        let col_mem_x = col_disk_x - gap - col_mem_w;
+        let col_cpu_x = col_mem_x - gap - col_cpu_w;
+        let col_pid_x = col_cpu_x - gap - col_pid_w;
         let col_name_x = x + 10;
-        let col_name_w = (col_pid_x - 12 - col_name_x).max(140);
+        let col_name_w = (col_pid_x - 10 - col_name_x).max(0);
 
         let hdrs: [(i32, i32, &str, Option<GuiSort>, bool); 6] = [
             (
@@ -536,7 +538,8 @@ impl GuiApp {
                 target,
             });
 
-            let indent_px = (row.indent as i32) * 16;
+            let indent_step = if compact { 12 } else { 16 };
+            let indent_px = (row.indent as i32) * indent_step;
             if row.indent > 0 {
                 let gx = col_name_x + indent_px - 8;
                 ops.push(DrawOp::Line {
@@ -574,7 +577,7 @@ impl GuiApp {
             });
             cur_x += 22;
 
-            let label_w = (col_pid_x - 10 - cur_x).max(60);
+            let label_w = (col_pid_x - 8 - cur_x).max(0);
             let display_title = if row.is_group {
                 format!("{} ({})", truncate_str(&row.friendly_name, 26), row.count)
             } else if row.friendly_name.eq_ignore_ascii_case(&row.exe_name) || row.indent > 0 {

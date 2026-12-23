@@ -90,12 +90,13 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                             should_redraw = true;
                             break_to_rebuild_hits = true;
                         }
-                    } else if ch == '/'
-                        && !app.overlay.is_welcome()
-                        && app.active_view == GuiView::Processes
-                    {
+                    } else if ch == '/' && !app.overlay.is_welcome() {
+                        if app.active_view != GuiView::Processes {
+                            app.select_view(GuiView::Processes);
+                        }
                         app.search_focused = true;
                         should_redraw = true;
+                        break_to_rebuild_hits = true;
                     }
                 }
                 GuiEvent::Backspace if app.search_focused => {

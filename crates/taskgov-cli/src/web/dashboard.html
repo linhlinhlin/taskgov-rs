@@ -131,45 +131,53 @@ html, body {
 }
 .ico-sm { width: 14px; height: 14px; }
 
-/* Persistent desktop shell */
+/* Persistent desktop shell (Linear / Radix studio sidebar + collapsible 64px icon rail) */
 .app-shell {
   display: grid;
-  grid-template-columns: 224px minmax(0, 1fr);
+  grid-template-columns: 236px minmax(0, 1fr);
   min-height: 100dvh;
+  transition: grid-template-columns 180ms cubic-bezier(0.22, 1, 0.36, 1);
+}
+.app-shell[data-collapsed="true"] {
+  grid-template-columns: 64px minmax(0, 1fr);
 }
 
-/* Pure Linear / Fluent 2 tonal sidebar — zero vertical 3D border seam */
+/* Pure Linear / Radix tonal sidebar — zero vertical 3D border seam */
 .sidebar {
   background: var(--sidebar);
-  padding: 18px 12px 16px;
+  padding: 14px 12px 12px;
   display: flex;
   flex-direction: column;
-  gap: 18px;
+  gap: 12px;
   position: sticky;
   top: 0;
   height: 100dvh;
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+.brand-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 2px 4px;
 }
 
 .brand {
   display: flex;
   align-items: center;
-  gap: 10px;
-  padding: 2px 6px;
-}
-
-.brand-meta {
-  display: flex;
-  flex-direction: column;
-  gap: 1px;
+  gap: 9px;
   min-width: 0;
 }
 
 .brand-name {
-  font-size: 16px;
+  font-size: 15px;
   font-weight: 600;
   line-height: 1.15;
   color: var(--ink);
   letter-spacing: -0.018em;
+  white-space: nowrap;
 }
 
 .brand-lab {
@@ -179,6 +187,213 @@ html, body {
   color: var(--ink-muted);
   letter-spacing: 0.01em;
 }
+
+.sidebar-toggle {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  width: 28px;
+  height: 28px;
+  border-radius: 7px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  cursor: pointer;
+  flex-shrink: 0;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.sidebar-toggle:hover { background: var(--hover); color: var(--ink); }
+.sidebar-toggle:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.sidebar-search {
+  appearance: none;
+  width: 100%;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 6px 8px 6px 10px;
+  border-radius: 8px;
+  border: 1px solid var(--hair-subtle);
+  background: var(--bg);
+  color: var(--ink-muted);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  cursor: pointer;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease;
+}
+.sidebar-search:hover { background: var(--hover); color: var(--ink-2); }
+.sidebar-search:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+.sidebar-search-left { display: inline-flex; align-items: center; gap: 8px; min-width: 0; }
+.kbd-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  line-height: 1;
+  padding: 3px 6px;
+  border-radius: 5px;
+  background: var(--surface-2);
+  border: 1px solid var(--hair-subtle);
+  color: var(--ink-muted);
+}
+
+.nav-section {
+  font-size: 11px;
+  font-weight: 500;
+  color: var(--ink-muted);
+  padding: 10px 10px 4px;
+  letter-spacing: 0.01em;
+  user-select: none;
+}
+.nav-section:first-of-type { padding-top: 2px; }
+.nav-divider-compact {
+  display: none;
+  height: 1px;
+  margin: 6px 8px;
+  background: var(--hair-subtle);
+}
+
+.pulse-card {
+  background: var(--surface);
+  border: 1px solid var(--hair-subtle);
+  border-radius: 10px;
+  padding: 11px 12px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.pulse-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.pulse-head .ico { color: var(--ink-muted); }
+.app-shell[data-enforcing="true"] .pulse-head .ico { color: var(--ok); }
+.pulse-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+.pulse-list li {
+  position: relative;
+  padding-left: 12px;
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-variant-numeric: tabular-nums;
+  color: var(--ink-2);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pulse-list li::before {
+  content: "";
+  position: absolute;
+  left: 2px;
+  top: 6px;
+  width: 4px;
+  height: 4px;
+  border-radius: 50%;
+  background: var(--ink-muted);
+}
+
+.sidebar-util-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 13px;
+  padding: 6px 10px;
+  border-radius: 7px;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.sidebar-util-btn:hover { background: var(--hover); color: var(--ink); }
+.sidebar-util-btn .ico { color: var(--ink-muted); }
+.sidebar-util-btn:hover .ico { color: var(--ink); }
+.sidebar-util-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+.lab-dock {
+  background: var(--surface);
+  border: 1px solid var(--hair-subtle);
+  border-radius: 10px;
+  padding: 8px 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+.lab-dock-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.lab-dock-title {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--ink);
+}
+.lab-dock-mode {
+  font-size: 11px;
+  color: var(--ink-muted);
+}
+.lab-dock-actions {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 4px;
+}
+.dock-pill {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-2);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 6px;
+  border-radius: 6px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease;
+}
+.dock-pill:hover { background: var(--hover); color: var(--ink); }
+.dock-pill:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+
+/* Collapsed 64px icon-only studio rail */
+.app-shell[data-collapsed="true"] .sidebar { padding: 14px 10px 12px; align-items: stretch; }
+.app-shell[data-collapsed="true"] .brand-name,
+.app-shell[data-collapsed="true"] .sidebar-search-txt,
+.app-shell[data-collapsed="true"] .kbd-pill,
+.app-shell[data-collapsed="true"] .nav-section,
+.app-shell[data-collapsed="true"] .nav-label,
+.app-shell[data-collapsed="true"] .nav-count,
+.app-shell[data-collapsed="true"] .pulse-card,
+.app-shell[data-collapsed="true"] .util-lbl,
+.app-shell[data-collapsed="true"] .lab-dock-head,
+.app-shell[data-collapsed="true"] #lbl-theme { display: none; }
+.app-shell[data-collapsed="true"] .brand-row { flex-direction: column; justify-content: center; gap: 6px; padding: 0; }
+.app-shell[data-collapsed="true"] .sidebar-search { justify-content: center; padding: 8px; }
+.app-shell[data-collapsed="true"] .nav-divider-compact { display: block; }
+.app-shell[data-collapsed="true"] .nav-item { justify-content: center; padding: 8px; }
+.app-shell[data-collapsed="true"] .sidebar-util-btn { justify-content: center; padding: 8px; }
+.app-shell[data-collapsed="true"] .lab-dock { padding: 4px; background: transparent; border-color: transparent; }
+.app-shell[data-collapsed="true"] .lab-dock-actions { grid-template-columns: 1fr; gap: 6px; }
+.app-shell[data-collapsed="true"] .dock-pill { padding: 7px 4px; }
 
 .wiii-mark {
   display: block;
@@ -228,27 +443,17 @@ dialog[data-paused="true"] .wiii-mark .neko-nap { display: inline; }
   flex: 1;
 }
 
-/* Closed-form spring sliding active-nav indicator pill */
+/* Closed-form spring sliding monochrome active-nav indicator pill (Linear / Radix clean tone) */
 .nav-indicator {
   position: absolute;
   top: 0;
   left: 0;
-  border-radius: var(--radius-sm);
+  border-radius: 8px;
   background: var(--surface-2);
   pointer-events: none;
   z-index: 0;
   opacity: 0;
   will-change: transform, width, height;
-}
-.nav-indicator::before {
-  content: "";
-  position: absolute;
-  left: 3px;
-  top: 8px;
-  bottom: 8px;
-  width: 3px;
-  border-radius: 2px;
-  background: var(--signal);
 }
 .nav-indicator[data-ready="true"] { opacity: 1; }
 
@@ -1215,20 +1420,21 @@ dialog[open]:where(:not([data-closing])) {
 .handle-fill[data-top="true"] { background: var(--ink); }
 
 @media (max-width: 840px) {
-  .app-shell { grid-template-columns: 1fr; }
+  .app-shell,
+  .app-shell[data-collapsed="true"] { grid-template-columns: 1fr; }
   .sidebar {
     position: static;
     height: auto;
     border-right: none;
-    border-bottom: 1px solid var(--hair);
+    border-bottom: 1px solid var(--hair-subtle);
     padding: 12px 16px;
     gap: 10px;
   }
+  .sidebar-toggle, .sidebar-search, .nav-section, .nav-divider-compact, .pulse-card { display: none !important; }
   .nav-list { flex-direction: row; flex-wrap: wrap; gap: 4px; }
-  .nav-indicator::before { left: 10px; right: 10px; top: auto; bottom: 2px; width: auto; height: 2px; }
-  .sidebar-foot { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; padding-top: 10px; }
-  .prefs-row { display: flex; gap: 6px; }
-  .btn-quiet { width: auto; }
+  .sidebar-foot { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; padding-top: 6px; }
+  .lab-dock { flex-direction: row; align-items: center; padding: 4px 8px; }
+  .lab-dock-actions { display: flex; gap: 4px; }
   .summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .charts-grid, .analytics-split { grid-template-columns: 1fr; }
   .diag-row { grid-template-columns: 1fr; gap: 3px; }
@@ -1238,85 +1444,120 @@ dialog[open]:where(:not([data-closing])) {
 </style>
 </head>
 <body>
-<div class="app-shell" id="app-shell" data-enforcing="false" data-paused="false">
+<div class="app-shell" id="app-shell" data-enforcing="false" data-paused="false" data-collapsed="false">
   <aside class="sidebar" aria-label="Primary navigation">
-    <div class="brand">
-      <svg class="wiii-mark" width="32" height="32" viewBox="0 0 256 256" aria-hidden="true">
-        <g transform="translate(10 48) scale(0.76)">
-          <path fill="var(--neko-tail-back)" d="M28 148C20 104 43 70 82 57c38-13 91-10 125 16 28 22 37 60 25 94-14 42-53 62-105 61-54-1-91-30-99-80Z"/>
-          <path fill="var(--neko-head)" stroke="var(--neko-head-stroke)" stroke-width="4" stroke-linejoin="round" d="M61 133c-7-22-6-53 1-77 5-18 18-25 34-15 21-11 49-14 76-8 10-18 28-18 37 1 10 21 12 52 4 78-8 26-36 42-72 43-36 1-70-7-80-22Z"/>
-          <path fill="var(--neko-tail-front)" d="M31 136c31 23 72 38 117 41 33 2 61-7 84-29 3 24-7 47-29 62-23 16-59 22-100 16-43-6-71-31-77-63-2-10 0-19 5-27Z"/>
-          <ellipse class="neko-eye" cx="111" cy="103" rx="10" ry="15" fill="var(--neko-eye)"/>
-          <ellipse class="neko-eye" cx="157" cy="100" rx="10" ry="15" fill="var(--neko-eye)"/>
-          <path class="neko-nap" d="M100 103 Q111 113 122 103" fill="none" stroke="var(--neko-eye)" stroke-width="6" stroke-linecap="round"/>
-          <path class="neko-nap" d="M146 100 Q157 110 168 100" fill="none" stroke="var(--neko-eye)" stroke-width="6" stroke-linecap="round"/>
-        </g>
-        <path d="M137.1 39.3 A112 112 0 0 1 221.9 151.9" fill="none" stroke="var(--neko-arc)" stroke-width="10" stroke-linecap="round"/>
-        <circle class="neko-node" cx="198.3" cy="79.0" r="14.5" fill="var(--neko-arc)"/>
-      </svg>
-      <div class="brand-meta">
+    <div class="brand-row" id="brand-row">
+      <div class="brand">
+        <svg class="wiii-mark" width="28" height="28" viewBox="0 0 256 256" aria-hidden="true">
+          <g transform="translate(10 48) scale(0.76)">
+            <path fill="var(--neko-tail-back)" d="M28 148C20 104 43 70 82 57c38-13 91-10 125 16 28 22 37 60 25 94-14 42-53 62-105 61-54-1-91-30-99-80Z"/>
+            <path fill="var(--neko-head)" stroke="var(--neko-head-stroke)" stroke-width="4" stroke-linejoin="round" d="M61 133c-7-22-6-53 1-77 5-18 18-25 34-15 21-11 49-14 76-8 10-18 28-18 37 1 10 21 12 52 4 78-8 26-36 42-72 43-36 1-70-7-80-22Z"/>
+            <path fill="var(--neko-tail-front)" d="M31 136c31 23 72 38 117 41 33 2 61-7 84-29 3 24-7 47-29 62-23 16-59 22-100 16-43-6-71-31-77-63-2-10 0-19 5-27Z"/>
+            <ellipse class="neko-eye" cx="111" cy="103" rx="10" ry="15" fill="var(--neko-eye)"/>
+            <ellipse class="neko-eye" cx="157" cy="100" rx="10" ry="15" fill="var(--neko-eye)"/>
+            <path class="neko-nap" d="M100 103 Q111 113 122 103" fill="none" stroke="var(--neko-eye)" stroke-width="6" stroke-linecap="round"/>
+            <path class="neko-nap" d="M146 100 Q157 110 168 100" fill="none" stroke="var(--neko-eye)" stroke-width="6" stroke-linecap="round"/>
+          </g>
+          <path d="M137.1 39.3 A112 112 0 0 1 221.9 151.9" fill="none" stroke="var(--neko-arc)" stroke-width="10" stroke-linecap="round"/>
+          <circle class="neko-node" cx="198.3" cy="79.0" r="14.5" fill="var(--neko-arc)"/>
+        </svg>
         <span class="brand-name">TaskGov</span>
-        <span class="brand-lab">The Wiii Lab</span>
       </div>
+      <button type="button" class="sidebar-toggle" id="btn-sidebar-collapse" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">
+        <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><rect x="2.2" y="3" width="13.6" height="12" rx="2.6"/><line x1="6.8" y1="3.4" x2="6.8" y2="14.6"/></svg>
+      </button>
     </div>
+
+    <button type="button" class="sidebar-search" id="btn-sidebar-search" aria-label="Quick search processes">
+      <span class="sidebar-search-left">
+        <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="5"/><line x1="12" y1="12" x2="15.5" y2="15.5"/></svg>
+        <span class="sidebar-search-txt" data-i18n="sidebar_search">Search...</span>
+      </span>
+      <kbd class="kbd-pill">/</kbd>
+    </button>
 
     <nav class="nav-list" id="nav-list">
       <span class="nav-indicator" id="nav-indicator" aria-hidden="true"></span>
-      <button type="button" class="nav-item" data-view="processes" aria-current="page">
+      <div class="nav-section" data-i18n="nav_section_monitor">Monitor</div>
+      <button type="button" class="nav-item" data-view="processes" aria-current="page" title="Processes">
         <span class="nav-item-main">
           <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="3.5" cy="4.5" r="1" fill="currentColor" stroke="none"/><line x1="7" y1="4.5" x2="15" y2="4.5"/><circle cx="3.5" cy="9" r="1" fill="currentColor" stroke="none"/><line x1="7" y1="9" x2="15" y2="9"/><circle cx="3.5" cy="13.5" r="1" fill="currentColor" stroke="none"/><line x1="7" y1="13.5" x2="15" y2="13.5"/></svg>
-          <span data-i18n="nav_processes">Processes</span>
+          <span class="nav-label" data-i18n="nav_processes">Processes</span>
         </span>
       </button>
-      <button type="button" class="nav-item" data-view="performance">
+      <button type="button" class="nav-item" data-view="performance" title="Performance">
         <span class="nav-item-main">
           <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><polyline points="2 10.5 5 10.5 7.2 4.5 10.5 13.5 12.8 8 16 8"/></svg>
-          <span data-i18n="nav_performance">Performance</span>
+          <span class="nav-label" data-i18n="nav_performance">Performance</span>
         </span>
       </button>
-      <button type="button" class="nav-item" data-view="analytics">
+      <button type="button" class="nav-item" data-view="analytics" title="Analytics">
         <span class="nav-item-main">
           <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><line x1="4" y1="14.5" x2="4" y2="9.5"/><line x1="9" y1="14.5" x2="9" y2="6.2"/><line x1="14" y1="14.5" x2="14" y2="3.5"/><line x1="2" y1="15" x2="16" y2="15"/></svg>
-          <span data-i18n="nav_analytics">Analytics</span>
+          <span class="nav-label" data-i18n="nav_analytics">Analytics</span>
         </span>
       </button>
-      <button type="button" class="nav-item" data-view="activity">
+
+      <div class="nav-divider-compact" aria-hidden="true"></div>
+      <div class="nav-section" data-i18n="nav_section_system">System</div>
+      <button type="button" class="nav-item" data-view="activity" title="Activity">
         <span class="nav-item-main">
           <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.2 14.5 4.4v4.4c0 3.3-2.3 5.8-5.5 7-3.2-1.2-5.5-3.7-5.5-7V4.4L9 2.2Z"/><polyline points="6.6 9.1 8.3 10.8 11.7 7.3"/></svg>
-          <span data-i18n="nav_activity">Activity</span>
+          <span class="nav-label" data-i18n="nav_activity">Activity</span>
         </span>
         <span class="nav-count" id="nav-activity-count"></span>
       </button>
-      <button type="button" class="nav-item" data-view="ports">
+      <button type="button" class="nav-item" data-view="ports" title="Ports">
         <span class="nav-item-main">
           <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="4" r="2"/><circle cx="4" cy="14" r="2"/><circle cx="14" cy="14" r="2"/><line x1="9" y1="6" x2="5.1" y2="12.2"/><line x1="9" y1="6" x2="12.9" y2="12.2"/></svg>
-          <span data-i18n="nav_ports">Ports</span>
+          <span class="nav-label" data-i18n="nav_ports">Ports</span>
         </span>
       </button>
-      <button type="button" class="nav-item" data-view="diagnostics">
+      <button type="button" class="nav-item" data-view="diagnostics" title="Diagnostics">
         <span class="nav-item-main">
           <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5"/><circle cx="9" cy="9" r="1.6" fill="currentColor" stroke="none"/><line x1="9" y1="9" x2="13" y2="5.2"/></svg>
-          <span data-i18n="nav_diagnostics">Diagnostics</span>
+          <span class="nav-label" data-i18n="nav_diagnostics">Diagnostics</span>
         </span>
       </button>
     </nav>
 
     <div class="sidebar-foot">
-      <div class="conn-status" id="conn-status" data-state="connecting">
-        <span class="conn-dot" aria-hidden="true"></span>
-        <span id="conn-status-text" data-i18n="conn_connecting">Connecting…</span>
+      <div class="pulse-card" id="sidebar-pulse-card" aria-label="Live governor pulse">
+        <div class="pulse-head">
+          <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.5 10.6 7.4 15.5 9 10.6 10.6 9 15.5 7.4 10.6 2.5 9 7.4 7.4Z"/></svg>
+          <span data-i18n="sidebar_pulse_title">Governor Pulse</span>
+        </div>
+        <ul class="pulse-list">
+          <li id="pulse-latency">—</li>
+          <li id="pulse-restraints">—</li>
+          <li id="pulse-footprint">—</li>
+        </ul>
       </div>
-      <div class="prefs-row">
-        <button type="button" class="btn btn-quiet" id="btn-theme" aria-label="Toggle color theme">
-          <svg class="ico ico-sm" id="ico-theme" viewBox="0 0 18 18" aria-hidden="true"></svg>
-          <span id="lbl-theme">Light</span>
-        </button>
-        <button type="button" class="btn btn-quiet" id="btn-lang" aria-label="Switch language">
-          <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5"/><ellipse cx="9" cy="9" rx="3" ry="6.5"/><line x1="2.5" y1="9" x2="15.5" y2="9"/></svg>
-          <span id="lbl-lang">EN</span>
-        </button>
+
+      <button type="button" class="sidebar-util-btn" id="btn-open-welcome" title="Welcome guide">
+        <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5"/><path d="M7.2 7.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.4-1.8 2.6"/><circle cx="9" cy="13.2" r="0.7" fill="currentColor" stroke="none"/></svg>
+        <span class="util-lbl" data-i18n="welcome_guide">Welcome guide</span>
+      </button>
+
+      <div class="lab-dock" id="conn-status" data-state="connecting">
+        <div class="lab-dock-head">
+          <span class="lab-dock-title">
+            <span class="conn-dot" aria-hidden="true"></span>
+            <span>The Wiii Lab</span>
+          </span>
+          <span class="lab-dock-mode" id="conn-status-text" data-i18n="conn_connecting">Connecting…</span>
+        </div>
+        <div class="lab-dock-actions">
+          <button type="button" class="dock-pill" id="btn-theme" aria-label="Toggle color theme" title="Toggle theme">
+            <svg class="ico ico-sm" id="ico-theme" viewBox="0 0 18 18" aria-hidden="true"></svg>
+            <span id="lbl-theme">Light</span>
+          </button>
+          <button type="button" class="dock-pill" id="btn-lang" aria-label="Switch language" title="Switch language">
+            <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5"/><ellipse cx="9" cy="9" rx="3" ry="6.5"/><line x1="2.5" y1="9" x2="15.5" y2="9"/></svg>
+            <span id="lbl-lang">EN</span>
+          </button>
+        </div>
       </div>
-      <button type="button" class="btn btn-quiet" id="btn-open-welcome" data-i18n="welcome_guide">Welcome guide</button>
     </div>
   </aside>
 
@@ -1816,6 +2057,14 @@ dialog[open]:where(:not([data-closing])) {
 
   const DICT = {
     vi: {
+      nav_section_monitor: 'Giám sát', nav_section_system: 'Hệ thống',
+      sidebar_search: 'Tìm nhanh...', sidebar_pulse_title: 'Nhịp điều phối',
+      sidebar_svc_short: 'Dịch vụ 24/7', sidebar_local_short: 'Độc lập',
+      sidebar_collapse: 'Thu gọn thanh bên', sidebar_expand: 'Mở rộng thanh bên',
+      sidebar_toggle_theme: 'Đổi giao diện Sáng / Tối', sidebar_switch_lang: 'Chuyển ngôn ngữ Việt / Anh',
+      pulse_lat: (q, b) => `Độ trễ q̂: ${q} / ${b} ms`,
+      pulse_mode: (en, n) => `${en ? 'Bảo vệ' : 'Quan sát'} · ${n} kìm hãm`,
+      pulse_foot: (m, p) => `Web ${m} MiB · ${p} tác vụ`,
       nav_processes: 'Tiến trình', nav_performance: 'Hiệu năng', nav_analytics: 'Thống kê',
       nav_activity: 'Hoạt động', nav_ports: 'Cổng mạng', nav_diagnostics: 'Chẩn đoán',
       conn_connecting: 'Đang kết nối…', conn_service: 'Dịch vụ nền đang chạy',
@@ -1907,6 +2156,14 @@ dialog[open]:where(:not([data-closing])) {
       sorted_by: (col, dir) => `Đã sắp xếp theo ${col} (${dir === 'ascending' ? 'tăng dần' : 'giảm dần'})`,
     },
     en: {
+      nav_section_monitor: 'Monitor', nav_section_system: 'System',
+      sidebar_search: 'Search...', sidebar_pulse_title: 'Governor Pulse',
+      sidebar_svc_short: '24/7 Service', sidebar_local_short: 'Standalone',
+      sidebar_collapse: 'Collapse sidebar', sidebar_expand: 'Expand sidebar',
+      sidebar_toggle_theme: 'Toggle color theme', sidebar_switch_lang: 'Switch language',
+      pulse_lat: (q, b) => `Latency q̂: ${q} / ${b} ms`,
+      pulse_mode: (en, n) => `${en ? 'Protect' : 'Observe'} · ${n} restrained`,
+      pulse_foot: (m, p) => `Web ${m} MiB · ${p} procs`,
       nav_processes: 'Processes', nav_performance: 'Performance', nav_analytics: 'Analytics',
       nav_activity: 'Activity', nav_ports: 'Ports', nav_diagnostics: 'Diagnostics',
       conn_connecting: 'Connecting…', conn_service: 'Background service',
@@ -2191,6 +2448,22 @@ dialog[open]:where(:not([data-closing])) {
     renderPauseIcon($('ico-pause'), store.paused);
     $('btn-ports-listen').textContent = store.portsListeningOnly ? d.listening_only : d.all_endpoints;
     $('view-title').textContent = d[`nav_${store.view}`] || d.nav_processes;
+    for (const btn of document.querySelectorAll('.nav-item[data-view]')) {
+      const lbl = d[`nav_${btn.dataset.view}`];
+      if (lbl) btn.title = lbl;
+    }
+    const isCollapsed = $('app-shell').dataset.collapsed === 'true';
+    const colLbl = isCollapsed ? d.sidebar_expand : d.sidebar_collapse;
+    $('btn-sidebar-collapse').title = colLbl;
+    $('btn-sidebar-collapse').setAttribute('aria-label', colLbl);
+    $('btn-sidebar-collapse').setAttribute('aria-expanded', isCollapsed ? 'false' : 'true');
+    $('btn-sidebar-search').title = d.sidebar_search;
+    $('btn-sidebar-search').setAttribute('aria-label', d.sidebar_search);
+    $('btn-open-welcome').title = d.welcome_guide;
+    $('btn-theme').title = d.sidebar_toggle_theme;
+    $('btn-theme').setAttribute('aria-label', d.sidebar_toggle_theme);
+    $('btn-lang').title = d.sidebar_switch_lang;
+    $('btn-lang').setAttribute('aria-label', d.sidebar_switch_lang);
     for (const row of rowCache.values()) {
       row.children[1].dataset.label = d.col_pid;
       row.children[2].dataset.label = d.col_cpu;
@@ -3447,8 +3720,10 @@ dialog[open]:where(:not([data-closing])) {
       const identityRecycled = Boolean(anchoredCt && liveCt && liveCt !== anchoredCt);
       const aliveMatch = Boolean(p) && !identityRecycled && (inspectTargetAlive || !anchoredCt);
       const isRestrained = aliveMatch && Boolean(data.is_manually_restrained);
-      if (isRestrained) store.manualRestrainedPids.add(pid);
-      else store.manualRestrainedPids.delete(pid);
+      if (aliveMatch) {
+        if (isRestrained) store.manualRestrainedPids.add(pid);
+        else store.manualRestrainedPids.delete(pid);
+      }
       syncInspectActionButtons(pid, isRestrained);
       const grid = $('inspect-stats');
       grid.replaceChildren();
@@ -3491,7 +3766,7 @@ dialog[open]:where(:not([data-closing])) {
       applyInspectActionEnablement();
       const hList = $('inspect-handles');
       hList.replaceChildren();
-      if (data.handles && data.handles.by_type && data.handles.by_type.length) {
+      if (aliveMatch && data.handles && data.handles.by_type && data.handles.by_type.length) {
         const maxC = Math.max(1, ...data.handles.by_type.map((t) => t.count || 0));
         data.handles.by_type.slice(0, 10).forEach((t, idx) => {
           const row = document.createElement('div'); row.className = 'handle-row';
@@ -3588,11 +3863,18 @@ dialog[open]:where(:not([data-closing])) {
     const d = tr();
     const isSvc = data.mode === 'service_ipc';
     $('conn-status').dataset.state = isSvc ? 'online' : 'standalone';
-    $('conn-status-text').textContent = isSvc ? d.conn_service : d.conn_standalone;
+    $('conn-status-text').textContent = isSvc ? d.sidebar_svc_short : d.sidebar_local_short;
     store.manualRestrainedPids = new Set(data.manual_restrained_pids || []);
     syncModeButtons(data.dry_run, data.active_restraints || 0, data.enforced_restraints || 0);
 
     const s = data.snapshot.sample;
+    const pulseConf = s.conformal_latency;
+    $('pulse-latency').textContent = pulseConf
+      ? d.pulse_lat(pulseConf.conformal_upper_ms.toFixed(1), pulseConf.budget_ms.toFixed(1))
+      : '—';
+    $('pulse-restraints').textContent = d.pulse_mode(!data.dry_run, data.enforced_restraints || 0);
+    const webMibPulse = ((data.web_rss_bytes || 0) / 1048576).toFixed(1);
+    $('pulse-footprint').textContent = d.pulse_foot(webMibPulse, (data.snapshot.processes || []).length);
     const hist = data.history || [];
     const ramUsed = (s.used_phys_bytes || 0) / 1073741824;
     const ramTot = (s.total_phys_bytes || 0) / 1073741824;
@@ -3930,7 +4212,45 @@ dialog[open]:where(:not([data-closing])) {
     });
   }
 
+  const toggleSidebarCollapse = () => {
+    const shell = $('app-shell');
+    const next = shell.dataset.collapsed !== 'true';
+    shell.dataset.collapsed = next ? 'true' : 'false';
+    const d = tr();
+    const lbl = next ? d.sidebar_expand : d.sidebar_collapse;
+    $('btn-sidebar-collapse').title = lbl;
+    $('btn-sidebar-collapse').setAttribute('aria-label', lbl);
+    $('btn-sidebar-collapse').setAttribute('aria-expanded', next ? 'false' : 'true');
+    requestAnimationFrame(() => moveNavIndicator(true));
+  };
+  if (typeof ResizeObserver === 'function') {
+    new ResizeObserver(() => moveNavIndicator(true)).observe($('nav-list'));
+  }
+  $('app-shell').addEventListener('transitionend', (ev) => {
+    if (ev.target === $('app-shell')) moveNavIndicator(true);
+  });
+  $('btn-sidebar-collapse').addEventListener('click', toggleSidebarCollapse);
+  $('brand-row').addEventListener('click', (e) => {
+    if ($('app-shell').dataset.collapsed === 'true' && !e.target.closest('#btn-sidebar-collapse')) {
+      toggleSidebarCollapse();
+    }
+  });
+  $('btn-sidebar-search').addEventListener('click', () => {
+    if (store.view !== 'processes') setView('processes', false, true);
+    filterInput.focus();
+    filterInput.select();
+  });
+
   document.addEventListener('keydown', (e) => {
+    if ((e.ctrlKey || e.metaKey) && !e.altKey && (e.key === 'k' || e.key === 'K')) {
+      if (store.modal.kind === 'none') {
+        e.preventDefault();
+        if (store.view !== 'processes') setView('processes', false, true);
+        filterInput.focus();
+        filterInput.select();
+      }
+      return;
+    }
     if (e.ctrlKey || e.metaKey || e.altKey) return;
     if (store.modal.kind !== 'none') return;
     const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';

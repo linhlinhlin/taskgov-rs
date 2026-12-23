@@ -544,14 +544,26 @@ fn handle_process_action_request(
     else {
         return json!({"ok": false, "error": "missing valid `action` (`restrain`|`restore`|`trim`|`terminate`)"});
     };
-    let expected_ct = req
-        .get("expected_creation_time_100ns")
-        .and_then(|v| v.as_i64())
-        .or_else(|| {
-            req.get("creation_time_str")
-                .and_then(|v| v.as_str())
-                .and_then(|s| s.parse::<i64>().ok())
-        });
+    let expected_ct = match req.get("expected_creation_time_100ns") {
+        None | Some(Value::Null) => match req.get("creation_time_str") {
+            None | Some(Value::Null) => None,
+            Some(Value::String(s)) if !s.trim().is_empty() => match s.trim().parse::<i64>() {
+                Ok(ct) => Some(ct),
+                Err(_) => {
+                    return json!({"ok": false, "error": "invalid `creation_time_str` (expected i64 string)"});
+                }
+            },
+            Some(_) => {
+                return json!({"ok": false, "error": "invalid `creation_time_str` (expected non-empty string)"});
+            }
+        },
+        Some(v) => match v.as_i64() {
+            Some(ct) => Some(ct),
+            None => {
+                return json!({"ok": false, "error": "invalid `expected_creation_time_100ns` (expected i64)"});
+            }
+        },
+    };
     let (tx, rx) = std::sync::mpsc::sync_channel::<ManualActionResult>(1);
     let req_id = {
         let Ok(mut st) = shared.lock() else {
