@@ -4,9 +4,7 @@
 
 use core::ptr;
 
-use windows_sys::Win32::Foundation::{
-    GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT,
-};
+use windows_sys::Win32::Foundation::{GetLastError, WAIT_OBJECT_0, WAIT_TIMEOUT};
 use windows_sys::Win32::System::Performance::{QueryPerformanceCounter, QueryPerformanceFrequency};
 use windows_sys::Win32::System::Threading::{
     CreateMutexW, CreateWaitableTimerExW, OpenMutexW, ReleaseMutex, SetWaitableTimer,
@@ -85,8 +83,9 @@ impl HighResTimer {
         let (handle, high_res) = match OwnedHandle::new(raw, "CreateWaitableTimerExW(HIGH_RES)") {
             Ok(h) => (h, true),
             Err(_) => {
-                let fallback =
-                    unsafe { CreateWaitableTimerExW(ptr::null(), ptr::null(), 0, TIMER_ALL_ACCESS) };
+                let fallback = unsafe {
+                    CreateWaitableTimerExW(ptr::null(), ptr::null(), 0, TIMER_ALL_ACCESS)
+                };
                 (
                     OwnedHandle::new(fallback, "CreateWaitableTimerExW(fallback)")?,
                     false,
@@ -113,16 +112,8 @@ impl HighResTimer {
         // Relative due time in negative 100-nanosecond intervals.
         let due_100ns: i64 = -((clamped_us as i64).saturating_mul(10));
         let start = self.clock.now_ticks();
-        let ok = unsafe {
-            SetWaitableTimer(
-                self.handle.as_raw(),
-                &due_100ns,
-                0,
-                None,
-                ptr::null(),
-                0,
-            )
-        };
+        let ok =
+            unsafe { SetWaitableTimer(self.handle.as_raw(), &due_100ns, 0, None, ptr::null(), 0) };
         if ok == 0 {
             return Err(SysError::Win32 {
                 api: "SetWaitableTimer",
@@ -207,9 +198,7 @@ mod tests {
     #[test]
     fn high_res_timer_measures_bounded_jitter() {
         let timer = HighResTimer::new().expect("create high-res timer");
-        let jitter_us = timer
-            .sleep_and_measure_jitter_us(2_000)
-            .expect("sleep 2ms");
+        let jitter_us = timer.sleep_and_measure_jitter_us(2_000).expect("sleep 2ms");
         assert!(jitter_us.is_finite() && jitter_us >= 0.0);
     }
 

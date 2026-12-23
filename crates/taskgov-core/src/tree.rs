@@ -80,7 +80,10 @@ pub fn build_process_tree(processes: &[ProcessSnapshot]) -> Vec<ProcessTreeNode>
         child_nodes.sort_by(|a, b| {
             b.subtree_cpu_percent
                 .total_cmp(&a.subtree_cpu_percent)
-                .then_with(|| b.subtree_working_set_bytes.cmp(&a.subtree_working_set_bytes))
+                .then_with(|| {
+                    b.subtree_working_set_bytes
+                        .cmp(&a.subtree_working_set_bytes)
+                })
         });
 
         let mut subtree_cpu_percent = p.cpu_percent;
@@ -90,8 +93,8 @@ pub fn build_process_tree(processes: &[ProcessSnapshot]) -> Vec<ProcessTreeNode>
 
         for child in &child_nodes {
             subtree_cpu_percent += child.subtree_cpu_percent;
-            subtree_working_set_bytes = subtree_working_set_bytes
-                .saturating_add(child.subtree_working_set_bytes);
+            subtree_working_set_bytes =
+                subtree_working_set_bytes.saturating_add(child.subtree_working_set_bytes);
             subtree_process_count += child.subtree_process_count;
             subtree_has_foreground |= child.subtree_has_foreground;
         }
@@ -131,7 +134,10 @@ pub fn build_process_tree(processes: &[ProcessSnapshot]) -> Vec<ProcessTreeNode>
     forest.sort_by(|a, b| {
         b.subtree_cpu_percent
             .total_cmp(&a.subtree_cpu_percent)
-            .then_with(|| b.subtree_working_set_bytes.cmp(&a.subtree_working_set_bytes))
+            .then_with(|| {
+                b.subtree_working_set_bytes
+                    .cmp(&a.subtree_working_set_bytes)
+            })
     });
     forest
 }
@@ -202,6 +208,7 @@ mod tests {
             io_read_bytes_per_sec: 0,
             io_write_bytes_per_sec: 0,
             is_foreground: false,
+            lavd: crate::LavdTelemetry::default(),
             threads: Vec::new(),
         }
     }

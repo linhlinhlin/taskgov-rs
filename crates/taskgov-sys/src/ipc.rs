@@ -4,12 +4,15 @@
 //! bounds (`MAX_IPC_FRAME_BYTES = 1 MiB`) on every length-prefixed frame so malformed or
 //! hostile peers can never trigger unbounded allocations.
 
+use core::mem::size_of;
 use core::ptr;
 
 use windows_sys::Win32::Foundation::{
-    GetLastError, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GENERIC_READ,
+    GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GENERIC_READ,
     GENERIC_WRITE,
 };
+use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
+use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
     CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING,
     PIPE_ACCESS_DUPLEX,
@@ -22,8 +25,22 @@ use windows_sys::Win32::System::Pipes::{
 use crate::handle::OwnedHandle;
 use crate::{SysError, SysResult};
 
-/// Default local Named Pipe endpoint for the 24/7 TaskGov-RS Windows Service.
+/// Default local Named Pipe endpoint for administrative control of the 24/7 Service.
 pub const DEFAULT_PIPE_NAME: &str = r"\\.\pipe\taskgov-rs-v1";
+
+/// Default least-privilege local Named Pipe endpoint accepting ONLY Session-1 foreground reports.
+pub const DEFAULT_FG_RELAY_PIPE_NAME: &str = r"\\.\pipe\taskgov-rs-v1-fg";
+
+/// Explicit least-privilege SDDL for the dedicated foreground-report pipe (`B05`):
+/// - LocalSystem (`SY`) and Builtin Administrators (`BA`): Generic All (`GA`)
+/// - Local Authenticated Users (`AU`): Generic Read + Generic Write (`GRGW`) strictly on the
+///   foreground-report endpoint (NEVER exposing `set_dry_run` or `stop`!).
+pub const SDDL_FG_RELAY_PIPE: &str = "D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)";
+
+/// Derives the dedicated foreground-report pipe path paired with an admin control pipe.
+pub fn foreground_relay_pipe_for(control_pipe: &str) -> String {
+    format!("{control_pipe}-fg")
+}
 
 /// TigerStyle hard upper bound on any single IPC request or response frame (1 MiB).
 pub const MAX_IPC_FRAME_BYTES: usize = 1024 * 1024;
@@ -135,9 +152,57 @@ pub struct NamedPipeServer {
 }
 
 impl NamedPipeServer {
-    /// Creates a local-only (`PIPE_REJECT_REMOTE_CLIENTS`) duplex byte-mode named pipe.
+    /// Creates a local-only (`PIPE_REJECT_REMOTE_CLIENTS`) duplex byte-mode named pipe
+    /// with Windows' restrictive default ACL (SYSTEM/Admins/CreatorOwner).
     pub fn create(pipe_name: &str) -> SysResult<Self> {
+        Self::create_with_sddl(pipe_name, None)
+    }
+
+    /// Creates a local-only (`PIPE_REJECT_REMOTE_CLIENTS`) duplex named pipe applying an
+    /// optional explicit SDDL security descriptor (`B05`) with RAII `LocalFree` cleanup.
+    pub fn create_with_sddl(pipe_name: &str, sddl: Option<&str>) -> SysResult<Self> {
+        struct OwnedSd(PSECURITY_DESCRIPTOR);
+        impl Drop for OwnedSd {
+            fn drop(&mut self) {
+                if !self.0.is_null() {
+                    unsafe {
+                        let _ = LocalFree(self.0);
+                    }
+                }
+            }
+        }
+
         let wide = to_wide_nul(pipe_name);
+        let mut _owned_sd: Option<OwnedSd> = None;
+        let mut sa = SECURITY_ATTRIBUTES {
+            nLength: size_of::<SECURITY_ATTRIBUTES>() as u32,
+            lpSecurityDescriptor: ptr::null_mut(),
+            bInheritHandle: 0,
+        };
+        let sa_ptr = if let Some(sddl_str) = sddl {
+            let wide_sddl = to_wide_nul(sddl_str);
+            let mut sd: PSECURITY_DESCRIPTOR = ptr::null_mut();
+            let ok = unsafe {
+                ConvertStringSecurityDescriptorToSecurityDescriptorW(
+                    wide_sddl.as_ptr(),
+                    1, // SDDL_REVISION_1
+                    &mut sd,
+                    ptr::null_mut(),
+                )
+            };
+            if ok == 0 || sd.is_null() {
+                return Err(SysError::Win32 {
+                    api: "ConvertStringSecurityDescriptorToSecurityDescriptorW",
+                    code: unsafe { GetLastError() },
+                });
+            }
+            sa.lpSecurityDescriptor = sd;
+            _owned_sd = Some(OwnedSd(sd));
+            &sa as *const SECURITY_ATTRIBUTES
+        } else {
+            ptr::null()
+        };
+
         let raw = unsafe {
             CreateNamedPipeW(
                 wide.as_ptr(),
@@ -147,7 +212,7 @@ impl NamedPipeServer {
                 PIPE_BUFFER_BYTES,
                 PIPE_BUFFER_BYTES,
                 1_000,
-                ptr::null(),
+                sa_ptr,
             )
         };
         let handle = OwnedHandle::new(raw, "CreateNamedPipeW")?;
@@ -156,10 +221,7 @@ impl NamedPipeServer {
 
     /// Blocks until a local client connects, handles a single bounded request/response
     /// exchange via `handler`, flushes, and disconnects cleanly.
-    pub fn accept_one(
-        &self,
-        handler: impl FnOnce(&[u8]) -> Vec<u8>,
-    ) -> SysResult<()> {
+    pub fn accept_one(&self, handler: impl FnOnce(&[u8]) -> Vec<u8>) -> SysResult<()> {
         let connected = unsafe { ConnectNamedPipe(self.handle.as_raw(), ptr::null_mut()) };
         if connected == 0 {
             let err = unsafe { GetLastError() };

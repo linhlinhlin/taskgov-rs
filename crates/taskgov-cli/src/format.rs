@@ -75,16 +75,27 @@ pub fn compact_action(action: &GovernorAction) -> String {
             priority,
             core_tier,
             eco_qos,
-        } => format!("Restrain({level:?}, {priority:?}, {core_tier:?}, {eco_qos:?})"),
+            memory_priority,
+            io_priority,
+        } => format!(
+            "Restrain({level:?}, {priority:?}, {core_tier:?}, {eco_qos:?}, mem={memory_priority:?}, io={io_priority:?})"
+        ),
         GovernorAction::RestoreProcess {
             priority,
             restore_cpu_sets,
             restore_affinity_mask,
-            restore_cores_to_all,
-            restore_eco_qos,
+            restore_power_throttling,
+            restore_memory_priority,
+            restore_io_priority,
+            restore_mask,
         } => format!(
-            "Restore({priority:?}, sets={}, aff={restore_affinity_mask:?}, all={restore_cores_to_all}, eco={restore_eco_qos})",
-            restore_cpu_sets.as_ref().map(|v| v.len()).unwrap_or(0)
+            "Restore({priority:?}, sets={}, aff={restore_affinity_mask:?}, pt={restore_power_throttling:?}, mem={restore_memory_priority:?}, io={restore_io_priority:?}, mask=p{}/c{}/pt{}/m{}/io{})",
+            restore_cpu_sets.as_ref().map(|v| v.len()).unwrap_or(0),
+            u8::from(restore_mask.priority),
+            u8::from(restore_mask.cores),
+            u8::from(restore_mask.power_throttling),
+            u8::from(restore_mask.memory_priority),
+            u8::from(restore_mask.io_priority),
         ),
         GovernorAction::ApplyStaticRule {
             priority,

@@ -3,6 +3,7 @@
 //! Uses `CREATE_WAITABLE_TIMER_HIGH_RESOLUTION` (`HighResTimer`) + `QueryPerformanceCounter`
 //! (`QpcClock`) to eliminate the 15.625 ms Windows default sleep-timer artifact.
 
+pub mod mixed_suite;
 pub mod suites;
 pub mod workers;
 
@@ -26,6 +27,7 @@ use taskgov_sys::{
 
 use crate::cli_args::BenchSuite;
 use crate::format::unix_now_ms;
+use mixed_suite::{run_mixed_lc_suite, MixedLcScenarioResult};
 use suites::{
     run_kpi_suite, run_priority_inversion_suite, run_refault_suite, KpiSuiteResult,
     PriorityInversionScenarioResult, RefaultScenarioResult,
@@ -86,6 +88,7 @@ pub struct FullBenchReport {
     pub priority_inversion: Option<Vec<PriorityInversionScenarioResult>>,
     pub refault: Option<Vec<RefaultScenarioResult>>,
     pub kpi: Option<KpiSuiteResult>,
+    pub mixed_lc: Option<Vec<MixedLcScenarioResult>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -104,7 +107,7 @@ impl SatStrategy {
             Self::PriorityOnly => "2. Priority Only (BelowNormal)",
             Self::BackgroundPoolCpuSets => "3. BackgroundPool Only (SMT)",
             Self::StaticFullL3 => "4. Static Full L3 (Prio+Pool+Eco)",
-            Self::ClosedLoopGovernor => "5. TaskGov-RS Closed-Loop ACI",
+            Self::ClosedLoopGovernor => "5. TaskGov-RS v0.3 Closed-Loop",
         }
     }
 }
@@ -113,8 +116,9 @@ impl SatStrategy {
 /// while isolating ProBalance + Conformal ACI + SMT Reserve + uPIP-WCT from unrelated static rules.
 pub(super) fn benchmark_governor_config() -> GovernorConfig {
     let mut cfg = GovernorConfig::default_recommended();
-    cfg.denylist
-        .retain(|pat| !pat.eq_ignore_ascii_case("wtm.exe") && !pat.eq_ignore_ascii_case("taskgov.exe"));
+    cfg.denylist.retain(|pat| {
+        !pat.eq_ignore_ascii_case("wtm.exe") && !pat.eq_ignore_ascii_case("taskgov.exe")
+    });
     cfg.rules.clear();
     cfg.power_profiles.clear();
     cfg.memory_guard.enabled = false;
@@ -135,7 +139,7 @@ pub fn run_benchmark(opts: BenchOptions) -> Result<(), Box<dyn std::error::Error
 
     if !opts.json {
         println!(
-            "TaskGov-RS v0.2 AB/BA Benchmark Suite | Suite={:?} | Threads={} | Dur={}s | AB/BA repeats={} | Probe={}ms",
+            "TaskGov-RS v0.3 AB/BA Benchmark Suite | Suite={:?} | Threads={} | Dur={}s | AB/BA repeats={} | Probe={}ms",
             opts.suite, opts.threads, opts.duration_secs, opts.repeats, opts.probe_interval_ms
         );
         println!(
@@ -153,9 +157,10 @@ pub fn run_benchmark(opts: BenchOptions) -> Result<(), Box<dyn std::error::Error
     let run_pi = matches!(opts.suite, BenchSuite::All | BenchSuite::PriorityInversion);
     let run_ref = matches!(opts.suite, BenchSuite::All | BenchSuite::Refault);
     let run_kpi = matches!(opts.suite, BenchSuite::All | BenchSuite::Kpi);
+    let run_mixed = matches!(opts.suite, BenchSuite::All | BenchSuite::Mixed);
 
     let actual_high_res = Arc::new(AtomicBool::new(true));
-    let any_probe_ran = run_sat || run_pi;
+    let any_probe_ran = run_sat || run_pi || run_mixed;
 
     let saturation = if run_sat {
         Some(run_saturation_suite(&topo, &opts, &actual_high_res)?)
@@ -180,6 +185,17 @@ pub fn run_benchmark(opts: BenchOptions) -> Result<(), Box<dyn std::error::Error
     };
     let kpi = if run_kpi {
         Some(run_kpi_suite(15, 1_000, opts.json)?)
+    } else {
+        None
+    };
+    let mixed_lc = if run_mixed {
+        Some(run_mixed_lc_suite(
+            opts.threads,
+            opts.duration_secs,
+            opts.repeats,
+            opts.json,
+            &actual_high_res,
+        )?)
     } else {
         None
     };
@@ -214,6 +230,7 @@ pub fn run_benchmark(opts: BenchOptions) -> Result<(), Box<dyn std::error::Error
         priority_inversion,
         refault,
         kpi,
+        mixed_lc,
     };
 
     if let Some(out_path) = &opts.out {
@@ -224,7 +241,10 @@ pub fn run_benchmark(opts: BenchOptions) -> Result<(), Box<dyn std::error::Error
         }
         fs::write(out_path, serde_json::to_string_pretty(&report)?)?;
         if !opts.json {
-            println!("\nSaved JSON benchmark artifact to `{}`", out_path.display());
+            println!(
+                "\nSaved JSON benchmark artifact to `{}`",
+                out_path.display()
+            );
         }
     }
 
@@ -335,15 +355,18 @@ fn run_single_saturation_run(
     let run_closed_loop = matches!(strategy, SatStrategy::ClosedLoopGovernor);
 
     // Pre-warm the governor/monitor thread BEFORE spawning the stress workload (matching a real
-    // 24/7 running Windows Service) and strictly isolate enforcement to `target_worker_pid` (`B8`).
-    let monitor_handle = thread::spawn(move || -> Vec<f32> {
+    // 24/7 running Windows Service) with IDENTICAL thread priority and network-disabled telemetry
+    // across ALL 5 strategies for strict experimental symmetry, strictly isolating enforcement to
+    // `target_worker_pid` (`B8`).
+    let monitor_handle = thread::spawn(move || -> Result<Vec<f32>, String> {
         let mut cpu_samples = Vec::new();
-        if run_closed_loop {
-            let _ = set_current_thread_above_normal();
-        }
-        let Ok(mut collector) = SystemCollector::new(32) else {
-            gov_ready.store(true, Ordering::Release);
-            return cpu_samples;
+        let _ = set_current_thread_above_normal();
+        let mut collector = match SystemCollector::new(32) {
+            Ok(c) => c,
+            Err(err) => {
+                gov_ready.store(true, Ordering::Release);
+                return Err(format!("Suite 1 SystemCollector::new failed: {err}"));
+            }
         };
         let local_topo = collector.cpu_topology().clone();
         let mut runtime = if run_closed_loop {
@@ -354,27 +377,34 @@ fn run_single_saturation_run(
             None
         };
 
-        let init_opts = if run_closed_loop {
-            SampleOptions::governor_with_restraints(false, false)
-        } else {
-            SampleOptions::lightweight(false)
-        };
-        let _ = collector.sample_with_options(init_opts);
+        let init_opts = SampleOptions::governor_with_restraints(false, false);
+        if let Err(err) = collector.sample_with_options(init_opts) {
+            gov_ready.store(true, Ordering::Release);
+            return Err(format!("Suite 1 initial warmup sample failed: {err}"));
+        }
         gov_ready.store(true, Ordering::Release);
 
         let tick_ms = 500u64;
         let mut active_restraints = 0usize;
+
+        // Align the governor's 500ms tick phase AND baseline CPU counters to workload spawn
+        // (preventing OS CreateProcess startup idle time from diluting Tick 1's CPU% denominator).
+        while !gov_stop.load(Ordering::Acquire) && gov_target.load(Ordering::Acquire) == 0 {
+            thread::sleep(Duration::from_millis(10));
+        }
+        if !gov_stop.load(Ordering::Acquire) {
+            let _ = collector.sample_with_options(init_opts);
+        }
 
         while !gov_stop.load(Ordering::Acquire) {
             thread::sleep(Duration::from_millis(tick_ms));
             if gov_stop.load(Ordering::Acquire) {
                 break;
             }
-            let tick_opts = if run_closed_loop {
-                SampleOptions::governor_with_restraints(false, active_restraints > 0)
-            } else {
-                SampleOptions::lightweight(false)
-            };
+            let tick_opts = SampleOptions::governor_with_restraints(
+                false,
+                run_closed_loop && active_restraints > 0,
+            );
             if let Ok(mut snap) = collector.sample_with_options(tick_opts) {
                 cpu_samples.push(snap.sample.total_cpu_percent);
                 if let Some(rt) = runtime.as_mut() {
@@ -397,7 +427,7 @@ fn run_single_saturation_run(
         if let Some(mut rt) = runtime {
             let _ = rt.restore_all(unix_now_ms());
         }
-        cpu_samples
+        Ok(cpu_samples)
     });
 
     // B8 RAII teardown guard: guarantees on BOTH normal return AND every early `?` error path
@@ -407,7 +437,7 @@ fn run_single_saturation_run(
     struct SatRunGuard {
         stop: Arc<AtomicBool>,
         probe: Option<thread::JoinHandle<(Vec<f64>, Vec<f64>)>>,
-        monitor: Option<thread::JoinHandle<Vec<f32>>>,
+        monitor: Option<thread::JoinHandle<Result<Vec<f32>, String>>>,
         child: Option<std::process::Child>,
     }
     impl Drop for SatRunGuard {
@@ -531,21 +561,13 @@ fn run_single_saturation_run(
     }
     stop.store(true, Ordering::Release);
 
-    let probe_res = run_guard
-        .probe
-        .take()
-        .expect("probe handle")
-        .join();
+    let probe_res = run_guard.probe.take().expect("probe handle").join();
     // Always join monitor BEFORE checking probe panic or closing child HANDLE!
-    let monitor_res = run_guard
-        .monitor
-        .take()
-        .expect("monitor handle")
-        .join();
+    let monitor_res = run_guard.monitor.take().expect("monitor handle").join();
     let status = run_guard.child.take().expect("child handle").wait()?;
 
     let (jitter_ms, frame_ms) = probe_res.map_err(|_| "foreground probe thread panicked")?;
-    let cpu_samples = monitor_res.map_err(|_| "monitor thread panicked")?;
+    let cpu_samples = monitor_res.map_err(|_| "monitor thread panicked")??;
 
     if !status.success() {
         return Err(format!("stress worker exited with status {status}").into());
@@ -623,7 +645,16 @@ fn print_human_report(report: &FullBenchReport) {
         );
         println!(
             "{:<32} {:>6} {:>7} {:>7} {:>7} {:>7} {:>6} {:>9} {:>7} {:>5}",
-            "STRATEGY", "N", "p50ms", "p95ms", "p99ms", "MAXms", "JANK", "MOPS/s", "SYS_CPU", "ACTS"
+            "STRATEGY",
+            "N",
+            "p50ms",
+            "p95ms",
+            "p99ms",
+            "MAXms",
+            "JANK",
+            "MOPS/s",
+            "SYS_CPU",
+            "ACTS"
         );
         println!("{}", "-".repeat(108));
         for r in sat {
@@ -689,7 +720,10 @@ fn print_human_report(report: &FullBenchReport) {
     }
 
     if let Some(k) = &report.kpi {
-        println!("\n=== Suite 4: Steady-State Self Overhead KPI ({} ticks @ {}ms) ===", k.ticks, k.interval_ms);
+        println!(
+            "\n=== Suite 4: Steady-State Self Overhead KPI ({} ticks @ {}ms) ===",
+            k.ticks, k.interval_ms
+        );
         println!(
             "  Avg Self CPU : {:.3}% (max {:.2}%) | PASS (<1.0%): {}",
             k.avg_self_cpu_percent, k.max_self_cpu_percent, k.pass_cpu_lt_1pct
@@ -702,6 +736,42 @@ fn print_human_report(report: &FullBenchReport) {
             "  Self Handles : {} -> {} (delta {:+}) | PASS (0 leak): {}",
             k.handle_start, k.handle_end, k.handle_delta, k.pass_zero_handle_leak
         );
+    }
+
+    if let Some(mx) = &report.mixed_lc {
+        println!("\n=== Suite 5: Mixed Batch Hog + Latency-Critical Background RPC Service (WinLAVD) ===");
+        println!(
+            "{:<36} {:>6} {:>7} {:>7} {:>7} {:>6} {:>7} {:>7} {:>5} {:>5} {:>8}",
+            "STRATEGY",
+            "RPCS",
+            "p50ms",
+            "p95ms",
+            "p99ms",
+            "JANK",
+            "LC_LAVD",
+            "HG_LAVD",
+            "LC_R",
+            "HG_R",
+            "HOG_MOPS"
+        );
+        println!("{}", "-".repeat(114));
+        for r in mx {
+            let l = &r.lc_rpc_latency;
+            println!(
+                "{:<36} {:>6} {:>7.2} {:>7.2} {:>7.2} {:>6} {:>7.1} {:>7.1} {:>5} {:>5} {:>8.1}",
+                r.strategy,
+                r.lc_rpcs_completed,
+                l.p50_ms,
+                l.p95_ms,
+                l.p99_ms,
+                l.stutters_gt_16ms,
+                r.lc_avg_lavd_score,
+                r.hog_avg_lavd_score,
+                r.lc_restraints,
+                r.hog_restraints,
+                r.hog_mops_per_sec
+            );
+        }
     }
 }
 

@@ -17,7 +17,8 @@ use std::thread;
 use std::time::Duration;
 
 use serde_json::{json, Value};
-use taskgov_sys::pipe_request;
+use taskgov_core::SampleOptions;
+use taskgov_sys::{foreground_relay_pipe_for, pipe_request, query_process_creation_time};
 
 fn wtm_bin() -> &'static str {
     env!("CARGO_BIN_EXE_wtm")
@@ -89,10 +90,7 @@ fn mcp_stdio_wire_contract_and_oversized_line_rejection() {
     );
     let tools = list["result"]["tools"].as_array().expect("tools array");
     assert_eq!(tools.len(), 9, "expected 9 read-only MCP tools");
-    let names: Vec<&str> = tools
-        .iter()
-        .filter_map(|t| t["name"].as_str())
-        .collect();
+    let names: Vec<&str> = tools.iter().filter_map(|t| t["name"].as_str()).collect();
     assert!(names.contains(&"get_conformal_latency_status"));
     assert!(names.contains(&"get_wct_dependency_graph"));
     assert!(names.contains(&"get_cpu_topology"));
@@ -161,6 +159,8 @@ fn mcp_stdio_wire_contract_and_oversized_line_rejection() {
         .expect("conformal payload text");
     let conf_json: Value = serde_json::from_str(conf_text).expect("parse conformal json");
     assert!(conf_json["conformal_latency"]["conformal_upper_ms"].is_number());
+    assert!(conf_json["conformal_latency"]["e_cusum_value"].is_number());
+    assert!(conf_json["conformal_latency"]["scorecast_ms"].is_number());
     assert!(conf_json["partition"]["mode"].is_string());
 
     let wct = send_and_read(
@@ -268,8 +268,18 @@ fn mcp_stdio_wire_contract_and_oversized_line_rejection() {
 
 #[test]
 fn service_console_daemon_serves_live_named_pipe_ipc_and_stops_cleanly() {
+    struct ChildKillGuard(Option<std::process::Child>);
+    impl Drop for ChildKillGuard {
+        fn drop(&mut self) {
+            if let Some(mut c) = self.0.take() {
+                let _ = c.kill();
+                let _ = c.wait();
+            }
+        }
+    }
+
     let pipe = format!(r"\\.\pipe\taskgov-contract-test-{}", std::process::id());
-    let mut daemon = Command::new(wtm_bin())
+    let daemon = Command::new(wtm_bin())
         .args([
             "service",
             "run",
@@ -285,6 +295,7 @@ fn service_console_daemon_serves_live_named_pipe_ipc_and_stops_cleanly() {
         .stderr(Stdio::null())
         .spawn()
         .expect("spawn service daemon");
+    let mut daemon_guard = ChildKillGuard(Some(daemon));
 
     let send_ipc = |val: Value| -> Result<Value, String> {
         let bytes = serde_json::to_vec(&val).map_err(|e| e.to_string())?;
@@ -316,6 +327,7 @@ fn service_console_daemon_serves_live_named_pipe_ipc_and_stops_cleanly() {
     let conf = send_ipc(json!({"cmd": "conformal"})).expect("conformal ipc");
     assert_eq!(conf["ok"], true);
     assert!(conf["conformal_latency"]["conformal_upper_ms"].is_number());
+    assert!(conf["conformal_latency"]["e_cusum_value"].is_number());
 
     let wct = send_ipc(json!({"cmd": "wct"})).expect("wct ipc");
     assert_eq!(wct["ok"], true);
@@ -324,7 +336,76 @@ fn service_console_daemon_serves_live_named_pipe_ipc_and_stops_cleanly() {
     assert_eq!(decs["ok"], true);
     assert!(decs["decisions"].is_array());
 
-    // Exercise set_dry_run toggle round-trip (keep safe: false -> true) (`m13`).
+    // B05 + B06: Exercise dedicated least-privilege Session-1 foreground relay pipe (`<pipe>-fg`):
+    // accepts verified `pid + creation_time_100ns` and explicit `null` clear, and MUST reject
+    // administrative commands (`set_dry_run`, `stop`)!
+    let fg_pipe = foreground_relay_pipe_for(&pipe);
+    let send_fg_ipc = |val: Value| -> Result<Value, String> {
+        let bytes = serde_json::to_vec(&val).map_err(|e| e.to_string())?;
+        let resp = pipe_request(&fg_pipe, &bytes, 1_500).map_err(|e| e.to_string())?;
+        serde_json::from_slice(&resp).map_err(|e| e.to_string())
+    };
+    let fg_ping = send_fg_ipc(json!({"cmd": "ping"})).expect("fg pipe ping");
+    assert_eq!(fg_ping["ok"], true);
+    assert_eq!(fg_ping["pipe_role"], "foreground_relay");
+
+    let my_pid = std::process::id();
+    let my_ct = query_process_creation_time(my_pid).expect("my creation time");
+    let fg_resp = send_fg_ipc(json!({
+        "cmd": "set_foreground_pid",
+        "pid": my_pid,
+        "creation_time_100ns": my_ct,
+    }))
+    .expect("fg pipe set_foreground_pid");
+    assert_eq!(fg_resp["ok"], true);
+    assert_eq!(fg_resp["foreground_pid"], my_pid);
+    assert_eq!(fg_resp["creation_time_100ns"], my_ct);
+
+    // B06-R1: Sentinel `0` or `null` (elevated FG window seen by Medium-integrity relay)
+    // MUST anchor the service's own live `creation_time_100ns` and survive subsequent ticks!
+    let fg_zero = send_fg_ipc(json!({
+        "cmd": "set_foreground_pid",
+        "pid": my_pid,
+        "creation_time_100ns": 0,
+    }))
+    .expect("fg pipe creation_time 0");
+    assert_eq!(fg_zero["ok"], true);
+    assert_eq!(fg_zero["creation_time_100ns"], my_ct);
+    thread::sleep(Duration::from_millis(300));
+    let st_after = send_ipc(json!({"cmd": "status"})).expect("status after fg relay");
+    assert_eq!(
+        st_after["sample"]["foreground_pid"], my_pid,
+        "B06-R1: anchored foreground PID must persist on live governor ticks"
+    );
+
+    // B06-R1: Mismatched non-zero `creation_time_100ns` (recycled PID) MUST be rejected!
+    let fg_stale = send_fg_ipc(json!({
+        "cmd": "set_foreground_pid",
+        "pid": my_pid,
+        "creation_time_100ns": my_ct.wrapping_add(1),
+    }))
+    .expect("fg pipe mismatched creation_time");
+    assert_eq!(
+        fg_stale["ok"], false,
+        "B06-R1: stale non-zero creation_time_100ns must be rejected"
+    );
+
+    let fg_clear = send_fg_ipc(json!({"cmd": "set_foreground_pid", "pid": Value::Null}))
+        .expect("fg pipe clear foreground");
+    assert_eq!(fg_clear["ok"], true);
+    assert!(fg_clear["foreground_pid"].is_null());
+
+    let fg_deny_dry =
+        send_fg_ipc(json!({"cmd": "set_dry_run", "dry_run": false})).expect("fg deny set_dry_run");
+    assert_eq!(
+        fg_deny_dry["ok"], false,
+        "B05: -fg pipe MUST reject set_dry_run"
+    );
+
+    let fg_deny_stop = send_fg_ipc(json!({"cmd": "stop"})).expect("fg deny stop");
+    assert_eq!(fg_deny_stop["ok"], false, "B05: -fg pipe MUST reject stop");
+
+    // Exercise set_dry_run toggle round-trip on the admin pipe (keep safe: true) (`m13`).
     let toggle_req = send_ipc(json!({"cmd": "set_dry_run", "dry_run": true})).expect("set_dry_run");
     assert_eq!(toggle_req["ok"], true);
     assert_eq!(toggle_req["dry_run_requested"], true);
@@ -333,7 +414,12 @@ fn service_console_daemon_serves_live_named_pipe_ipc_and_stops_cleanly() {
     let stop_resp = send_ipc(json!({"cmd": "stop"})).expect("stop ipc");
     assert_eq!(stop_resp["ok"], true);
 
-    let exit = daemon.wait().expect("wait daemon exit");
+    let exit = daemon_guard
+        .0
+        .take()
+        .expect("daemon handle")
+        .wait()
+        .expect("wait daemon exit");
     assert!(exit.success(), "daemon should exit cleanly after stop");
 }
 
@@ -364,5 +450,20 @@ fn checked_in_toml_and_yaml_configs_validate_with_full_parity() {
     assert_eq!(
         v_toml, v_yaml,
         "checked-in taskgov.toml and taskgov.yaml must represent identical GovernorConfig"
+    );
+}
+
+#[test]
+fn b07_diagnostic_presets_preserve_network_telemetry_while_headless_governor_skips_it() {
+    let diag = SampleOptions::governor_diagnostic(false, false);
+    assert!(
+        diag.include_network,
+        "B07: watch/TUI diagnostic preset must keep include_network=true"
+    );
+    assert!(diag.include_dispatch_probe);
+    let headless = SampleOptions::governor_with_restraints(false, false);
+    assert!(
+        !headless.include_network,
+        "headless governor must disable GetIfTable2 network polling"
     );
 }

@@ -5,7 +5,8 @@ use std::path::PathBuf;
 use clap::{Parser, Subcommand, ValueEnum};
 use taskgov_policy::ConfigFormat;
 use taskgov_sys::{
-    EcoQosState, PowerSchemeGuid, PriorityClass, DEFAULT_PIPE_NAME, DEFAULT_SERVICE_NAME,
+    EcoQosState, PowerSchemeGuid, PriorityClass, DEFAULT_FG_RELAY_PIPE_NAME, DEFAULT_PIPE_NAME,
+    DEFAULT_SERVICE_NAME,
 };
 
 #[derive(Debug, Parser)]
@@ -115,6 +116,7 @@ pub enum BenchSuite {
     PriorityInversion,
     Refault,
     Kpi,
+    Mixed,
 }
 
 #[derive(Debug, Subcommand)]
@@ -180,6 +182,12 @@ pub enum ServiceCommands {
         #[arg(long, default_value = "status")]
         cmd: String,
         #[arg(long, default_value = DEFAULT_PIPE_NAME)]
+        pipe: String,
+    },
+    /// Run a Session-1 desktop event-driven foreground relay (`SetWinEventHook`) pushing verified
+    /// foreground PID updates to a Session-0 Windows Service over the least-privilege `-fg` pipe
+    Relay {
+        #[arg(long, default_value = DEFAULT_FG_RELAY_PIPE_NAME)]
         pipe: String,
     },
     /// Register the Windows Service in SCM (requires Administrator privileges)
@@ -345,7 +353,7 @@ pub enum Commands {
         allow_control: bool,
     },
 
-    /// Run AB/BA counterbalanced quantitative benchmarks (saturation, priority-inversion, refault, kpi)
+    /// Run AB/BA counterbalanced quantitative benchmarks (saturation, priority-inversion, refault, kpi, mixed)
     Bench {
         #[arg(long, value_enum, default_value_t = BenchSuite::All)]
         suite: BenchSuite,
@@ -395,5 +403,17 @@ pub enum Commands {
         duration_secs: u64,
         #[arg(long, default_value_t = 250)]
         touch_interval_ms: u64,
+    },
+
+    #[command(name = "__lc-worker", hide = true)]
+    LcWorker {
+        #[arg(long, default_value_t = 6)]
+        duration_secs: u64,
+        #[arg(long, default_value_t = 2)]
+        interval_ms: u64,
+        #[arg(long, default_value_t = 40_000)]
+        work_iters: u64,
+        #[arg(long, default_value_t = 4)]
+        threads: usize,
     },
 }

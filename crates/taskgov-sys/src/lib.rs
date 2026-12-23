@@ -13,13 +13,42 @@ pub mod ipc;
 pub mod memory;
 pub mod network;
 mod nt_types;
+pub mod power_plan;
 pub mod process;
+pub mod process_qos;
 pub mod service;
 pub mod timer;
 pub mod topology;
 pub mod wait_chain;
+pub mod win_event;
 
 use thiserror::Error;
+
+/// Independent per-resource restoration ownership mask (`B01`, `B02`).
+///
+/// Ensures TaskGov-RS restores ONLY the exact OS attributes it mutated and never clobbers
+/// unrelated application memory/I/O priority changes or administrator Realtime promotions.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct ResourceRestoreMask {
+    pub priority: bool,
+    pub cores: bool,
+    pub power_throttling: bool,
+    pub memory_priority: bool,
+    pub io_priority: bool,
+}
+
+impl ResourceRestoreMask {
+    pub const fn any(self) -> bool {
+        self.priority
+            || self.cores
+            || self.power_throttling
+            || self.memory_priority
+            || self.io_priority
+    }
+}
+
+#[cfg(test)]
+pub(crate) static SELF_QOS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Errors originating from Win32 or NT system calls.
 #[derive(Debug, Error)]
@@ -40,7 +69,9 @@ pub enum SysError {
         actual_creation_time: i64,
     },
 
-    #[error("NT query `{api}` exceeded TigerStyle safety buffer limit ({requested} > {max} bytes)")]
+    #[error(
+        "NT query `{api}` exceeded TigerStyle safety buffer limit ({requested} > {max} bytes)"
+    )]
     BufferLimitExceeded {
         api: &'static str,
         requested: usize,
@@ -55,8 +86,7 @@ pub enum SysError {
         primary: Box<SysError>,
         rollback: Box<SysError>,
         saved: Box<SavedProcessState>,
-        applied_cores: bool,
-        applied_eco: bool,
+        mutated: ResourceRestoreMask,
     },
 }
 
@@ -86,19 +116,21 @@ impl SysError {
 }
 
 pub use actuator::{
-    apply_verified_controls, get_active_power_scheme, get_process_default_cpu_sets,
-    get_process_priority, query_process_creation_time, restore_verified_controls,
-    set_active_power_scheme, set_current_thread_above_normal, set_process_affinity_mask,
-    set_process_default_cpu_sets, set_process_eco_qos, set_process_priority,
-    trim_process_working_set, trim_verified_working_set, EcoQosState, PowerSchemeGuid,
+    apply_verified_controls, get_process_default_cpu_sets, get_process_priority,
+    query_process_creation_time, restore_verified_controls, set_current_thread_above_normal,
+    set_process_affinity_mask, set_process_default_cpu_sets, set_process_eco_qos,
+    set_process_priority, trim_process_working_set, trim_verified_working_set, EcoQosState,
     PriorityClass, ProcessControlPatch, SavedProcessState, VerifiedProcessHandle,
 };
+pub use power_plan::{get_active_power_scheme, set_active_power_scheme, PowerSchemeGuid};
+pub use process_qos::{IoPriorityHint, MemoryPriorityLevel, PowerThrottlingRaw};
 
 pub use gpu::{GpuMonitor, GpuTelemetryRaw};
 pub use handle::{enable_debug_privilege, OwnedHandle};
 pub use handles_api::{enumerate_handles, query_object_type_names, RawHandleEntry};
 pub use ipc::{
-    pipe_request, read_frame, write_frame, NamedPipeServer, DEFAULT_PIPE_NAME, MAX_IPC_FRAME_BYTES,
+    foreground_relay_pipe_for, pipe_request, read_frame, write_frame, NamedPipeServer,
+    DEFAULT_FG_RELAY_PIPE_NAME, DEFAULT_PIPE_NAME, MAX_IPC_FRAME_BYTES, SDDL_FG_RELAY_PIPE,
 };
 pub use memory::{
     query_self_metrics, query_system_memory, query_system_times, SelfProcessMetrics,
@@ -126,3 +158,4 @@ pub use wait_chain::{
     query_thread_wait_chain, query_thread_wait_chain_fast, OwnedWctSession, RawWaitChainNode,
     RawWaitChainReport,
 };
+pub use win_event::ForegroundEventWatcher;

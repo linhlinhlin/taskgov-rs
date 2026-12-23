@@ -63,7 +63,8 @@ impl GpuMonitor {
 
         let engine_path = to_wide_nul(r"\GPU Engine(*)\Utilization Percentage");
         let mut engine_counter: isize = 0;
-        let s1 = unsafe { PdhAddEnglishCounterW(query, engine_path.as_ptr(), 0, &mut engine_counter) };
+        let s1 =
+            unsafe { PdhAddEnglishCounterW(query, engine_path.as_ptr(), 0, &mut engine_counter) };
         if s1 != PDH_ERROR_SUCCESS {
             unsafe {
                 let _ = PdhCloseQuery(query);
@@ -150,14 +151,11 @@ impl GpuMonitor {
     }
 
     fn read_gpu_utilization(&mut self) -> f32 {
-        let item_count = match fetch_counter_array(
-            self.engine_counter,
-            PDH_FMT_DOUBLE,
-            &mut self.engine_buf,
-        ) {
-            Some(n) => n,
-            None => return 0.0,
-        };
+        let item_count =
+            match fetch_counter_array(self.engine_counter, PDH_FMT_DOUBLE, &mut self.engine_buf) {
+                Some(n) => n,
+                None => return 0.0,
+            };
 
         self.engine_totals.clear();
         let items_ptr = self.engine_buf.as_ptr() as *const PDH_FMT_COUNTERVALUE_ITEM_W;
@@ -179,11 +177,7 @@ impl GpuMonitor {
             }
         }
 
-        let max_util = self
-            .engine_totals
-            .values()
-            .copied()
-            .fold(0.0_f64, f64::max);
+        let max_util = self.engine_totals.values().copied().fold(0.0_f64, f64::max);
         max_util.clamp(0.0, 100.0) as f32
     }
 

@@ -83,6 +83,16 @@ impl RestraintLevel {
     pub const fn uses_eco_qos(self) -> bool {
         matches!(self, Self::L3FullEcoIsolated)
     }
+
+    /// Joint multi-resource QoS targets (`ProcessMemoryPriority`, `ProcessIoPriority`) applied
+    /// on `L3FullEcoIsolated` when `cfg.enable_multi_resource_qos` is enabled.
+    #[inline]
+    pub const fn multi_resource_targets(self, cfg: &ProBalanceConfig) -> (Option<u8>, Option<u8>) {
+        match self {
+            Self::L3FullEcoIsolated if cfg.enable_multi_resource_qos => (Some(2), Some(1)),
+            _ => (None, None),
+        }
+    }
 }
 
 /// Exact pre-intervention OS attributes captured via `VerifiedProcessHandle` before mutation.
@@ -92,6 +102,66 @@ pub struct SavedProcessSnapshot {
     pub default_cpu_sets: Vec<u32>,
     #[serde(default)]
     pub affinity_mask: Option<usize>,
+    /// Raw `(ControlMask, StateMask)` captured via `GetProcessInformation(ProcessPowerThrottling)`.
+    #[serde(default)]
+    pub power_throttling: Option<(u32, u32)>,
+    /// Raw `MemoryPriority` (`1..=5`) captured via `GetProcessInformation(ProcessMemoryPriority)`.
+    #[serde(default)]
+    pub memory_priority: Option<u8>,
+    /// Raw `IoPriorityHint` (`0..=3`) captured via `NtQueryInformationProcess(ProcessIoPriority)`.
+    #[serde(default)]
+    pub io_priority: Option<u8>,
+}
+
+impl SavedProcessSnapshot {
+    /// Fills any missing optional original OS fields from a later snapshot WITHOUT ever
+    /// overwriting an attribute already captured prior to TaskGov's first mutation (`B5`).
+    pub fn merge_missing_originals(&mut self, incoming: &Self) {
+        if let Some(aff) = incoming.affinity_mask {
+            self.affinity_mask.get_or_insert(aff);
+        }
+        if let Some(pt) = incoming.power_throttling {
+            self.power_throttling.get_or_insert(pt);
+        }
+        if let Some(mp) = incoming.memory_priority {
+            self.memory_priority.get_or_insert(mp);
+        }
+        if let Some(io) = incoming.io_priority {
+            self.io_priority.get_or_insert(io);
+        }
+    }
+}
+
+/// Independent per-resource mutation ownership tracked across ProBalance and StaticRule (`B01`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub struct ResourceOwnership {
+    pub priority: bool,
+    pub cores: bool,
+    pub power_throttling: bool,
+    pub memory_priority: bool,
+    pub io_priority: bool,
+}
+
+impl ResourceOwnership {
+    #[inline]
+    pub const fn union(self, other: Self) -> Self {
+        Self {
+            priority: self.priority || other.priority,
+            cores: self.cores || other.cores,
+            power_throttling: self.power_throttling || other.power_throttling,
+            memory_priority: self.memory_priority || other.memory_priority,
+            io_priority: self.io_priority || other.io_priority,
+        }
+    }
+
+    #[inline]
+    pub const fn any(self) -> bool {
+        self.priority
+            || self.cores
+            || self.power_throttling
+            || self.memory_priority
+            || self.io_priority
+    }
 }
 
 /// Reason a process is protected from restraint during a governor tick.
@@ -102,6 +172,23 @@ pub enum ProtectionReason {
     ForegroundAppGroup,
     ForegroundSubtree,
     WctBlocker,
+    LavdLatencyCritical,
+    RealtimeProcess,
+}
+
+impl ProtectionReason {
+    /// Strict urgency hierarchy for `B03` retry-backoff breakout:
+    /// an urgent foreground, WCT blocker, or Realtime transition MUST immediately break out
+    /// of a backoff entered while only soft `LavdLatencyCritical` protection was active.
+    #[inline]
+    pub const fn urgency(self) -> u8 {
+        match self {
+            Self::LavdLatencyCritical => 1,
+            Self::ForegroundSubtree => 2,
+            Self::ForegroundAppGroup => 3,
+            Self::ForegroundWindow | Self::WctBlocker | Self::RealtimeProcess => 4,
+        }
+    }
 }
 
 /// Explicit typestate FSM for adaptive ProBalance restraint of a single `ProcessIdentity`.
@@ -117,8 +204,7 @@ pub enum ProcessGovState {
         enforced_level: RestraintLevel,
         /// `true` iff `enforced_level > L0Unrestricted` (Win32 actuator confirmed OS mutation).
         enforced_on_os: bool,
-        assigned_cores: bool,
-        enabled_eco: bool,
+        mutated: ResourceOwnership,
         low_cpu_streak: u32,
         saved: Option<SavedProcessSnapshot>,
     },
@@ -126,8 +212,9 @@ pub enum ProcessGovState {
     /// Retains the exact `saved` snapshot so transient restore failures can retry cleanly (`B4`).
     PendingRestore {
         enforced_level: RestraintLevel,
-        assigned_cores: bool,
-        enabled_eco: bool,
+        mutated: ResourceOwnership,
+        /// Preserves externally promoted `Realtime` priority when restoring cores/QoS (`B02`).
+        preserve_external_realtime: bool,
         saved: Option<SavedProcessSnapshot>,
     },
     /// Used ONLY when a process with zero OS modifications receives `ERROR_ACCESS_DENIED` (`B3`).
@@ -198,8 +285,7 @@ pub enum FsmCommand {
     },
     Restore {
         saved: Option<SavedProcessSnapshot>,
-        restore_cores: bool,
-        restore_eco: bool,
+        mutated: ResourceOwnership,
         /// `true` iff this process has confirmed OS mutations (`enforced_on_os == true`) that
         /// MUST be restored on the OS regardless of current `dry_run`. When `false`, the process
         /// was NEVER modified on the OS and MUST NOT trigger any Win32 restore syscall (`B2`).
@@ -226,18 +312,30 @@ pub struct FsmTickInput {
 
 /// Deterministic state transition function for one process under ProBalance + uPIP-WCT + Conformal.
 pub fn step_probalance_fsm(state: &mut ProcessGovState, input: FsmTickInput) -> FsmCommand {
-    // PendingRestore ALWAYS retries OS restoration until confirmed by executor (`B4`).
+    // PendingRestore ALWAYS retries OS restoration until confirmed by executor (`B4`),
+    // unless external Realtime promotion left zero non-priority OS mutations to undo (`B02`).
     if let ProcessGovState::PendingRestore {
-        assigned_cores,
-        enabled_eco,
+        mutated,
+        preserve_external_realtime,
         saved,
         ..
     } = state
     {
+        if input.protection == Some(ProtectionReason::RealtimeProcess) {
+            *preserve_external_realtime = true;
+        }
+        let mut eff_mutated = *mutated;
+        if *preserve_external_realtime {
+            eff_mutated.priority = false;
+        }
+        let has_affinity = saved.as_ref().and_then(|s| s.affinity_mask).is_some();
+        if !eff_mutated.any() && !has_affinity {
+            *state = ProcessGovState::Unrestrained { high_cpu_streak: 0 };
+            return FsmCommand::None;
+        }
         return FsmCommand::Restore {
             saved: saved.clone(),
-            restore_cores: *assigned_cores,
-            restore_eco: *enabled_eco,
+            mutated: eff_mutated,
             must_restore_os: true,
             immediate_protection: input.protection,
         };
@@ -251,36 +349,42 @@ pub fn step_probalance_fsm(state: &mut ProcessGovState, input: FsmTickInput) -> 
         *state = ProcessGovState::Unrestrained { high_cpu_streak: 0 };
     }
 
-    // Immediate protection / uPIP-WCT restoration path.
+    // Immediate protection / uPIP-WCT / Realtime restoration path.
     if let Some(reason) = input.protection {
         return match state {
             ProcessGovState::Restrained {
                 enforced_level,
                 enforced_on_os,
-                assigned_cores,
-                enabled_eco,
+                mutated,
                 saved,
                 ..
             } => {
                 let was_enforced = *enforced_on_os;
-                let restore_cores = *assigned_cores;
-                let restore_eco = *enabled_eco;
+                let preserve_rt = reason == ProtectionReason::RealtimeProcess;
+                let mut eff_mutated = *mutated;
+                if preserve_rt {
+                    eff_mutated.priority = false;
+                }
+                let has_affinity = saved.as_ref().and_then(|s| s.affinity_mask).is_some();
+                let needs_os_work = was_enforced && (eff_mutated.any() || has_affinity);
                 let saved_clone = saved.clone();
-                if was_enforced {
+                if needs_os_work {
                     *state = ProcessGovState::PendingRestore {
                         enforced_level: *enforced_level,
-                        assigned_cores: restore_cores,
-                        enabled_eco: restore_eco,
+                        mutated: *mutated,
+                        preserve_external_realtime: preserve_rt,
                         saved: saved_clone.clone(),
                     };
                 } else {
                     *state = ProcessGovState::Unrestrained { high_cpu_streak: 0 };
+                    if was_enforced {
+                        return FsmCommand::None;
+                    }
                 }
                 FsmCommand::Restore {
                     saved: saved_clone,
-                    restore_cores,
-                    restore_eco,
-                    must_restore_os: was_enforced,
+                    mutated: eff_mutated,
+                    must_restore_os: needs_os_work,
                     immediate_protection: Some(reason),
                 }
             }
@@ -288,9 +392,8 @@ pub fn step_probalance_fsm(state: &mut ProcessGovState, input: FsmTickInput) -> 
                 *high_cpu_streak = 0;
                 FsmCommand::None
             }
-            ProcessGovState::PendingRestore { .. } | ProcessGovState::AccessDeniedBackoff { .. } => {
-                FsmCommand::None
-            }
+            ProcessGovState::PendingRestore { .. }
+            | ProcessGovState::AccessDeniedBackoff { .. } => FsmCommand::None,
         };
     }
 
@@ -303,8 +406,7 @@ pub fn step_probalance_fsm(state: &mut ProcessGovState, input: FsmTickInput) -> 
                         level: input.target_level,
                         enforced_level: RestraintLevel::L0Unrestricted,
                         enforced_on_os: false,
-                        assigned_cores: false,
-                        enabled_eco: false,
+                        mutated: ResourceOwnership::default(),
                         low_cpu_streak: 0,
                         saved: None,
                     };
@@ -323,8 +425,7 @@ pub fn step_probalance_fsm(state: &mut ProcessGovState, input: FsmTickInput) -> 
             level,
             enforced_level,
             enforced_on_os,
-            assigned_cores,
-            enabled_eco,
+            mutated,
             low_cpu_streak,
             saved,
         } => {
@@ -332,14 +433,13 @@ pub fn step_probalance_fsm(state: &mut ProcessGovState, input: FsmTickInput) -> 
                 *low_cpu_streak = low_cpu_streak.saturating_add(1);
                 if *low_cpu_streak >= input.release_ticks.max(1) {
                     let was_enforced = *enforced_on_os;
-                    let restore_cores = *assigned_cores;
-                    let restore_eco = *enabled_eco;
+                    let eff_mutated = *mutated;
                     let saved_clone = saved.clone();
                     if was_enforced {
                         *state = ProcessGovState::PendingRestore {
                             enforced_level: *enforced_level,
-                            assigned_cores: restore_cores,
-                            enabled_eco: restore_eco,
+                            mutated: eff_mutated,
+                            preserve_external_realtime: false,
                             saved: saved_clone.clone(),
                         };
                     } else {
@@ -347,8 +447,7 @@ pub fn step_probalance_fsm(state: &mut ProcessGovState, input: FsmTickInput) -> 
                     }
                     return FsmCommand::Restore {
                         saved: saved_clone,
-                        restore_cores,
-                        restore_eco,
+                        mutated: eff_mutated,
                         must_restore_os: was_enforced,
                         immediate_protection: None,
                     };

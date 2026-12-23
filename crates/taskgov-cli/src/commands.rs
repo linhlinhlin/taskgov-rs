@@ -2,31 +2,19 @@
 //! `watch`, `config`, `govern`, `priority`, `place`, `eco`, `trim`, `power`).
 
 use std::cmp::Reverse;
-use std::path::PathBuf;
-use std::sync::atomic::Ordering;
 use std::thread;
 use std::time::Duration;
 
 use taskgov_core::{
-    build_app_groups, build_process_tree, CoreTierDto, ProcessSnapshot, SampleOptions,
-    SystemCollector,
+    build_app_groups, build_process_tree, ProcessSnapshot, SampleOptions, SystemCollector,
 };
-use taskgov_policy::{ConfigFormat, GovernorConfig, GovernorRuntime};
-use taskgov_sys::{
-    get_active_power_scheme, get_process_priority, install_ctrl_c_flag, set_active_power_scheme,
-    set_current_thread_above_normal, set_process_affinity_mask, set_process_default_cpu_sets,
-    set_process_eco_qos, set_process_priority, trim_process_working_set, EcoQosState,
-    PowerSchemeGuid, PriorityClass,
-};
+use taskgov_policy::{ConfigFormat, GovernorConfig};
+use taskgov_sys::trim_process_working_set;
 
 use crate::bench::{self, BenchOptions};
-use crate::cli_args::{
-    CliCoreTier, CliEcoState, CliPowerPlan, CliPriority, Commands, ConfigCommands, SortBy,
-};
-use crate::format::{
-    fmt_mib, fmt_rate, parse_hex_or_dec, print_tree_node, truncate_str, unix_now_ms,
-    write_governor_decision, write_stdout_line,
-};
+use crate::cli_args::{Commands, ConfigCommands, SortBy};
+use crate::commands_govern::{cmd_eco, cmd_govern, cmd_place, cmd_power, cmd_priority};
+use crate::format::{fmt_mib, fmt_rate, print_tree_node, truncate_str};
 use crate::{mcp, service_host, tui};
 
 pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
@@ -138,6 +126,15 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             touch_interval_ms,
         } => {
             bench::workers::run_mem_worker(alloc_mib, duration_secs, touch_interval_ms);
+            Ok(())
+        }
+        Commands::LcWorker {
+            duration_secs,
+            interval_ms,
+            work_iters,
+            threads,
+        } => {
+            bench::workers::run_lc_worker(duration_secs, interval_ms, work_iters, threads);
             Ok(())
         }
     }
@@ -309,10 +306,19 @@ fn cmd_inspect(
         return Ok(());
     }
 
-    println!("Process: {} (PID {}, PPID {})", proc.name, pid, proc.parent_pid);
-    println!("  Image Path  : {}", proc.image_path.as_deref().unwrap_or("<unavailable>"));
+    println!(
+        "Process: {} (PID {}, PPID {})",
+        proc.name, pid, proc.parent_pid
+    );
+    println!(
+        "  Image Path  : {}",
+        proc.image_path.as_deref().unwrap_or("<unavailable>")
+    );
     println!("  Foreground  : {}", proc.is_foreground);
-    println!("  Base Prio   : {} | Session: {}", proc.base_priority, proc.session_id);
+    println!(
+        "  Base Prio   : {} | Session: {}",
+        proc.base_priority, proc.session_id
+    );
     println!(
         "  CPU         : {:.1}% | I/O Read: {} | I/O Write: {}",
         proc.cpu_percent,
@@ -339,7 +345,13 @@ fn cmd_inspect(
     for t in proc.threads.iter().take(15) {
         println!(
             "  {:>7} {:>5} {:>5} {:>10} {:<13} {:<18} {:>9}",
-            t.tid, t.priority, t.base_priority, t.context_switches, t.state, t.wait_reason, t.cpu_time_ms
+            t.tid,
+            t.priority,
+            t.base_priority,
+            t.context_switches,
+            t.state,
+            t.wait_reason,
+            t.cpu_time_ms
         );
     }
 
@@ -357,7 +369,11 @@ fn cmd_inspect(
     if let Some(wcs) = wait_chains {
         println!("\nWait Chain Traversal ({} threads queried):", wcs.len());
         for wc in wcs.iter().take(15) {
-            let cycle = if wc.is_deadlock_cycle { " [DEADLOCK CYCLE!]" } else { "" };
+            let cycle = if wc.is_deadlock_cycle {
+                " [DEADLOCK CYCLE!]"
+            } else {
+                ""
+            };
             let chain: Vec<String> = wc
                 .nodes
                 .iter()
@@ -444,7 +460,9 @@ fn cmd_topology(json: bool) -> Result<(), Box<dyn std::error::Error>> {
     );
     println!(
         "  Partition Mode   : {:?} | Interactive Reserve: {:?} | Background Pool: {:?}",
-        topo.partition.mode, topo.partition.interactive_core_ids, topo.partition.background_pool_ids
+        topo.partition.mode,
+        topo.partition.interactive_core_ids,
+        topo.partition.background_pool_ids
     );
     println!(
         "{:>6} {:>10} {:>6} {:>6} {:>5} {:>6} {:<12} {:<6}",
@@ -474,7 +492,7 @@ fn cmd_watch(
     json: bool,
 ) -> Result<(), Box<dyn std::error::Error>> {
     let mut collector = SystemCollector::new(ring_capacity)?;
-    let opts = SampleOptions::governor(!no_gpu);
+    let opts = SampleOptions::governor_diagnostic(!no_gpu, false);
     let warmup = collector.sample_with_options(opts)?;
     let start_handles = warmup.sample.self_kpi.handle_count;
 
@@ -489,7 +507,18 @@ fn cmd_watch(
         );
         println!(
             "{:>4} {:>7} {:>6} {:>6} {:>8} {:>10} {:>10} {:>6} {:>8} {:>9} {:>9} {:>6}",
-            "TICK", "SYS_CPU", "RAM_%", "GPU_%", "Q_UPPER", "NET_RX", "NET_TX", "FG_PID", "SELF_CPU", "SELF_RSS", "PEAK_RSS", "SELF_H"
+            "TICK",
+            "SYS_CPU",
+            "RAM_%",
+            "GPU_%",
+            "Q_UPPER",
+            "NET_RX",
+            "NET_TX",
+            "FG_PID",
+            "SELF_CPU",
+            "SELF_RSS",
+            "PEAK_RSS",
+            "SELF_H"
         );
         println!("{}", "-".repeat(108));
     }
@@ -529,7 +558,9 @@ fn cmd_watch(
                 q_col,
                 fmt_rate(s.net_rx_bps),
                 fmt_rate(s.net_tx_bps),
-                s.foreground_pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into()),
+                s.foreground_pid
+                    .map(|p| p.to_string())
+                    .unwrap_or_else(|| "-".into()),
                 s.self_kpi.cpu_percent,
                 fmt_mib(s.self_kpi.rss_bytes),
                 fmt_mib(s.self_kpi.peak_rss_bytes),
@@ -546,7 +577,10 @@ fn cmd_watch(
         let avg_self_cpu = self_cpu_sum / tick as f64;
         println!("\n=== Steady-State KPI Summary ({tick} measured ticks) ===");
         println!("  Avg Self CPU   : {avg_self_cpu:.3}% (KPI target: < 0.5-1.0%)");
-        println!("  Peak Self RSS  : {} (KPI target: < 35.0 MiB)", fmt_mib(max_peak_rss));
+        println!(
+            "  Peak Self RSS  : {} (KPI target: < 35.0 MiB)",
+            fmt_mib(max_peak_rss)
+        );
         println!(
             "  Self Handles   : start={start_handles} -> end={last_handles} (delta={:+})",
             last_handles as i64 - start_handles as i64
@@ -606,280 +640,6 @@ fn cmd_config(action: ConfigCommands) -> Result<(), Box<dyn std::error::Error>> 
                 cfg.denylist.len(),
                 cfg.rules.len(),
             );
-        }
-    }
-    Ok(())
-}
-
-fn cmd_govern(
-    config: Option<PathBuf>,
-    dry_run: bool,
-    enforce: bool,
-    interval_ms: Option<u64>,
-    count: usize,
-    no_gpu: bool,
-    json: bool,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let mut cfg = match config {
-        Some(ref p) => GovernorConfig::load_from_file(p)?,
-        None => GovernorConfig::default_recommended(),
-    };
-    if dry_run {
-        cfg.dry_run = true;
-    } else if enforce {
-        cfg.dry_run = false;
-    }
-    let effective_interval = interval_ms.unwrap_or(cfg.sample_interval_ms).max(100);
-
-    struct RestoreGuard(GovernorRuntime);
-    impl Drop for RestoreGuard {
-        fn drop(&mut self) {
-            if self.0.has_any_enforced_os_state() {
-                let restored = self.0.restore_all(unix_now_ms());
-                for d in restored {
-                    if !matches!(
-                        d.outcome,
-                        taskgov_policy::DecisionOutcome::Applied
-                            | taskgov_policy::DecisionOutcome::DryRunLogged
-                            | taskgov_policy::DecisionOutcome::IdentityMismatchSkipped
-                    ) {
-                        eprintln!(
-                            "[taskgov-rs] shutdown restore failed for {}: {:?}",
-                            d.process_name, d.outcome
-                        );
-                    }
-                }
-            }
-        }
-    }
-
-    let mut collector = SystemCollector::new(300)?;
-    let _ = set_current_thread_above_normal();
-    collector.set_conformal_budget_ms(cfg.probalance.latency_budget_ms);
-    let topo = collector.cpu_topology().clone();
-    let mut guard = RestoreGuard(GovernorRuntime::new(cfg, &topo, 256));
-    let runtime = &mut guard.0;
-    let ctrl_c = install_ctrl_c_flag();
-
-    let opts = SampleOptions::governor_with_restraints(!no_gpu, false);
-    let warmup = collector.sample_with_options(opts)?;
-    let start_handles = warmup.sample.self_kpi.handle_count;
-
-    if !json {
-        let mode = if runtime.config().dry_run {
-            "DRY-RUN (safe preview — pass --enforce to apply)"
-        } else {
-            "ENFORCE (Zero-TOCTOU Win32 closed-loop governance)"
-        };
-        if !write_stdout_line(&format!("TaskGov-RS v0.2 Resource Governor | Mode: {mode}"))?
-            || !write_stdout_line(&format!(
-                "  Topology: {} logical ({:?}, interactive={:?}, bg_pool={:?}) | Budget: {:.1}ms | Interval: {}ms",
-                topo.logical_count,
-                topo.partition.mode,
-                topo.partition.interactive_core_ids,
-                topo.partition.background_pool_ids,
-                runtime.config().probalance.latency_budget_ms,
-                effective_interval,
-            ))?
-            || !write_stdout_line(&"-".repeat(112))?
-        {
-            return Ok(());
-        }
-    }
-
-    let mut tick: usize = 0;
-    let mut total_decisions: usize = 0;
-    let mut self_cpu_sum: f64 = 0.0;
-    let mut max_peak_rss: u64 = warmup.sample.self_kpi.peak_rss_bytes;
-    let mut last_handles: u32 = start_handles;
-
-    while !ctrl_c.load(Ordering::Acquire) {
-        let mut slept = 0u64;
-        while slept < effective_interval && !ctrl_c.load(Ordering::Acquire) {
-            let step = (effective_interval - slept).min(100);
-            thread::sleep(Duration::from_millis(step));
-            slept += step;
-        }
-        if ctrl_c.load(Ordering::Acquire) {
-            break;
-        }
-        tick += 1;
-
-        let tick_opts =
-            SampleOptions::governor_with_restraints(!no_gpu, runtime.has_any_active_governance());
-        let snap = collector.sample_with_options(tick_opts)?;
-        let summary = runtime.process_tick(&snap, &topo);
-        let s = snap.sample;
-
-        self_cpu_sum += s.self_kpi.cpu_percent as f64;
-        max_peak_rss = max_peak_rss.max(s.self_kpi.peak_rss_bytes);
-        last_handles = s.self_kpi.handle_count;
-        total_decisions += summary.decisions.len();
-
-        let pipe_open = if json {
-            let event = serde_json::json!({
-                "tick": tick,
-                "dry_run": summary.dry_run,
-                "active_restraints": summary.active_restraints,
-                "enforced_restraints": summary.enforced_restraints,
-                "sample": s,
-                "wct_dependency": snap.wct_dependency,
-                "decisions": summary.decisions,
-            });
-            write_stdout_line(&serde_json::to_string(&event)?)?
-        } else {
-            let q_str = s
-                .conformal_latency
-                .map(|c| format!("{:.2}ms", c.conformal_upper_ms))
-                .unwrap_or_else(|| "n/a".into());
-            let mut ok = write_stdout_line(&format!(
-                "[Tick {:>4}] CPU {:5.1}% | RAM {:>3}% | q_hat {:>7} | FG {:>6} | Rest:{}/{} | WCT_blk:{} | Self {:.2}% {} H:{}",
-                tick,
-                s.total_cpu_percent,
-                s.memory_load_percent,
-                q_str,
-                s.foreground_pid.map(|p| p.to_string()).unwrap_or_else(|| "-".into()),
-                summary.enforced_restraints,
-                summary.active_restraints,
-                snap.wct_dependency.acyclic_blocker_pids.len(),
-                s.self_kpi.cpu_percent,
-                fmt_mib(s.self_kpi.rss_bytes),
-                s.self_kpi.handle_count,
-            ))?;
-            for d in &summary.decisions {
-                if ok {
-                    ok = write_governor_decision(d)?;
-                }
-            }
-            ok
-        };
-        if !pipe_open || (count > 0 && tick >= count) {
-            break;
-        }
-    }
-
-    let restored = runtime.restore_all(unix_now_ms());
-    if !json && !restored.is_empty() {
-        let _ = write_stdout_line(&format!("\nRestoring {} governor adjustment(s) on exit:", restored.len()));
-        for d in &restored {
-            let _ = write_governor_decision(d);
-        }
-    }
-
-    if !json && tick > 0 {
-        let _ = write_stdout_line(&format!("\n=== Resource Governor Summary ({tick} ticks) ==="));
-        let _ = write_stdout_line(&format!("  Total Decisions: {total_decisions}"));
-        let _ = write_stdout_line(&format!("  Avg Self CPU   : {:.3}% (KPI target: < 0.5-1.0%)", self_cpu_sum / tick as f64));
-        let _ = write_stdout_line(&format!("  Peak Self RSS  : {} (KPI target: < 35.0 MiB)", fmt_mib(max_peak_rss)));
-        let _ = write_stdout_line(&format!(
-            "  Self Handles   : start={start_handles} -> end={last_handles} (delta={:+})",
-            last_handles as i64 - start_handles as i64
-        ));
-    }
-    Ok(())
-}
-
-fn cmd_priority(pid: u32, class: Option<CliPriority>) -> Result<(), Box<dyn std::error::Error>> {
-    match class {
-        Some(target) => {
-            let win_prio = PriorityClass::from(target);
-            set_process_priority(pid, win_prio)?;
-            println!("PID {pid}: priority set to {win_prio:?}");
-        }
-        None => {
-            let current = get_process_priority(pid)?;
-            println!("PID {pid}: current priority = {current:?}");
-        }
-    }
-    Ok(())
-}
-
-fn cmd_place(
-    pid: u32,
-    tier: Option<CliCoreTier>,
-    affinity: Option<String>,
-) -> Result<(), Box<dyn std::error::Error>> {
-    if let Some(mask_str) = affinity {
-        let mask = parse_hex_or_dec(&mask_str)?;
-        set_process_affinity_mask(pid, mask)?;
-        println!("PID {pid}: hard CPU affinity mask set to {mask:#x}");
-        return Ok(());
-    }
-    let target_tier = tier.unwrap_or(CliCoreTier::All);
-    let collector = SystemCollector::new(4)?;
-    let topo = collector.cpu_topology();
-    match target_tier {
-        CliCoreTier::All => {
-            set_process_default_cpu_sets(pid, &[])?;
-            println!("PID {pid}: default CPU Sets cleared (scheduled across all cores)");
-        }
-        CliCoreTier::BackgroundPool => {
-            let ids = &topo.partition.background_pool_ids;
-            if ids.is_empty() {
-                return Err("Single-core host has no background CPU pool".into());
-            }
-            set_process_default_cpu_sets(pid, ids)?;
-            println!(
-                "PID {pid}: placed onto {:?} BackgroundPool ({} logical cores: {:?})",
-                topo.partition.mode,
-                ids.len(),
-                ids
-            );
-        }
-        CliCoreTier::ECores => {
-            let ids: Vec<u32> = topo
-                .cores
-                .iter()
-                .filter(|c| c.tier == CoreTierDto::Efficiency)
-                .map(|c| c.cpu_set_id)
-                .collect();
-            if ids.is_empty() {
-                return Err(
-                    "CPU is not hybrid (no Efficiency cores; use --tier background-pool on uniform SMT CPUs)".into(),
-                );
-            }
-            set_process_default_cpu_sets(pid, &ids)?;
-            println!("PID {pid}: placed onto {} E-core CPU Sets ({:?})", ids.len(), ids);
-        }
-        CliCoreTier::PCores => {
-            let ids: Vec<u32> = topo
-                .cores
-                .iter()
-                .filter(|c| c.tier == CoreTierDto::Performance)
-                .map(|c| c.cpu_set_id)
-                .collect();
-            let chosen = if ids.is_empty() {
-                &topo.partition.interactive_core_ids
-            } else {
-                &ids
-            };
-            if chosen.is_empty() {
-                return Err("No interactive/P-core CPU Sets available".into());
-            }
-            set_process_default_cpu_sets(pid, chosen)?;
-            println!("PID {pid}: placed onto interactive/P-core CPU Sets ({:?})", chosen);
-        }
-    }
-    Ok(())
-}
-
-fn cmd_eco(pid: u32, state: CliEcoState) -> Result<(), Box<dyn std::error::Error>> {
-    let win_state = EcoQosState::from(state);
-    set_process_eco_qos(pid, win_state)?;
-    println!("PID {pid}: EcoQoS (Efficiency Mode) set to {win_state:?}");
-    Ok(())
-}
-
-fn cmd_power(set: Option<CliPowerPlan>) -> Result<(), Box<dyn std::error::Error>> {
-    match set {
-        Some(preset) => {
-            let guid = PowerSchemeGuid::from(preset);
-            set_active_power_scheme(&guid)?;
-            println!("Switched Windows Power Plan to {} ({guid})", guid.friendly_name());
-        }
-        None => {
-            let current = get_active_power_scheme()?;
-            println!("Active Windows Power Plan: {} ({current})", current.friendly_name());
         }
     }
     Ok(())

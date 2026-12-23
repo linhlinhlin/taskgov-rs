@@ -8,13 +8,13 @@
 #![forbid(unsafe_code)]
 
 use taskgov_core::{
-    AdaptiveConformalLatency, CoreTierDto, CpuTopologySnapshot, LogicalCoreDto, PartitionModeDto,
-    ProcessIdentity, ProcessSnapshot, SelfKpiSnapshot, SystemSnapshot, SystemTelemetrySample,
-    TopologyPartitionDto, WctDependencyGraph,
+    AdaptiveConformalLatency, CoreTierDto, CpuTopologySnapshot, LatencyClass, LavdTelemetry,
+    LogicalCoreDto, PartitionModeDto, ProcessIdentity, ProcessSnapshot, SelfKpiSnapshot,
+    SystemSnapshot, SystemTelemetrySample, TopologyPartitionDto, WctDependencyGraph,
 };
 use taskgov_policy::{
-    GovernorAction, GovernorConfig, GovernorEngine, PriorityTarget, RestraintLevel, RuleSource,
-    SavedProcessSnapshot,
+    GovernorAction, GovernorConfig, GovernorEngine, PriorityTarget, ResourceOwnership,
+    RestraintLevel, RuleSource, SavedProcessSnapshot,
 };
 
 struct XorShift64(u64);
@@ -119,9 +119,10 @@ fn run_dst_simulation(seed: u64, ticks: usize) -> DstSummary {
         "slack.exe",        // idle high-RAM refault candidate (slot 7)
         "worker_a.exe",     // churn hog (slot 8)
         "worker_b.exe",     // churn hog (slot 9)
+        "audio_rpc.exe",    // WinLAVD latency-critical background service (slot 10)
     ];
 
-    let mut creation_times = [1000i64; 10];
+    let mut creation_times = [1000i64; 11];
     let mut digest: u64 = 0xCBF2_9CE4_8422_2325;
     let mut total_decisions = 0usize;
     let mut upip_restores = 0usize;
@@ -166,12 +167,37 @@ fn run_dst_simulation(seed: u64, ticks: usize) -> DstSummary {
                 0 | 1 => 35.0, // denylisted system processes with high CPU
                 // Periodically cross the editor PowerProfile threshold (2.0%) so BOTH
                 // SwitchPowerPlan AND RestorePowerPlan are genuinely exercised in DST (`M7`)!
-                2 => if (tick % 300) < 150 { 3.5 } else { 0.5 },
-                3 => if in_burst { 55.0 } else { 4.0 },
+                2 => {
+                    if (tick % 300) < 150 {
+                        3.5
+                    } else {
+                        0.5
+                    }
+                }
+                3 => {
+                    if in_burst {
+                        55.0
+                    } else {
+                        4.0
+                    }
+                }
                 4 => 40.0,
-                5 | 6 => if in_burst { 65.0 } else { 3.0 },
-                7 => 0.4, // idle high-RAM slack.exe
-                _ => if rng.next_f64() > 0.35 { 50.0 } else { 2.0 },
+                5 | 6 => {
+                    if in_burst {
+                        65.0
+                    } else {
+                        3.0
+                    }
+                }
+                7 => 0.4,   // idle high-RAM slack.exe
+                10 => 28.0, // latency-critical audio/RPC service (WinLAVD protected)
+                _ => {
+                    if rng.next_f64() > 0.35 {
+                        50.0
+                    } else {
+                        2.0
+                    }
+                }
             };
             let pf_rate = if i == 7 {
                 if let Some(t_trim) = slack_trimmed_at {
@@ -197,7 +223,11 @@ fn run_dst_simulation(seed: u64, ticks: usize) -> DstSummary {
                 session_id: 1,
                 base_priority: 8,
                 cpu_percent: cpu,
-                working_set_bytes: if i == 7 { 512 * 1024 * 1024 } else { 80 * 1024 * 1024 },
+                working_set_bytes: if i == 7 {
+                    512 * 1024 * 1024
+                } else {
+                    80 * 1024 * 1024
+                },
                 peak_working_set_bytes: 512 * 1024 * 1024,
                 private_bytes: 256 * 1024 * 1024,
                 page_fault_count: (tick as u32) * 10,
@@ -207,13 +237,29 @@ fn run_dst_simulation(seed: u64, ticks: usize) -> DstSummary {
                 io_read_bytes_per_sec: 0,
                 io_write_bytes_per_sec: 0,
                 is_foreground: i == 2,
+                lavd: if i == 10 {
+                    LavdTelemetry {
+                        context_switch_rate_hz: 3200.0,
+                        avg_slice_us: 380.0,
+                        waiting_ratio: 0.75,
+                        sync_wait_ratio: 0.5,
+                        latency_criticality_score: 78.0,
+                        class: LatencyClass::LatencyCritical,
+                    }
+                } else {
+                    LavdTelemetry::default()
+                },
                 threads: Vec::new(),
             });
         }
 
         let wct_dependency = WctDependencyGraph {
             foreground_pid: Some(102),
-            acyclic_blocker_pids: if wct_blocks_lsp { vec![103] } else { Vec::new() },
+            acyclic_blocker_pids: if wct_blocks_lsp {
+                vec![103]
+            } else {
+                Vec::new()
+            },
             deadlock_cycle_pids: if wct_deadlock { vec![104] } else { Vec::new() },
             edges: Vec::new(),
         };
@@ -256,6 +302,13 @@ fn run_dst_simulation(seed: u64, ticks: usize) -> DstSummary {
             // Safety check 1: denylisted PIDs (100=dwm.exe, 101=csrss.exe) MUST NEVER be touched!
             assert_ne!(d.pid, Some(100), "DST VIOLATION: touched dwm.exe");
             assert_ne!(d.pid, Some(101), "DST VIOLATION: touched csrss.exe");
+            // Safety check 1b: WinLAVD latency-critical service (110=audio_rpc.exe) MUST NEVER be restrained!
+            if d.pid == Some(110) {
+                assert!(
+                    !matches!(d.action, GovernorAction::RestrainProcess { .. }),
+                    "DST VIOLATION: restrained WinLAVD LC service audio_rpc.exe"
+                );
+            }
 
             // Safety check 2: deadlock PID 104 must NEVER receive WctPriorityInheritance!
             if d.pid == Some(104) {
@@ -284,6 +337,8 @@ fn run_dst_simulation(seed: u64, ticks: usize) -> DstSummary {
                             level,
                             core_tier,
                             eco_qos,
+                            memory_priority,
+                            io_priority,
                             ..
                         },
                     ) => {
@@ -298,9 +353,17 @@ fn run_dst_simulation(seed: u64, ticks: usize) -> DstSummary {
                                     priority: PriorityTarget::Normal,
                                     default_cpu_sets: Vec::new(),
                                     affinity_mask: None,
+                                    power_throttling: Some((0, 0)),
+                                    memory_priority: Some(5),
+                                    io_priority: Some(2),
                                 },
-                                core_tier.is_some(),
-                                eco_qos.is_some(),
+                                ResourceOwnership {
+                                    priority: true,
+                                    cores: core_tier.is_some(),
+                                    power_throttling: eco_qos.is_some(),
+                                    memory_priority: memory_priority.is_some(),
+                                    io_priority: io_priority.is_some(),
+                                },
                             );
                             restraints_enforced += 1;
                         }
@@ -308,7 +371,10 @@ fn run_dst_simulation(seed: u64, ticks: usize) -> DstSummary {
                     (
                         Some(id),
                         GovernorAction::ApplyStaticRule {
-                            core_tier, eco_qos, ..
+                            priority,
+                            core_tier,
+                            eco_qos,
+                            ..
                         },
                     ) => {
                         engine.confirm_static_rule_enforced(
@@ -318,9 +384,17 @@ fn run_dst_simulation(seed: u64, ticks: usize) -> DstSummary {
                                 priority: PriorityTarget::Normal,
                                 default_cpu_sets: Vec::new(),
                                 affinity_mask: None,
+                                power_throttling: Some((0, 0)),
+                                memory_priority: Some(5),
+                                io_priority: Some(2),
                             },
-                            core_tier.is_some(),
-                            eco_qos.is_some(),
+                            ResourceOwnership {
+                                priority: priority.is_some(),
+                                cores: core_tier.is_some(),
+                                power_throttling: eco_qos.is_some(),
+                                memory_priority: false,
+                                io_priority: false,
+                            },
                             true,
                         );
                     }
@@ -405,18 +479,34 @@ fn seeded_5000_tick_dst_is_bit_exact_and_exercises_all_subsystems() {
         run1.trace_digest, run2.trace_digest,
         "DST replay MUST be bit-exact across identical seeds"
     );
-    const EXPECTED_DST_DIGEST: u64 = 0x8cd9_8e3d_e3ce_243c;
+    const EXPECTED_DST_DIGEST: u64 = 0x6c9f_7aff_5c8b_6f36;
     assert_eq!(
         run1.trace_digest, EXPECTED_DST_DIGEST,
         "DST digest drifted from pinned regression oracle"
     );
     assert_eq!(run1.total_decisions, run2.total_decisions);
-    assert!(run1.restraints_enforced > 50, "expected >=50 restraints, got {}", run1.restraints_enforced);
-    assert!(run1.upip_restores > 10, "expected >=10 uPIP-WCT restores, got {}", run1.upip_restores);
+    assert!(
+        run1.restraints_enforced > 50,
+        "expected >=50 restraints, got {}",
+        run1.restraints_enforced
+    );
+    assert!(
+        run1.upip_restores > 10,
+        "expected >=10 uPIP-WCT restores, got {}",
+        run1.upip_restores
+    );
     assert!(run1.deadlock_alerts >= 1, "expected deadlock alert");
     assert!(run1.refault_backoffs >= 1, "expected refault backoff");
-    assert!(run1.power_switches >= 5, "expected >=5 confirmed power switches, got {}", run1.power_switches);
-    assert!(run1.power_restores >= 5, "expected >=5 confirmed power restores, got {}", run1.power_restores);
+    assert!(
+        run1.power_switches >= 5,
+        "expected >=5 confirmed power switches, got {}",
+        run1.power_switches
+    );
+    assert!(
+        run1.power_restores >= 5,
+        "expected >=5 confirmed power restores, got {}",
+        run1.power_restores
+    );
     eprintln!(
         "[DST PASS] 5,000 ticks | digest={:#018x} | decisions={} | enforced={} | uPIP={} | deadlocks={} | refault_backoffs={} | power={}/{}",
         run1.trace_digest,

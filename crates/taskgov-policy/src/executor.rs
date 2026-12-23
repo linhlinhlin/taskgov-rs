@@ -7,8 +7,9 @@ use std::collections::HashSet;
 use taskgov_core::{CoreTierDto, CpuTopologySnapshot, ProcessIdentity, RingBuffer, SystemSnapshot};
 use taskgov_sys::{
     apply_verified_controls, get_active_power_scheme, restore_verified_controls,
-    set_active_power_scheme, trim_verified_working_set, EcoQosState, PowerSchemeGuid,
-    PriorityClass, ProcessControlPatch, SavedProcessState, SysError, SysResult,
+    set_active_power_scheme, trim_verified_working_set, EcoQosState, IoPriorityHint,
+    MemoryPriorityLevel, PowerSchemeGuid, PowerThrottlingRaw, PriorityClass, ProcessControlPatch,
+    ResourceRestoreMask, SavedProcessState, SysError, SysResult,
 };
 
 use crate::config::{CoreTierTarget, EcoQosTarget, GovernorConfig, PriorityTarget};
@@ -16,7 +17,7 @@ use crate::engine::{
     find_process_identity, DecisionOutcome, GovernorAction, GovernorDecision, GovernorEngine,
     RuleSource,
 };
-use crate::fsm::SavedProcessSnapshot;
+use crate::fsm::{ResourceOwnership, SavedProcessSnapshot};
 
 #[derive(Debug, Clone)]
 pub struct TickSummary {
@@ -130,7 +131,8 @@ impl GovernorRuntime {
                 // B1 + B5: Once ANY action for `id` fails/denies OR enters `PendingRestore`
                 // mid-tick (e.g., `PartialRollbackFailed`), NEVER execute subsequent non-restore
                 // mutations for `id` in the same tick!
-                if !is_restore && (halted_ids.contains(&id) || self.engine.has_pending_restore(id)) {
+                if !is_restore && (halted_ids.contains(&id) || self.engine.has_pending_restore(id))
+                {
                     if matches!(decision.action, GovernorAction::RestrainProcess { .. }) {
                         self.engine.rollback_failed_restraint(id);
                     }
@@ -215,29 +217,37 @@ impl GovernorRuntime {
                 priority,
                 core_tier,
                 eco_qos,
+                memory_priority,
+                io_priority,
             } => {
                 let Some(id) = Self::resolve_identity(decision, snapshot) else {
                     return DecisionOutcome::Failed("missing process identity".into());
                 };
                 let resolved_sets = self.resolve_cpu_sets(*core_tier);
+                let mem_prio = memory_priority.and_then(MemoryPriorityLevel::from_u8);
+                let io_prio = io_priority.and_then(IoPriorityHint::from_u8);
                 let patch = ProcessControlPatch {
                     priority: Some(PriorityClass::from(*priority)),
                     cpu_sets: resolved_sets,
                     affinity_mask: None,
                     eco_qos: eco_qos.map(EcoQosState::from),
+                    memory_priority: mem_prio,
+                    io_priority: io_prio,
+                };
+                let applied_mutated = ResourceOwnership {
+                    priority: true,
+                    cores: resolved_sets.is_some(),
+                    power_throttling: eco_qos.is_some(),
+                    memory_priority: mem_prio.is_some(),
+                    io_priority: io_prio.is_some(),
                 };
                 match apply_verified_controls(id.pid, id.creation_time_100ns, &patch) {
                     Ok(saved) => {
                         self.engine.confirm_restraint_enforced(
                             id,
                             *level,
-                            SavedProcessSnapshot {
-                                priority: PriorityTarget::from(saved.priority),
-                                default_cpu_sets: saved.default_cpu_sets,
-                                affinity_mask: saved.affinity_mask,
-                            },
-                            resolved_sets.is_some(),
-                            matches!(eco_qos, Some(EcoQosTarget::Enabled | EcoQosTarget::Disabled)),
+                            snapshot_from_sys(saved),
+                            applied_mutated,
                         );
                         DecisionOutcome::Applied
                     }
@@ -245,18 +255,12 @@ impl GovernorRuntime {
                         primary,
                         rollback,
                         saved,
-                        applied_cores,
-                        applied_eco,
+                        mutated,
                     }) => {
                         self.engine.record_partial_rollback_pending_restore(
                             id,
-                            SavedProcessSnapshot {
-                                priority: PriorityTarget::from(saved.priority),
-                                default_cpu_sets: saved.default_cpu_sets,
-                                affinity_mask: saved.affinity_mask,
-                            },
-                            applied_cores,
-                            applied_eco,
+                            snapshot_from_sys(*saved),
+                            ownership_from_sys_mask(mutated),
                         );
                         DecisionOutcome::Failed(format!(
                             "partial rollback failed (primary={primary}; rollback={rollback}); queued PendingRestore"
@@ -272,23 +276,27 @@ impl GovernorRuntime {
                 priority,
                 restore_cpu_sets,
                 restore_affinity_mask,
-                restore_cores_to_all,
-                restore_eco_qos,
+                restore_power_throttling,
+                restore_memory_priority,
+                restore_io_priority,
+                restore_mask,
             } => {
                 let Some(id) = Self::resolve_identity(decision, snapshot) else {
                     return DecisionOutcome::Failed("missing process identity".into());
                 };
-                let saved = SavedProcessState {
-                    priority: PriorityClass::from(*priority),
-                    default_cpu_sets: restore_cpu_sets.clone().unwrap_or_default(),
-                    affinity_mask: *restore_affinity_mask,
-                };
+                let saved = sys_state_from_restore(
+                    *priority,
+                    restore_cpu_sets.clone().unwrap_or_default(),
+                    *restore_affinity_mask,
+                    *restore_power_throttling,
+                    *restore_memory_priority,
+                    *restore_io_priority,
+                );
                 match restore_verified_controls(
                     id.pid,
                     id.creation_time_100ns,
                     &saved,
-                    *restore_cores_to_all,
-                    *restore_eco_qos,
+                    sys_mask_from_ownership(*restore_mask),
                 ) {
                     Ok(()) => {
                         self.engine.confirm_restore_completed(id);
@@ -320,6 +328,8 @@ impl GovernorRuntime {
                     cpu_sets,
                     affinity_mask: *affinity_mask,
                     eco_qos: eco_qos.map(EcoQosState::from),
+                    memory_priority: None,
+                    io_priority: None,
                 };
                 let is_throttling = matches!(
                     priority,
@@ -330,18 +340,21 @@ impl GovernorRuntime {
                         Some(CoreTierTarget::Efficiency | CoreTierTarget::BackgroundPool)
                     )
                     || affinity_mask.is_some();
+                // B01: Track EVERY mutated resource independently, including `EcoQosTarget::Default`!
+                let applied_mutated = ResourceOwnership {
+                    priority: priority.is_some(),
+                    cores: cpu_sets.is_some(),
+                    power_throttling: eco_qos.is_some(),
+                    memory_priority: false,
+                    io_priority: false,
+                };
                 match apply_verified_controls(id.pid, id.creation_time_100ns, &patch) {
                     Ok(saved) => {
                         self.engine.confirm_static_rule_enforced(
                             id,
                             rule_name,
-                            SavedProcessSnapshot {
-                                priority: PriorityTarget::from(saved.priority),
-                                default_cpu_sets: saved.default_cpu_sets,
-                                affinity_mask: saved.affinity_mask,
-                            },
-                            cpu_sets.is_some(),
-                            matches!(eco_qos, Some(EcoQosTarget::Enabled | EcoQosTarget::Disabled)),
+                            snapshot_from_sys(saved),
+                            applied_mutated,
                             is_throttling,
                         );
                         DecisionOutcome::Applied
@@ -350,18 +363,12 @@ impl GovernorRuntime {
                         primary,
                         rollback,
                         saved,
-                        applied_cores,
-                        applied_eco,
+                        mutated,
                     }) => {
                         self.engine.record_partial_rollback_pending_restore(
                             id,
-                            SavedProcessSnapshot {
-                                priority: PriorityTarget::from(saved.priority),
-                                default_cpu_sets: saved.default_cpu_sets,
-                                affinity_mask: saved.affinity_mask,
-                            },
-                            applied_cores,
-                            applied_eco,
+                            snapshot_from_sys(*saved),
+                            ownership_from_sys_mask(mutated),
                         );
                         DecisionOutcome::Failed(format!(
                             "partial rollback failed (primary={primary}; rollback={rollback}); queued PendingRestore"
@@ -406,7 +413,8 @@ impl GovernorRuntime {
                 };
                 match res {
                     Ok(()) => {
-                        self.engine.confirm_power_plan_enforced(profile_name, prev_guid);
+                        self.engine
+                            .confirm_power_plan_enforced(profile_name, prev_guid);
                         DecisionOutcome::Applied
                     }
                     Err(err) => self.classify_error(err, None, decision.timestamp_unix_ms),
@@ -441,23 +449,27 @@ impl GovernorRuntime {
                 priority,
                 restore_cpu_sets,
                 restore_affinity_mask,
-                restore_cores_to_all,
-                restore_eco_qos,
+                restore_power_throttling,
+                restore_memory_priority,
+                restore_io_priority,
+                restore_mask,
             } => {
                 let Some(id) = decision.identity else {
                     return DecisionOutcome::Failed("missing process identity".into());
                 };
-                let saved = SavedProcessState {
-                    priority: PriorityClass::from(*priority),
-                    default_cpu_sets: restore_cpu_sets.clone().unwrap_or_default(),
-                    affinity_mask: *restore_affinity_mask,
-                };
+                let saved = sys_state_from_restore(
+                    *priority,
+                    restore_cpu_sets.clone().unwrap_or_default(),
+                    *restore_affinity_mask,
+                    *restore_power_throttling,
+                    *restore_memory_priority,
+                    *restore_io_priority,
+                );
                 match restore_verified_controls(
                     id.pid,
                     id.creation_time_100ns,
                     &saved,
-                    *restore_cores_to_all,
-                    *restore_eco_qos,
+                    sys_mask_from_ownership(*restore_mask),
                 ) {
                     Ok(()) => {
                         self.engine.confirm_restore_completed(id);
@@ -506,5 +518,59 @@ impl GovernorRuntime {
             return DecisionOutcome::AccessDeniedBackoff;
         }
         DecisionOutcome::Failed(err.to_string())
+    }
+}
+
+fn sys_mask_from_ownership(m: ResourceOwnership) -> ResourceRestoreMask {
+    ResourceRestoreMask {
+        priority: m.priority,
+        cores: m.cores,
+        power_throttling: m.power_throttling,
+        memory_priority: m.memory_priority,
+        io_priority: m.io_priority,
+    }
+}
+
+fn ownership_from_sys_mask(m: ResourceRestoreMask) -> ResourceOwnership {
+    ResourceOwnership {
+        priority: m.priority,
+        cores: m.cores,
+        power_throttling: m.power_throttling,
+        memory_priority: m.memory_priority,
+        io_priority: m.io_priority,
+    }
+}
+
+fn snapshot_from_sys(saved: SavedProcessState) -> SavedProcessSnapshot {
+    SavedProcessSnapshot {
+        priority: PriorityTarget::from(saved.priority),
+        default_cpu_sets: saved.default_cpu_sets,
+        affinity_mask: saved.affinity_mask,
+        power_throttling: saved
+            .power_throttling
+            .map(|pt| (pt.control_mask, pt.state_mask)),
+        memory_priority: saved.memory_priority.map(|mp| mp as u8),
+        io_priority: saved.io_priority.map(|io| io as u8),
+    }
+}
+
+fn sys_state_from_restore(
+    priority: PriorityTarget,
+    default_cpu_sets: Vec<u32>,
+    affinity_mask: Option<usize>,
+    power_throttling: Option<(u32, u32)>,
+    memory_priority: Option<u8>,
+    io_priority: Option<u8>,
+) -> SavedProcessState {
+    SavedProcessState {
+        priority: PriorityClass::from(priority),
+        default_cpu_sets,
+        affinity_mask,
+        power_throttling: power_throttling.map(|(control_mask, state_mask)| PowerThrottlingRaw {
+            control_mask,
+            state_mask,
+        }),
+        memory_priority: memory_priority.and_then(MemoryPriorityLevel::from_u8),
+        io_priority: io_priority.and_then(IoPriorityHint::from_u8),
     }
 }

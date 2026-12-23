@@ -37,13 +37,7 @@ pub struct LogicalCoreInfo {
 pub fn query_cpu_topology() -> SysResult<Vec<LogicalCoreInfo>> {
     let mut required_len: u32 = 0;
     let ok = unsafe {
-        GetSystemCpuSetInformation(
-            ptr::null_mut(),
-            0,
-            &mut required_len,
-            ptr::null_mut(),
-            0,
-        )
+        GetSystemCpuSetInformation(ptr::null_mut(), 0, &mut required_len, ptr::null_mut(), 0)
     };
     if ok == 0 {
         let err = unsafe { GetLastError() };
@@ -82,9 +76,7 @@ pub fn query_cpu_topology() -> SysResult<Vec<LogicalCoreInfo>> {
     let total = (returned_len as usize).min(buf.len());
 
     while offset + core::mem::size_of::<SYSTEM_CPU_SET_INFORMATION>() <= total {
-        let info = unsafe {
-            &*(buf.as_ptr().add(offset) as *const SYSTEM_CPU_SET_INFORMATION)
-        };
+        let info = unsafe { &*(buf.as_ptr().add(offset) as *const SYSTEM_CPU_SET_INFORMATION) };
         if info.Size == 0 {
             break;
         }
@@ -234,7 +226,13 @@ impl TopologyPartition {
 mod tests {
     use super::{CoreTier, LogicalCoreInfo, PartitionMode, TopologyPartition};
 
-    fn make_core(id: u32, core_idx: u8, logical_idx: u8, eff: u8, tier: CoreTier) -> LogicalCoreInfo {
+    fn make_core(
+        id: u32,
+        core_idx: u8,
+        logical_idx: u8,
+        eff: u8,
+        tier: CoreTier,
+    ) -> LogicalCoreInfo {
         LogicalCoreInfo {
             cpu_set_id: id,
             group: 0,

@@ -5,11 +5,160 @@ use std::collections::{HashMap, HashSet};
 
 use taskgov_core::{ProcessSnapshot, SystemSnapshot};
 
-use crate::config::{wildcard_match_ci, PriorityTarget};
-use crate::engine::{DecisionOutcome, GovernorAction, GovernorDecision, GovernorEngine, RuleSource};
-use crate::fsm::{ProcessGovState, ProtectionReason};
+use crate::config::{wildcard_match_ci, CoreTierTarget, EcoQosTarget, PriorityTarget, ProcessRule};
+use crate::engine::{
+    DecisionOutcome, GovernorAction, GovernorDecision, GovernorEngine, RuleSource,
+    TrackedProcessEntry,
+};
+use crate::fsm::{ProcessGovState, ProtectionReason, ResourceOwnership, SavedProcessSnapshot};
+
+/// Clears all OS-enforced tracking state on `entry` once restoration completes or external
+/// Realtime promotion supersedes the sole priority-only mutation (`B02`).
+pub(crate) fn clear_entry_os_state(entry: &mut TrackedProcessEntry) {
+    entry.fsm = ProcessGovState::Unrestrained { high_cpu_streak: 0 };
+    entry.static_rule_enforced_on_os = false;
+    entry.static_rule_is_throttling = false;
+    entry.static_pending_restore = false;
+    entry.static_rule_applied = None;
+    entry.static_mutated = ResourceOwnership::default();
+    entry.preserve_external_realtime = false;
+    entry.original_os_snapshot = None;
+    entry.retry_backoff_until_ms = None;
+    entry.retry_backoff_protection_urgency = 0;
+}
+
+/// Returns `true` iff any TaskGov OS mutation remains to be restored after honoring
+/// `preserve_external_realtime` (`B02`).
+pub(crate) fn has_remaining_os_work(
+    entry: &TrackedProcessEntry,
+    preserve_external_realtime: bool,
+) -> bool {
+    let fsm_mutated = match &entry.fsm {
+        ProcessGovState::Restrained {
+            enforced_on_os: true,
+            mutated,
+            ..
+        }
+        | ProcessGovState::PendingRestore { mutated, .. } => *mutated,
+        _ => ResourceOwnership::default(),
+    };
+    let mut mask = fsm_mutated.union(entry.static_mutated);
+    if preserve_external_realtime {
+        mask.priority = false;
+    }
+    let has_affinity = entry
+        .original_os_snapshot
+        .as_ref()
+        .and_then(|s| s.affinity_mask)
+        .is_some();
+    mask.any() || has_affinity
+}
+
+/// Canonical constructor for `GovernorAction::RestoreProcess` so EVERY restore path
+/// (PendingRestore retry, uPIP-WCT release, ProBalance release, StaticRule release, Shutdown)
+/// faithfully carries all 6 captured pre-intervention OS attributes and the exact per-resource
+/// restoration mask (`B1`, `B4`, `B5`, `B01`, `B02`).
+pub(crate) fn build_restore_action(
+    canonical: Option<SavedProcessSnapshot>,
+    mut restore_mask: ResourceOwnership,
+    preserve_external_realtime: bool,
+) -> GovernorAction {
+    if preserve_external_realtime {
+        restore_mask.priority = false;
+    }
+    let priority = canonical
+        .as_ref()
+        .map(|s| s.priority)
+        .unwrap_or(PriorityTarget::Normal);
+    let restore_cpu_sets = canonical.as_ref().map(|s| s.default_cpu_sets.clone());
+    let restore_affinity_mask = canonical.as_ref().and_then(|s| s.affinity_mask);
+    let restore_power_throttling = canonical.as_ref().and_then(|s| s.power_throttling);
+    let restore_memory_priority = canonical.as_ref().and_then(|s| s.memory_priority);
+    let restore_io_priority = canonical.and_then(|s| s.io_priority);
+    GovernorAction::RestoreProcess {
+        priority,
+        restore_cpu_sets,
+        restore_affinity_mask,
+        restore_power_throttling,
+        restore_memory_priority,
+        restore_io_priority,
+        restore_mask,
+    }
+}
 
 impl GovernorEngine {
+    /// Evaluates a matched declarative static rule for one process (after ProBalance FSM
+    /// confirmed no real OS restoration occurred on this tick).
+    #[allow(clippy::too_many_arguments)]
+    pub(crate) fn evaluate_static_rule_for_process(
+        &mut self,
+        proc: &ProcessSnapshot,
+        rule: &ProcessRule,
+        topology: &taskgov_core::CpuTopologySnapshot,
+        now_ms: u64,
+        current_urgency: u8,
+        static_blocked_by_protection: bool,
+        decisions: &mut Vec<GovernorDecision>,
+    ) {
+        let is_realtime = proc.base_priority >= 24;
+        // B02-R1: Every valid configured priority target is strictly below `Realtime` (`>= 24`),
+        // so NEVER demote a fresh Realtime process via `rule.priority` and never clear its
+        // HighQoS override via `EcoQosTarget::Default` or throttle it via `EcoQosTarget::Enabled`.
+        let effective_priority = if is_realtime { None } else { rule.priority };
+        let effective_eco = if is_realtime
+            && matches!(
+                rule.eco_qos,
+                Some(EcoQosTarget::Enabled | EcoQosTarget::Default)
+            ) {
+            None
+        } else {
+            rule.eco_qos
+        };
+        let effective_tier = rule.core_tier.filter(|tier| match tier {
+            CoreTierTarget::All => true,
+            CoreTierTarget::Efficiency => topology.is_hybrid,
+            CoreTierTarget::Performance => {
+                topology.is_hybrid || !topology.partition.interactive_core_ids.is_empty()
+            }
+            CoreTierTarget::BackgroundPool => !topology.partition.background_pool_ids.is_empty(),
+        });
+        let has_action = effective_priority.is_some()
+            || effective_tier.is_some()
+            || rule.affinity_mask.is_some()
+            || effective_eco.is_some();
+
+        if !has_action || static_blocked_by_protection {
+            return;
+        }
+
+        let entry = self.tracked.entry(proc.identity).or_default();
+        entry.last_tick_protection_urgency = current_urgency;
+        let already_satisfied = entry.static_rule_applied.as_deref() == Some(rule.name.as_str())
+            && (self.config.dry_run || entry.static_rule_enforced_on_os);
+
+        if !already_satisfied {
+            if self.config.dry_run {
+                entry.static_rule_applied = Some(rule.name.clone());
+            }
+            decisions.push(GovernorDecision {
+                timestamp_unix_ms: now_ms,
+                pid: Some(proc.identity.pid),
+                identity: Some(proc.identity),
+                process_name: proc.name.clone(),
+                source: RuleSource::StaticRule(rule.name.clone()),
+                reason: format!("Matched declarative rule `{}`", rule.name),
+                action: GovernorAction::ApplyStaticRule {
+                    priority: effective_priority,
+                    core_tier: effective_tier,
+                    affinity_mask: rule.affinity_mask,
+                    eco_qos: effective_eco,
+                },
+                dry_run: self.config.dry_run,
+                outcome: DecisionOutcome::Planned,
+            });
+        }
+    }
+
     /// Produces unified shutdown restoration decisions for EVERY process modified on the OS
     /// (combining ProBalance + StaticRule into one canonical restore to `original_os_snapshot`,
     /// closing `B4` & `B5`), WITHOUT clearing state until `confirm_restore_completed` runs!
@@ -20,30 +169,28 @@ impl GovernorEngine {
                 || entry.static_rule_enforced_on_os
                 || entry.static_pending_restore;
             if needs_os_restore {
-                let saved_snap = entry.original_os_snapshot.clone().or_else(|| match &entry.fsm {
-                    ProcessGovState::Restrained { saved, .. }
-                    | ProcessGovState::PendingRestore { saved, .. } => saved.clone(),
-                    _ => None,
-                });
-                let restore_prio = saved_snap
-                    .as_ref()
-                    .map(|s| s.priority)
-                    .unwrap_or(PriorityTarget::Normal);
-                let restore_sets = saved_snap.as_ref().map(|s| s.default_cpu_sets.clone());
-                let restore_aff = saved_snap.as_ref().and_then(|s| s.affinity_mask);
-                let (fsm_cores, fsm_eco) = match &entry.fsm {
-                    ProcessGovState::Restrained {
-                        assigned_cores,
-                        enabled_eco,
+                let saved_snap = entry
+                    .original_os_snapshot
+                    .clone()
+                    .or_else(|| match &entry.fsm {
+                        ProcessGovState::Restrained { saved, .. }
+                        | ProcessGovState::PendingRestore { saved, .. } => saved.clone(),
+                        _ => None,
+                    });
+                let (fsm_mutated, fsm_preserve_rt) = match &entry.fsm {
+                    ProcessGovState::Restrained { mutated, .. } => (*mutated, false),
+                    ProcessGovState::PendingRestore {
+                        mutated,
+                        preserve_external_realtime,
                         ..
-                    }
-                    | ProcessGovState::PendingRestore {
-                        assigned_cores,
-                        enabled_eco,
-                        ..
-                    } => (*assigned_cores, *enabled_eco),
-                    _ => (false, false),
+                    } => (*mutated, *preserve_external_realtime),
+                    _ => (ResourceOwnership::default(), false),
                 };
+                let preserve_rt = fsm_preserve_rt || entry.preserve_external_realtime;
+                if !has_remaining_os_work(entry, preserve_rt) {
+                    clear_entry_os_state(entry);
+                    continue;
+                }
                 decisions.push(GovernorDecision {
                     timestamp_unix_ms: now_ms,
                     pid: Some(id.pid),
@@ -51,13 +198,11 @@ impl GovernorEngine {
                     process_name: format!("PID {}", id.pid),
                     source: RuleSource::ShutdownRestore,
                     reason: "Governor shutting down; restoring original OS scheduling state".into(),
-                    action: GovernorAction::RestoreProcess {
-                        priority: restore_prio,
-                        restore_cpu_sets: restore_sets,
-                        restore_affinity_mask: restore_aff,
-                        restore_cores_to_all: fsm_cores || entry.static_assigned_cores,
-                        restore_eco_qos: fsm_eco || entry.static_enabled_eco,
-                    },
+                    action: build_restore_action(
+                        saved_snap,
+                        fsm_mutated.union(entry.static_mutated),
+                        preserve_rt,
+                    ),
                     dry_run: false,
                     outcome: DecisionOutcome::Planned,
                 });
@@ -105,7 +250,8 @@ impl GovernorEngine {
             {
                 entry.refault_recorded_for_last_trim = true;
                 entry.refault_backoff_exp = entry.refault_backoff_exp.saturating_add(1).min(8);
-                let mult = (1u64 << entry.refault_backoff_exp).min(mg.max_backoff_multiplier as u64);
+                let mult =
+                    (1u64 << entry.refault_backoff_exp).min(mg.max_backoff_multiplier as u64);
                 let next_cooldown_secs = mg.cooldown_secs.saturating_mul(mult);
                 decisions.push(GovernorDecision {
                     timestamp_unix_ms: now_ms,

@@ -4,13 +4,13 @@
 #![forbid(unsafe_code)]
 
 use taskgov_core::{
-    ConformalLatencySnapshot, CoreTierDto, CpuTopologySnapshot, LogicalCoreDto, PartitionModeDto,
-    ProcessIdentity, ProcessSnapshot, SelfKpiSnapshot, SystemSnapshot, SystemTelemetrySample,
-    TopologyPartitionDto, WctDependencyGraph,
+    ConformalLatencySnapshot, CoreTierDto, CpuTopologySnapshot, LatencyClass, LavdTelemetry,
+    LogicalCoreDto, PartitionModeDto, ProcessIdentity, ProcessSnapshot, SelfKpiSnapshot,
+    SystemSnapshot, SystemTelemetrySample, TopologyPartitionDto, WctDependencyGraph,
 };
 use taskgov_policy::{
     CoreTierTarget, EcoQosTarget, GovernorAction, GovernorConfig, GovernorEngine, PriorityTarget,
-    RestraintLevel, RuleSource,
+    ResourceOwnership, RestraintLevel, RuleSource,
 };
 
 fn hybrid_topology() -> CpuTopologySnapshot {
@@ -93,6 +93,7 @@ fn make_proc(pid: u32, name: &str, cpu: f32, rss_mib: u64, is_fg: bool) -> Proce
         io_read_bytes_per_sec: 0,
         io_write_bytes_per_sec: 0,
         is_foreground: is_fg,
+        lavd: LavdTelemetry::default(),
         threads: Vec::new(),
     }
 }
@@ -168,6 +169,8 @@ fn probalance_restrains_on_hybrid_and_uniform_smt_and_restores_on_wct_upip() {
             priority: PriorityTarget::BelowNormal,
             core_tier: Some(CoreTierTarget::BackgroundPool),
             eco_qos: Some(EcoQosTarget::Enabled),
+            memory_priority: Some(2),
+            io_priority: Some(1),
         }
     );
 
@@ -182,7 +185,10 @@ fn probalance_restrains_on_hybrid_and_uniform_smt_and_restores_on_wct_upip() {
     let d2 = engine.evaluate(&s2, &topo);
     assert_eq!(d2.len(), 1);
     assert_eq!(d2[0].source, RuleSource::WctPriorityInheritance);
-    assert!(matches!(d2[0].action, GovernorAction::RestoreProcess { .. }));
+    assert!(matches!(
+        d2[0].action,
+        GovernorAction::RestoreProcess { .. }
+    ));
     assert_eq!(engine.active_restraint_count(), 0);
 }
 
@@ -219,6 +225,11 @@ fn conformal_gating_caps_at_l1_when_calm_and_escalates_on_jitter_pressure() {
         empirical_coverage: 0.95,
         budget_ms: 2.0,
         pressure_exceeded: false,
+        scorecast_ms: 0.3,
+        pid_integral_ms: 0.0,
+        e_cusum_value: 1.0,
+        e_cusum_threshold: 100.0,
+        e_cusum_alarm: false,
     });
     let d1 = engine.evaluate(&s1, &topo);
     assert_eq!(d1.len(), 1);
@@ -229,14 +240,28 @@ fn conformal_gating_caps_at_l1_when_calm_and_escalates_on_jitter_pressure() {
             priority: PriorityTarget::BelowNormal,
             core_tier: None,
             eco_qos: None,
+            memory_priority: None,
+            io_priority: None,
         }
     );
 
     let mut s2 = s1.clone();
     s2.sample.timestamp_unix_ms = 2000;
-    s2.sample.conformal_latency.as_mut().unwrap().latest_jitter_ms = 6.5;
-    s2.sample.conformal_latency.as_mut().unwrap().conformal_upper_ms = 6.5;
-    s2.sample.conformal_latency.as_mut().unwrap().pressure_exceeded = true;
+    s2.sample
+        .conformal_latency
+        .as_mut()
+        .unwrap()
+        .latest_jitter_ms = 6.5;
+    s2.sample
+        .conformal_latency
+        .as_mut()
+        .unwrap()
+        .conformal_upper_ms = 6.5;
+    s2.sample
+        .conformal_latency
+        .as_mut()
+        .unwrap()
+        .pressure_exceeded = true;
     let d2 = engine.evaluate(&s2, &topo);
     assert_eq!(d2.len(), 1);
     assert_eq!(
@@ -246,6 +271,8 @@ fn conformal_gating_caps_at_l1_when_calm_and_escalates_on_jitter_pressure() {
             priority: PriorityTarget::BelowNormal,
             core_tier: Some(CoreTierTarget::Efficiency),
             eco_qos: Some(EcoQosTarget::Enabled),
+            memory_priority: Some(2),
+            io_priority: Some(1),
         }
     );
 }
@@ -283,7 +310,10 @@ fn dry_run_to_enforce_reconciles_immediately_without_dropping_hog() {
     let d2 = engine.evaluate(&s2, &topo);
     assert_eq!(d2.len(), 1);
     assert!(!d2[0].dry_run);
-    assert!(matches!(d2[0].action, GovernorAction::RestrainProcess { .. }));
+    assert!(matches!(
+        d2[0].action,
+        GovernorAction::RestrainProcess { .. }
+    ));
 }
 
 #[test]
@@ -315,7 +345,10 @@ fn refault_aware_smart_trim_backs_off_exponentially_after_page_fault_spike() {
     );
     let d1 = engine.evaluate(&s1, &topo);
     assert_eq!(d1.len(), 1);
-    assert!(matches!(d1[0].action, GovernorAction::TrimWorkingSet { .. }));
+    assert!(matches!(
+        d1[0].action,
+        GovernorAction::TrimWorkingSet { .. }
+    ));
     // Confirm OS trim succeeded (`M5`: Dry-Run or failed trims must NOT trigger refault backoff).
     engine.confirm_trim_enforced(d1[0].identity.unwrap(), 10_000);
 
@@ -432,14 +465,28 @@ fn b3_b4_b5_access_denied_and_failed_restore_preserve_original_os_snapshot() {
             priority: PriorityTarget::AboveNormal,
             default_cpu_sets: vec![256, 257],
             affinity_mask: Some(0xFF),
+            power_throttling: Some((1, 0)),
+            memory_priority: Some(5),
+            io_priority: Some(2),
         },
-        true,
-        true,
+        ResourceOwnership {
+            priority: true,
+            cores: true,
+            power_throttling: true,
+            memory_priority: false,
+            io_priority: false,
+        },
         true,
     );
 
     // Now ProBalance also restrains it (OS snapshot now reads BelowNormal, but original_os_snapshot keeps AboveNormal!).
-    let s1 = make_snapshot(1_000, 90.0, 50, Some(500), vec![make_proc(500, "fg.exe", 1.0, 40, true), hog.clone()]);
+    let s1 = make_snapshot(
+        1_000,
+        90.0,
+        50,
+        Some(500),
+        vec![make_proc(500, "fg.exe", 1.0, 40, true), hog.clone()],
+    );
     let d1 = engine.evaluate(&s1, &topo);
     assert_eq!(d1.len(), 1);
     engine.confirm_restraint_enforced(
@@ -449,17 +496,25 @@ fn b3_b4_b5_access_denied_and_failed_restore_preserve_original_os_snapshot() {
             priority: PriorityTarget::BelowNormal,
             default_cpu_sets: vec![],
             affinity_mask: None,
+            power_throttling: Some((1, 1)),
+            memory_priority: Some(2),
+            io_priority: Some(1),
         },
-        true,
-        true,
+        ResourceOwnership {
+            priority: true,
+            cores: true,
+            power_throttling: true,
+            memory_priority: true,
+            io_priority: true,
+        },
     );
 
     // B3: A later ACCESS_DENIED MUST NOT destroy enforced_restraint_count or original_os_snapshot!
     engine.record_access_denied(hog_id, 2_000);
     assert_eq!(engine.enforced_restraint_count(), 1);
 
-    // B4 + B5: Shutdown emits ONE unified restore carrying true original AboveNormal + affinity 0xFF,
-    // and retains it until confirm_restore_completed is called!
+    // B4 + B5: Shutdown emits ONE unified restore carrying true original AboveNormal + affinity 0xFF
+    // AND exact pre-intervention HighQoS (1,0), MemoryPriority(5), IoPriority(2)!
     let shut = engine.build_shutdown_restore_decisions(3_000);
     assert_eq!(shut.len(), 1);
     assert!(!shut[0].dry_run);
@@ -469,8 +524,16 @@ fn b3_b4_b5_access_denied_and_failed_restore_preserve_original_os_snapshot() {
             priority: PriorityTarget::AboveNormal,
             restore_cpu_sets: Some(vec![256, 257]),
             restore_affinity_mask: Some(0xFF),
-            restore_cores_to_all: true,
-            restore_eco_qos: true,
+            restore_power_throttling: Some((1, 0)),
+            restore_memory_priority: Some(5),
+            restore_io_priority: Some(2),
+            restore_mask: ResourceOwnership {
+                priority: true,
+                cores: true,
+                power_throttling: true,
+                memory_priority: true,
+                io_priority: true,
+            },
         }
     );
     // Before confirmation, state is STILL retained for retry!
@@ -534,6 +597,131 @@ fn upip_lease_prevents_chattering_across_polling_gaps_and_expires_cleanly() {
     s4.sample.timestamp_unix_ms = 7_500;
     let d4 = engine.evaluate(&s4, &topo);
     assert_eq!(d4.len(), 1);
-    assert!(matches!(d4[0].action, GovernorAction::RestrainProcess { .. }));
+    assert!(matches!(
+        d4[0].action,
+        GovernorAction::RestrainProcess { .. }
+    ));
     assert_eq!(engine.active_restraint_count(), 1);
+}
+
+#[test]
+fn winlavd_protects_lc_background_service_while_restraining_batch_hog_and_realtime_is_exempt() {
+    let mut cfg = GovernorConfig::default_recommended();
+    cfg.dry_run = false;
+    cfg.rules.clear();
+    cfg.power_profiles.clear();
+    cfg.memory_guard.enabled = false;
+    cfg.probalance.sustain_ticks = 1;
+    cfg.probalance.enable_conformal_gating = false;
+    cfg.probalance.enable_lavd_protection = true;
+
+    let topo = uniform_4c8t_topology();
+    let mut engine = GovernorEngine::new(cfg);
+
+    let mut lc_rpc = make_proc(901, "custom_rpc_audio.exe", 32.0, 120, false);
+    lc_rpc.lavd = LavdTelemetry {
+        context_switch_rate_hz: 3200.0,
+        avg_slice_us: 420.0,
+        waiting_ratio: 0.75,
+        sync_wait_ratio: 0.5,
+        latency_criticality_score: 76.0,
+        class: LatencyClass::LatencyCritical,
+    };
+
+    let mut batch_hog = make_proc(902, "batch_render.exe", 65.0, 200, false);
+    batch_hog.lavd = LavdTelemetry {
+        context_switch_rate_hz: 350.0,
+        avg_slice_us: 14_000.0,
+        waiting_ratio: 0.05,
+        sync_wait_ratio: 0.0,
+        latency_criticality_score: 5.5,
+        class: LatencyClass::BatchHog,
+    };
+
+    let mut realtime_proc = make_proc(903, "rt_dsp_engine.exe", 35.0, 100, false);
+    realtime_proc.base_priority = 24; // REALTIME_PRIORITY_CLASS
+
+    let snap = make_snapshot(
+        1_000,
+        95.0,
+        50,
+        Some(500),
+        vec![
+            make_proc(500, "fg.exe", 2.0, 40, true),
+            lc_rpc,
+            batch_hog,
+            realtime_proc,
+        ],
+    );
+
+    let decisions = engine.evaluate(&snap, &topo);
+    assert_eq!(
+        decisions.len(),
+        1,
+        "ONLY batch_hog (902) should be restrained; LC service (901) and Realtime (903) MUST be protected: {decisions:?}"
+    );
+    assert_eq!(decisions[0].pid, Some(902));
+    assert_eq!(
+        decisions[0].action,
+        GovernorAction::RestrainProcess {
+            level: RestraintLevel::L3FullEcoIsolated,
+            priority: PriorityTarget::BelowNormal,
+            core_tier: Some(CoreTierTarget::BackgroundPool),
+            eco_qos: Some(EcoQosTarget::Enabled),
+            memory_priority: Some(2),
+            io_priority: Some(1),
+        }
+    );
+}
+
+#[test]
+fn betting_e_cusum_alarm_escalates_to_l3_even_between_spike_samples() {
+    let mut cfg = GovernorConfig::default_recommended();
+    cfg.dry_run = false;
+    cfg.rules.clear();
+    cfg.power_profiles.clear();
+    cfg.memory_guard.enabled = false;
+    cfg.probalance.sustain_ticks = 1;
+    cfg.probalance.enable_conformal_gating = true;
+
+    let topo = uniform_4c8t_topology();
+    let mut engine = GovernorEngine::new(cfg);
+
+    let mut snap = make_snapshot(
+        1_000,
+        90.0,
+        50,
+        Some(500),
+        vec![
+            make_proc(500, "fg.exe", 2.0, 40, true),
+            make_proc(910, "hog.exe", 70.0, 200, false),
+        ],
+    );
+    snap.sample.conformal_latency = Some(ConformalLatencySnapshot {
+        samples: 20,
+        window_capacity: 32,
+        latest_jitter_ms: 1.5, // momentary dip below budget, while e-CUSUM alarm is active
+        conformal_upper_ms: 4.5,
+        target_alpha: 0.05,
+        effective_alpha: 0.04,
+        empirical_coverage: 0.92,
+        budget_ms: 2.0,
+        pressure_exceeded: true,
+        scorecast_ms: 3.2,
+        pid_integral_ms: 0.8,
+        e_cusum_value: 240.0,
+        e_cusum_threshold: 100.0,
+        e_cusum_alarm: true,
+    });
+    let d = engine.evaluate(&snap, &topo);
+    assert_eq!(d.len(), 1);
+    assert!(matches!(
+        d[0].action,
+        GovernorAction::RestrainProcess {
+            level: RestraintLevel::L3FullEcoIsolated,
+            memory_priority: Some(2),
+            io_priority: Some(1),
+            ..
+        }
+    ));
 }

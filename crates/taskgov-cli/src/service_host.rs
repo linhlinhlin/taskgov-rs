@@ -5,7 +5,7 @@
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Condvar, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -13,9 +13,10 @@ use serde_json::{json, Value};
 use taskgov_core::{CpuTopologySnapshot, SampleOptions, SystemCollector, SystemSnapshot};
 use taskgov_policy::{GovernorConfig, GovernorDecision, GovernorRuntime};
 use taskgov_sys::{
-    install_ctrl_c_flag, install_service, pipe_request, query_service_status,
-    run_service_dispatcher, set_current_thread_above_normal, uninstall_service, NamedPipeServer,
-    ServiceStatusReporter, DEFAULT_SERVICE_DISPLAY,
+    foreground_relay_pipe_for, install_ctrl_c_flag, install_service, pipe_request,
+    query_process_creation_time, query_service_status, run_service_dispatcher,
+    set_current_thread_above_normal, uninstall_service, ForegroundEventWatcher, NamedPipeServer,
+    ServiceStatusReporter, DEFAULT_SERVICE_DISPLAY, SDDL_FG_RELAY_PIPE,
 };
 
 use crate::cli_args::ServiceCommands;
@@ -27,6 +28,8 @@ struct DaemonSharedState {
     tick_count: u64,
     dry_run: bool,
     pending_dry_run_change: Option<bool>,
+    /// `(pid, verified_creation_time_100ns, received_at)` pushed by Session-1 relay (`B06`).
+    relayed_foreground: Option<(u32, Option<i64>, Instant)>,
     active_restraints: usize,
     enforced_restraints: usize,
     topology: CpuTopologySnapshot,
@@ -66,6 +69,8 @@ pub fn dispatch_service(action: ServiceCommands) -> Result<(), Box<dyn std::erro
                     if ctrl_c.load(Ordering::Acquire) {
                         stop_bridge.store(true, Ordering::Release);
                         let _ = pipe_request(&wake_pipe, br#"{"cmd":"__wake_stop"}"#, 500);
+                        let fg_wake = foreground_relay_pipe_for(&wake_pipe);
+                        let _ = pipe_request(&fg_wake, br#"{"cmd":"__wake_stop"}"#, 500);
                     }
                 });
                 run_daemon_loop(opts, stop, None)?;
@@ -83,6 +88,8 @@ pub fn dispatch_service(action: ServiceCommands) -> Result<(), Box<dyn std::erro
                         if scm_stop.load(Ordering::Acquire) {
                             stop_bridge.store(true, Ordering::Release);
                             let _ = pipe_request(&wake_pipe, br#"{"cmd":"__wake_stop"}"#, 500);
+                            let fg_wake = foreground_relay_pipe_for(&wake_pipe);
+                            let _ = pipe_request(&fg_wake, br#"{"cmd":"__wake_stop"}"#, 500);
                         }
                     });
                     run_daemon_loop(opts, stop, Some(reporter)).map_err(|e| e.to_string())
@@ -127,6 +134,9 @@ pub fn dispatch_service(action: ServiceCommands) -> Result<(), Box<dyn std::erro
             let resp = query_daemon_pipe(&pipe, json!({"cmd": cmd}))?;
             println!("{}", serde_json::to_string_pretty(&resp)?);
         }
+        ServiceCommands::Relay { pipe } => {
+            run_foreground_relay(&pipe)?;
+        }
         ServiceCommands::Install {
             service_name,
             config,
@@ -134,8 +144,11 @@ pub fn dispatch_service(action: ServiceCommands) -> Result<(), Box<dyn std::erro
             auto_start,
         } => {
             let exe = std::env::current_exe()?;
-            let mut cmdline =
-                format!("\"{}\" service run --service-name \"{}\"", exe.display(), service_name);
+            let mut cmdline = format!(
+                "\"{}\" service run --service-name \"{}\"",
+                exe.display(),
+                service_name
+            );
             if let Some(cfg_path) = config {
                 // Resolve absolute path because SCM services launch with System32 as cwd (`m7`).
                 let abs_cfg = std::fs::canonicalize(&cfg_path).unwrap_or(cfg_path);
@@ -202,19 +215,50 @@ pub fn run_daemon_loop(
         tick_count: 0,
         dry_run: initial_dry,
         pending_dry_run_change: None,
+        relayed_foreground: None,
         active_restraints: 0,
         enforced_restraints: 0,
         topology: topo.clone(),
         latest_snapshot: None,
         recent_decisions: Vec::new(),
     }));
+    let wake_signal = Arc::new((Mutex::new(0u64), Condvar::new()));
 
+    // Administrative control pipe (default LocalSystem/Administrator ACL) + dedicated
+    // least-privilege Session-1 foreground relay pipe (`<pipe>-fg`, Authenticated Users GRGW,
+    // strictly limited to `ping` and `set_foreground_pid`: closes `B05`).
     let pipe_server = NamedPipeServer::create(&opts.pipe)?;
+    let fg_pipe_name = foreground_relay_pipe_for(&opts.pipe);
+    let fg_pipe_server =
+        NamedPipeServer::create_with_sddl(&fg_pipe_name, Some(SDDL_FG_RELAY_PIPE))?;
     let (init_tx, init_rx) = std::sync::mpsc::channel::<Result<(), String>>();
 
     let gov_shared = Arc::clone(&shared);
     let gov_stop = Arc::clone(&stop);
+    let gov_wake = Arc::clone(&wake_signal);
     let gov_thread = thread::spawn(move || {
+        struct ServiceRestoreGuard(GovernorRuntime);
+        impl Drop for ServiceRestoreGuard {
+            fn drop(&mut self) {
+                if self.0.has_any_enforced_os_state() {
+                    let restored = self.0.restore_all(unix_now_ms());
+                    for d in restored {
+                        if !matches!(
+                            d.outcome,
+                            taskgov_policy::DecisionOutcome::Applied
+                                | taskgov_policy::DecisionOutcome::DryRunLogged
+                                | taskgov_policy::DecisionOutcome::IdentityMismatchSkipped
+                        ) {
+                            eprintln!(
+                                "[taskgov-service] shutdown restore failed for {}: {:?}",
+                                d.process_name, d.outcome
+                            );
+                        }
+                    }
+                }
+            }
+        }
+
         let _ = set_current_thread_above_normal();
         let mut collector = match SystemCollector::new(300) {
             Ok(c) => c,
@@ -234,32 +278,76 @@ pub fn run_daemon_loop(
         if let Ok(mut guard) = gov_shared.lock() {
             guard.latest_snapshot = Some(warmup);
         }
-        // Construct GovernorRuntime BEFORE signaling readiness so SCM never publishes RUNNING early (M14).
-        let mut runtime = GovernorRuntime::new(cfg, &topo, 256);
+        // Construct RAII-guarded GovernorRuntime BEFORE signaling readiness (`M14`, `B7`).
+        let mut runtime_guard = ServiceRestoreGuard(GovernorRuntime::new(cfg, &topo, 256));
+        let runtime = &mut runtime_guard.0;
         let _ = init_tx.send(Ok(()));
+        let mut last_wake_seq = 0u64;
         while !gov_stop.load(Ordering::Acquire) {
-            // Sleep in 50ms slices so service stop responds quickly.
+            // Event-driven wait: wakes promptly on Session-1 foreground relay IPC or service stop.
             let mut slept = 0u64;
             while slept < interval_ms && !gov_stop.load(Ordering::Acquire) {
                 let step = (interval_ms - slept).min(50);
-                thread::sleep(Duration::from_millis(step));
+                let (lock, cv) = &*gov_wake;
+                let woken = if let Ok(g) = lock.lock() {
+                    if *g != last_wake_seq {
+                        last_wake_seq = *g;
+                        true
+                    } else if let Ok((g2, _)) = cv.wait_timeout(g, Duration::from_millis(step)) {
+                        if *g2 != last_wake_seq {
+                            last_wake_seq = *g2;
+                            true
+                        } else {
+                            false
+                        }
+                    } else {
+                        false
+                    }
+                } else {
+                    thread::sleep(Duration::from_millis(step));
+                    false
+                };
+                if woken {
+                    break;
+                }
                 slept += step;
             }
             if gov_stop.load(Ordering::Acquire) {
                 break;
             }
 
+            let mut relayed_fg = None;
             if let Ok(mut guard) = gov_shared.lock() {
                 if let Some(next_dry) = guard.pending_dry_run_change.take() {
                     runtime.set_dry_run(next_dry);
                     guard.dry_run = next_dry;
                 }
+                if let Some((pid, expected_ct, ts)) = guard.relayed_foreground {
+                    let identity_ok = ts.elapsed() <= Duration::from_secs(10)
+                        && match expected_ct {
+                            Some(ct) => query_process_creation_time(pid).ok() == Some(ct),
+                            // Unprivileged console daemon observing an elevated FG process:
+                            // `ACCESS_DENIED` confirms the PID still exists; any other error
+                            // (e.g. `ERROR_INVALID_PARAMETER`) means it exited (`B06-R1`).
+                            None => match query_process_creation_time(pid) {
+                                Ok(_) => true,
+                                Err(err) => err.is_access_denied(),
+                            },
+                        };
+                    if identity_ok {
+                        relayed_fg = Some(pid);
+                    } else {
+                        // B06: Immediately discard expired, exited, or PID-recycled foreground state!
+                        guard.relayed_foreground = None;
+                    }
+                }
             }
 
-            let tick_opts = SampleOptions::governor_with_restraints(
+            let mut tick_opts = SampleOptions::governor_with_restraints(
                 !opts.no_gpu,
                 runtime.has_any_active_governance(),
             );
+            tick_opts.foreground_pid_override = relayed_fg;
             if let Ok(snap) = collector.sample_with_options(tick_opts) {
                 let summary = runtime.process_tick(&snap, &topo);
                 let mut recent: Vec<GovernorDecision> =
@@ -276,20 +364,7 @@ pub fn run_daemon_loop(
                 }
             }
         }
-        let restored = runtime.restore_all(unix_now_ms());
-        for d in restored {
-            if !matches!(
-                d.outcome,
-                taskgov_policy::DecisionOutcome::Applied
-                    | taskgov_policy::DecisionOutcome::DryRunLogged
-                    | taskgov_policy::DecisionOutcome::IdentityMismatchSkipped
-            ) {
-                eprintln!(
-                    "[taskgov-service] shutdown restore failed for {}: {:?}",
-                    d.process_name, d.outcome
-                );
-            }
-        }
+        drop(runtime_guard);
     });
 
     // Wait for governor worker thread to confirm collector + runtime initialization before reporting RUNNING.
@@ -298,43 +373,171 @@ pub fn run_daemon_loop(
             if let Some(rep) = scm_reporter {
                 if let Err(err) = rep.report_running() {
                     stop.store(true, Ordering::Release);
+                    notify_wake(&wake_signal);
                     let _ = gov_thread.join();
-                    return Err(format!("SCM SetServiceStatus(SERVICE_RUNNING) failed: {err}").into());
+                    return Err(
+                        format!("SCM SetServiceStatus(SERVICE_RUNNING) failed: {err}").into(),
+                    );
                 }
             }
         }
         Ok(Err(err)) => {
             stop.store(true, Ordering::Release);
+            notify_wake(&wake_signal);
             let _ = gov_thread.join();
             return Err(format!("Governor worker initialization failed: {err}").into());
         }
         Err(err) => {
             stop.store(true, Ordering::Release);
+            notify_wake(&wake_signal);
             let _ = gov_thread.join();
             return Err(format!("Governor worker timed out during init: {err}").into());
         }
     }
 
+    let fg_stop = Arc::clone(&stop);
+    let fg_shared = Arc::clone(&shared);
+    let fg_wake = Arc::clone(&wake_signal);
+    let fg_thread = thread::spawn(move || {
+        while !fg_stop.load(Ordering::Acquire) {
+            let s_ref = Arc::clone(&fg_shared);
+            let st_ref = Arc::clone(&fg_stop);
+            let w_ref = Arc::clone(&fg_wake);
+            let res = fg_pipe_server.accept_one(|req_bytes| {
+                handle_fg_relay_payload(req_bytes, &s_ref, &st_ref, &w_ref)
+            });
+            if res.is_err() && fg_stop.load(Ordering::Acquire) {
+                break;
+            }
+        }
+    });
+
     while !stop.load(Ordering::Acquire) {
         let allow_ipc_stop = opts.allow_ipc_stop;
         let stop_ref = Arc::clone(&stop);
         let shared_ref = Arc::clone(&shared);
+        let wake_ref = Arc::clone(&wake_signal);
         let res = pipe_server.accept_one(|req_bytes| {
-            handle_ipc_payload(req_bytes, &shared_ref, &stop_ref, allow_ipc_stop)
+            handle_ipc_payload(req_bytes, &shared_ref, &stop_ref, &wake_ref, allow_ipc_stop)
         });
         if res.is_err() && stop.load(Ordering::Acquire) {
             break;
         }
     }
 
+    stop.store(true, Ordering::Release);
+    notify_wake(&wake_signal);
+    let _ = pipe_request(&fg_pipe_name, br#"{"cmd":"__wake_stop"}"#, 500);
+    let _ = fg_thread.join();
     let _ = gov_thread.join();
     Ok(())
+}
+
+fn notify_wake(wake_signal: &Arc<(Mutex<u64>, Condvar)>) {
+    let (lock, cv) = &**wake_signal;
+    if let Ok(mut seq) = lock.lock() {
+        *seq = seq.wrapping_add(1);
+        cv.notify_all();
+    }
+}
+
+fn apply_foreground_update(
+    req: &Value,
+    shared: &Arc<Mutex<DaemonSharedState>>,
+    wake_signal: &Arc<(Mutex<u64>, Condvar)>,
+) -> Value {
+    match req.get("pid") {
+        Some(Value::Null) | None => match shared.lock() {
+            Ok(mut st) => {
+                st.relayed_foreground = None;
+                notify_wake(wake_signal);
+                json!({"ok": true, "foreground_pid": Value::Null})
+            }
+            Err(_) => json!({"ok": false, "error": "daemon state poisoned"}),
+        },
+        Some(v) => match v.as_u64().and_then(|p| u32::try_from(p).ok()) {
+            Some(0) => match shared.lock() {
+                Ok(mut st) => {
+                    st.relayed_foreground = None;
+                    notify_wake(wake_signal);
+                    json!({"ok": true, "foreground_pid": Value::Null})
+                }
+                Err(_) => json!({"ok": false, "error": "daemon state poisoned"}),
+            },
+            Some(pid) => {
+                // B06-R1: Treat missing/zero/negative client `creation_time_100ns` as `None`
+                // (never sentinel `0`), verify non-zero client timestamps against live kernel
+                // state, and anchor the privileged service's own live `creation_time_100ns` on
+                // receipt so elevated foreground windows stay protected AND recycled PIDs fail!
+                let client_ct = req
+                    .get("creation_time_100ns")
+                    .and_then(|v| v.as_i64())
+                    .filter(|&ct| ct > 0);
+                let live_ct = query_process_creation_time(pid).ok().filter(|&ct| ct > 0);
+                if let (Some(c), Some(l)) = (client_ct, live_ct) {
+                    if c != l {
+                        if let Ok(mut st) = shared.lock() {
+                            st.relayed_foreground = None;
+                        }
+                        return json!({
+                            "ok": false,
+                            "error": "foreground process identity mismatch (PID exited or recycled)",
+                        });
+                    }
+                }
+                let verified_ct = client_ct.or(live_ct);
+                match shared.lock() {
+                    Ok(mut st) => {
+                        st.relayed_foreground = Some((pid, verified_ct, Instant::now()));
+                        notify_wake(wake_signal);
+                        json!({"ok": true, "foreground_pid": pid, "creation_time_100ns": verified_ct})
+                    }
+                    Err(_) => json!({"ok": false, "error": "daemon state poisoned"}),
+                }
+            }
+            None => json!({"ok": false, "error": "invalid `pid` (expected u32 or null)"}),
+        },
+    }
+}
+
+/// Strictly least-privilege IPC handler for the Session-1 foreground relay pipe (`<pipe>-fg`).
+/// ONLY accepts `ping`, `__wake_stop`, and `set_foreground_pid` (`B05`).
+fn handle_fg_relay_payload(
+    req_bytes: &[u8],
+    shared: &Arc<Mutex<DaemonSharedState>>,
+    stop: &Arc<AtomicBool>,
+    wake_signal: &Arc<(Mutex<u64>, Condvar)>,
+) -> Vec<u8> {
+    let req: Value = match serde_json::from_slice(req_bytes) {
+        Ok(v) => v,
+        Err(err) => {
+            return serde_json::to_vec(&json!({
+                "ok": false,
+                "error": format!("invalid JSON request: {err}")
+            }))
+            .unwrap_or_default();
+        }
+    };
+    let cmd = req.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
+    let resp = match cmd {
+        "__wake_stop" => json!({"ok": true, "stopping": stop.load(Ordering::Acquire)}),
+        "ping" => {
+            json!({"ok": true, "service": "taskgov-rs", "pipe_role": "foreground_relay", "version": env!("CARGO_PKG_VERSION")})
+        }
+        "set_foreground_pid" => apply_foreground_update(&req, shared, wake_signal),
+        other => json!({
+            "ok": false,
+            "error": format!("command `{other}` is not permitted on the least-privilege foreground relay pipe")
+        }),
+    };
+    serde_json::to_vec(&resp).unwrap_or_default()
 }
 
 fn handle_ipc_payload(
     req_bytes: &[u8],
     shared: &Arc<Mutex<DaemonSharedState>>,
     stop: &Arc<AtomicBool>,
+    wake_signal: &Arc<(Mutex<u64>, Condvar)>,
     allow_ipc_stop: bool,
 ) -> Vec<u8> {
     let req: Value = match serde_json::from_slice(req_bytes) {
@@ -351,10 +554,13 @@ fn handle_ipc_payload(
     let cmd = req.get("cmd").and_then(|v| v.as_str()).unwrap_or("");
     let resp = match cmd {
         "__wake_stop" => json!({"ok": true, "stopping": stop.load(Ordering::Acquire)}),
-        "ping" => json!({"ok": true, "service": "taskgov-rs", "version": env!("CARGO_PKG_VERSION")}),
+        "ping" => {
+            json!({"ok": true, "service": "taskgov-rs", "version": env!("CARGO_PKG_VERSION")})
+        }
         "stop" => {
             if allow_ipc_stop {
                 stop.store(true, Ordering::Release);
+                notify_wake(wake_signal);
                 json!({"ok": true, "stopping": true})
             } else {
                 json!({"ok": false, "error": "IPC stop is disabled under SCM mode; use `sc stop`"})
@@ -422,10 +628,12 @@ fn handle_ipc_payload(
                 Err(_) => json!({"ok": false, "error": "daemon state poisoned"}),
             }
         }
+        "set_foreground_pid" => apply_foreground_update(&req, shared, wake_signal),
         "set_dry_run" => match req.get("dry_run").and_then(|v| v.as_bool()) {
             Some(flag) => match shared.lock() {
                 Ok(mut st) => {
                     st.pending_dry_run_change = Some(flag);
+                    notify_wake(wake_signal);
                     json!({"ok": true, "dry_run_requested": flag})
                 }
                 Err(_) => json!({"ok": false, "error": "daemon state poisoned"}),
@@ -436,4 +644,59 @@ fn handle_ipc_payload(
     };
 
     serde_json::to_vec(&resp).unwrap_or_default()
+}
+
+/// Runs an event-driven Session-1 interactive desktop relay that listens to Win32
+/// `EVENT_SYSTEM_FOREGROUND` via `SetWinEventHook`, revalidates live foreground identity
+/// (`pid + creation_time_100ns`) on every change and 4s heartbeat, supports explicit `null`
+/// clearing, and requires IPC `ok == true` before recording delivery (`B05`, `B06`).
+fn run_foreground_relay(pipe: &str) -> Result<(), Box<dyn std::error::Error>> {
+    let watcher = ForegroundEventWatcher::start()?;
+    let ctrl_c = install_ctrl_c_flag();
+    println!("TaskGov-RS Session-1 Foreground Relay -> `{pipe}` (Ctrl+C to stop)");
+
+    let mut last_seq = watcher.sequence();
+    let mut last_acked: Option<Option<(u32, Option<i64>)>> = None;
+    let mut last_heartbeat = Instant::now() - Duration::from_secs(10);
+    let mut last_err_log = Instant::now() - Duration::from_secs(30);
+
+    while !ctrl_c.load(Ordering::Acquire) {
+        let current = watcher.query_verified_foreground();
+        let needs_push = last_acked != Some(current)
+            || (current.is_some() && last_heartbeat.elapsed() >= Duration::from_secs(4));
+        if needs_push {
+            let payload = match current {
+                Some((pid, ct)) => json!({
+                    "cmd": "set_foreground_pid",
+                    "pid": pid,
+                    "creation_time_100ns": ct,
+                }),
+                None => json!({
+                    "cmd": "set_foreground_pid",
+                    "pid": Value::Null,
+                }),
+            };
+            match query_daemon_pipe(pipe, payload) {
+                Ok(resp) if resp.get("ok").and_then(|v| v.as_bool()) == Some(true) => {
+                    last_acked = Some(current);
+                    last_heartbeat = Instant::now();
+                }
+                Ok(resp) => {
+                    if last_err_log.elapsed() >= Duration::from_secs(5) {
+                        eprintln!("[taskgov-relay] daemon rejected foreground update: {resp}");
+                        last_err_log = Instant::now();
+                    }
+                }
+                Err(err) => {
+                    if last_err_log.elapsed() >= Duration::from_secs(5) {
+                        eprintln!("[taskgov-relay] failed to reach `{pipe}`: {err}");
+                        last_err_log = Instant::now();
+                    }
+                }
+            }
+        }
+        let (next_seq, _changed) = watcher.wait_for_change(last_seq, Duration::from_millis(500));
+        last_seq = next_seq;
+    }
+    Ok(())
 }

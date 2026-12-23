@@ -13,6 +13,7 @@ use taskgov_sys::{
 };
 
 use crate::conformal::{AdaptiveConformalLatency, ConformalLatencySnapshot};
+use crate::lavd::{classify_process_lavd, LavdTelemetry};
 use crate::model::{
     format_protocol, format_tcp_state, thread_state_name, wait_reason_name, CoreTierDto,
     CpuTopologySnapshot, HandleEntry, HandleSummary, HandleTypeCount, LogicalCoreDto,
@@ -66,15 +67,35 @@ impl SampleOptions {
         Self::governor_with_restraints(include_gpu, true)
     }
 
-    /// Closed-loop governor preset that arms fast non-COM WCT strictly when at least one
-    /// process is currently restrained (`has_active_restraints == true`). When zero processes
-    /// are restrained, ProBalance-induced priority inversion is impossible, so skipping WCT
-    /// keeps steady-state CPU near ~0.1% and prevents foreground stall coupling.
-    pub const fn governor_with_restraints(include_gpu: bool, has_active_restraints: bool) -> Self {
+    /// Closed-loop diagnostic preset for interactive display consumers (`wtm watch`, `wtm tui`):
+    /// retains `include_network = true` so RX/TX throughput remains live while keeping WCT
+    /// restraint-gated (`B07`).
+    pub const fn governor_diagnostic(include_gpu: bool, has_active_restraints: bool) -> Self {
         Self {
             resolve_image_paths: false,
             include_threads: false,
             include_network: true,
+            include_gpu,
+            include_foreground_wct: has_active_restraints,
+            include_dispatch_probe: true,
+            foreground_pid_override: None,
+            wct_min_system_cpu_percent: 0.0,
+        }
+    }
+
+    /// Closed-loop governor preset that arms fast non-COM WCT strictly when at least one
+    /// process is currently restrained (`has_active_restraints == true`). When zero processes
+    /// are restrained, ProBalance-induced priority inversion is impossible, so skipping WCT
+    /// keeps steady-state CPU near ~0.1% and prevents foreground stall coupling.
+    ///
+    /// Sets `include_network = false`: `GovernorEngine` does not consume NIC byte counters,
+    /// and `GetIfTable2` (`iphlpapi.dll` -> NSI service) blocks for ~65ms unloaded and >1,500ms
+    /// under 100% Normal-priority CPU saturation (priority inversion inside the control loop).
+    pub const fn governor_with_restraints(include_gpu: bool, has_active_restraints: bool) -> Self {
+        Self {
+            resolve_image_paths: false,
+            include_threads: false,
+            include_network: false,
             include_gpu,
             include_foreground_wct: has_active_restraints,
             include_dispatch_probe: true,
@@ -104,6 +125,7 @@ struct PrevProcessCounters {
     read_bytes: u64,
     write_bytes: u64,
     page_fault_count: u32,
+    total_context_switches: u64,
 }
 
 /// Stateful, low-overhead Windows telemetry collector.
@@ -365,54 +387,84 @@ impl SystemCollector {
             };
             let proc_cpu_100ns = raw.kernel_time_100ns.saturating_add(raw.user_time_100ns);
 
-            let (cpu_percent, io_read_bps, io_write_bps, page_fault_rate_per_sec) =
-                if let Some(prev) = self.prev_procs.get(&identity) {
-                    let cpu_pct = if raw.pid == 0 {
-                        0.0
-                    } else if let Some(denom) = cpu_denom_100ns {
-                        let cpu_delta = proc_cpu_100ns.saturating_sub(prev.cpu_time_100ns);
-                        ((cpu_delta as f64 / denom) * 100.0).clamp(0.0, 100.0) as f32
-                    } else {
-                        0.0
-                    };
-
-                    let (r_bps, w_bps, pf_rate) = if elapsed_secs > 0.001 {
-                        let read_delta = raw.read_bytes.saturating_sub(prev.read_bytes);
-                        let write_delta = raw.write_bytes.saturating_sub(prev.write_bytes);
-                        // PageFaultCount is a 32-bit kernel counter; use wrapping_sub across rollover.
-                        let pf_delta = raw.page_fault_count.wrapping_sub(prev.page_fault_count);
-                        (
-                            (read_delta as f64 / elapsed_secs) as u64,
-                            (write_delta as f64 / elapsed_secs) as u64,
-                            pf_delta as f64 / elapsed_secs,
-                        )
-                    } else {
-                        (0, 0, 0.0)
-                    };
-                    (cpu_pct, r_bps, w_bps, pf_rate)
-                } else if let Some(prev_ft) = self.prev_sample_filetime_100ns {
-                    // Only attribute accumulated CPU to this tick if the process was genuinely
-                    // created at/after the previous tick (200ms clock-skew tolerance).
-                    let born_since_prev_tick = raw.pid != 0
-                        && raw.create_time_100ns >= prev_ft.saturating_sub(2_000_000);
-                    if born_since_prev_tick {
-                        let cpu_pct = if let Some(denom) = cpu_denom_100ns {
-                            ((proc_cpu_100ns as f64 / denom) * 100.0).clamp(0.0, 100.0) as f32
-                        } else {
-                            0.0
-                        };
-                        let pf_rate = if elapsed_secs > 0.001 {
-                            raw.page_fault_count as f64 / elapsed_secs
-                        } else {
-                            0.0
-                        };
-                        (cpu_pct, 0, 0, pf_rate)
-                    } else {
-                        (0.0, 0, 0, 0.0)
-                    }
+            let (
+                cpu_percent,
+                delta_cpu_100ns,
+                delta_ctx_switches,
+                io_read_bps,
+                io_write_bps,
+                page_fault_rate_per_sec,
+            ) = if let Some(prev) = self.prev_procs.get(&identity) {
+                let cpu_delta = proc_cpu_100ns.saturating_sub(prev.cpu_time_100ns);
+                let cs_delta = raw
+                    .total_context_switches
+                    .saturating_sub(prev.total_context_switches);
+                let cpu_pct = if raw.pid == 0 {
+                    0.0
+                } else if let Some(denom) = cpu_denom_100ns {
+                    ((cpu_delta as f64 / denom) * 100.0).clamp(0.0, 100.0) as f32
                 } else {
-                    (0.0, 0, 0, 0.0)
+                    0.0
                 };
+
+                let (r_bps, w_bps, pf_rate) = if elapsed_secs > 0.001 {
+                    let read_delta = raw.read_bytes.saturating_sub(prev.read_bytes);
+                    let write_delta = raw.write_bytes.saturating_sub(prev.write_bytes);
+                    // PageFaultCount is a 32-bit kernel counter; use wrapping_sub across rollover.
+                    let pf_delta = raw.page_fault_count.wrapping_sub(prev.page_fault_count);
+                    (
+                        (read_delta as f64 / elapsed_secs) as u64,
+                        (write_delta as f64 / elapsed_secs) as u64,
+                        pf_delta as f64 / elapsed_secs,
+                    )
+                } else {
+                    (0, 0, 0.0)
+                };
+                (cpu_pct, cpu_delta, cs_delta, r_bps, w_bps, pf_rate)
+            } else if let Some(prev_ft) = self.prev_sample_filetime_100ns {
+                // Only attribute accumulated CPU to this tick if the process was genuinely
+                // created at/after the previous tick (200ms clock-skew tolerance).
+                let born_since_prev_tick =
+                    raw.pid != 0 && raw.create_time_100ns >= prev_ft.saturating_sub(2_000_000);
+                if born_since_prev_tick {
+                    let cpu_pct = if let Some(denom) = cpu_denom_100ns {
+                        ((proc_cpu_100ns as f64 / denom) * 100.0).clamp(0.0, 100.0) as f32
+                    } else {
+                        0.0
+                    };
+                    let pf_rate = if elapsed_secs > 0.001 {
+                        raw.page_fault_count as f64 / elapsed_secs
+                    } else {
+                        0.0
+                    };
+                    (
+                        cpu_pct,
+                        proc_cpu_100ns,
+                        raw.total_context_switches,
+                        0,
+                        0,
+                        pf_rate,
+                    )
+                } else {
+                    (0.0, 0, 0, 0, 0, 0.0)
+                }
+            } else {
+                (0.0, 0, 0, 0, 0, 0.0)
+            };
+
+            let lavd = if elapsed_secs > 0.001 {
+                classify_process_lavd(
+                    cpu_percent,
+                    delta_cpu_100ns,
+                    delta_ctx_switches,
+                    elapsed_secs,
+                    raw.thread_count,
+                    raw.waiting_threads,
+                    raw.sync_wait_threads,
+                )
+            } else {
+                LavdTelemetry::default()
+            };
 
             self.next_procs_scratch.insert(
                 identity,
@@ -421,6 +473,7 @@ impl SystemCollector {
                     read_bytes: raw.read_bytes,
                     write_bytes: raw.write_bytes,
                     page_fault_count: raw.page_fault_count,
+                    total_context_switches: raw.total_context_switches,
                 },
             );
 
@@ -485,6 +538,7 @@ impl SystemCollector {
                 io_read_bytes_per_sec: io_read_bps,
                 io_write_bytes_per_sec: io_write_bps,
                 is_foreground: foreground_pid == Some(raw.pid),
+                lavd,
                 threads,
             });
         }
@@ -493,7 +547,8 @@ impl SystemCollector {
         std::mem::swap(&mut self.prev_procs, &mut self.next_procs_scratch);
         if !self.path_cache.is_empty() {
             let live = &self.prev_procs;
-            self.path_cache.retain(|identity, _| live.contains_key(identity));
+            self.path_cache
+                .retain(|identity, _| live.contains_key(identity));
         }
         self.prev_sys_times = Some(sys_times);
         self.prev_self_cpu_100ns = Some(self_raw.cpu_time_100ns);
@@ -628,7 +683,11 @@ impl SystemCollector {
                 }
             })
             .collect();
-        by_type.sort_by(|a, b| b.count.cmp(&a.count).then_with(|| a.type_name.cmp(&b.type_name)));
+        by_type.sort_by(|a, b| {
+            b.count
+                .cmp(&a.count)
+                .then_with(|| a.type_name.cmp(&b.type_name))
+        });
 
         let sample_entries = raw
             .into_iter()
@@ -682,8 +741,16 @@ impl SystemCollector {
         }
 
         reports.sort_by(|a, b| {
-            let a_blocked = a.nodes.first().map(|n| n.object_status == "Blocked").unwrap_or(false);
-            let b_blocked = b.nodes.first().map(|n| n.object_status == "Blocked").unwrap_or(false);
+            let a_blocked = a
+                .nodes
+                .first()
+                .map(|n| n.object_status == "Blocked")
+                .unwrap_or(false);
+            let b_blocked = b
+                .nodes
+                .first()
+                .map(|n| n.object_status == "Blocked")
+                .unwrap_or(false);
             b.is_deadlock_cycle
                 .cmp(&a.is_deadlock_cycle)
                 .then_with(|| b.nodes.len().cmp(&a.nodes.len()))
@@ -695,7 +762,10 @@ impl SystemCollector {
     }
 
     /// Enumerates TCP/UDP endpoints enriched with process names from a snapshot.
-    pub fn snapshot_ports(&self, processes: &[ProcessSnapshot]) -> Result<Vec<PortEntry>, SysError> {
+    pub fn snapshot_ports(
+        &self,
+        processes: &[ProcessSnapshot],
+    ) -> Result<Vec<PortEntry>, SysError> {
         let pid_names: HashMap<u32, &str> = processes
             .iter()
             .map(|p| (p.identity.pid, p.name.as_str()))

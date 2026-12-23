@@ -3,14 +3,31 @@
 #![forbid(unsafe_code)]
 
 use taskgov_core::{
-    CoreTierDto, CpuTopologySnapshot, LogicalCoreDto, PartitionModeDto, ProcessIdentity,
-    ProcessSnapshot, SelfKpiSnapshot, SystemSnapshot, SystemTelemetrySample, TopologyPartitionDto,
-    WctDependencyGraph,
+    CoreTierDto, CpuTopologySnapshot, LavdTelemetry, LogicalCoreDto, PartitionModeDto,
+    ProcessIdentity, ProcessSnapshot, SelfKpiSnapshot, SystemSnapshot, SystemTelemetrySample,
+    TopologyPartitionDto, WctDependencyGraph,
 };
 use taskgov_policy::{
     CoreTierTarget, EcoQosTarget, GovernorAction, GovernorConfig, GovernorEngine, PriorityTarget,
-    ProcessRule, RestraintLevel, SavedProcessSnapshot,
+    ProcessRule, ResourceOwnership, RestraintLevel, SavedProcessSnapshot,
 };
+
+fn all_l3_mask() -> ResourceOwnership {
+    ResourceOwnership {
+        priority: true,
+        cores: true,
+        power_throttling: true,
+        memory_priority: true,
+        io_priority: true,
+    }
+}
+
+fn prio_only_mask() -> ResourceOwnership {
+    ResourceOwnership {
+        priority: true,
+        ..ResourceOwnership::default()
+    }
+}
 
 fn uniform_4c8t_topology() -> CpuTopologySnapshot {
     CpuTopologySnapshot {
@@ -61,6 +78,7 @@ fn make_proc(pid: u32, name: &str, cpu: f32, rss_mib: u64, is_fg: bool) -> Proce
         io_read_bytes_per_sec: 0,
         io_write_bytes_per_sec: 0,
         is_foreground: is_fg,
+        lavd: LavdTelemetry::default(),
         threads: Vec::new(),
     }
 }
@@ -121,7 +139,13 @@ fn b3_pending_restore_denied_unprotected_retries_immediately_on_foreground() {
     let hog = make_proc(900, "hog.exe", 75.0, 200, false);
     let hog_id = hog.identity;
 
-    let s1 = make_snapshot(1_000, 90.0, 50, Some(500), vec![make_proc(500, "fg.exe", 1.0, 40, true), hog]);
+    let s1 = make_snapshot(
+        1_000,
+        90.0,
+        50,
+        Some(500),
+        vec![make_proc(500, "fg.exe", 1.0, 40, true), hog],
+    );
     assert_eq!(engine.evaluate(&s1, &topo).len(), 1);
     engine.confirm_restraint_enforced(
         hog_id,
@@ -130,9 +154,11 @@ fn b3_pending_restore_denied_unprotected_retries_immediately_on_foreground() {
             priority: PriorityTarget::Normal,
             default_cpu_sets: Vec::new(),
             affinity_mask: None,
+            power_throttling: None,
+            memory_priority: None,
+            io_priority: None,
         },
-        true,
-        true,
+        all_l3_mask(),
     );
 
     let s2 = make_snapshot(
@@ -147,7 +173,10 @@ fn b3_pending_restore_denied_unprotected_retries_immediately_on_foreground() {
     );
     let d2 = engine.evaluate(&s2, &topo);
     assert_eq!(d2.len(), 1);
-    assert!(matches!(d2[0].action, GovernorAction::RestoreProcess { .. }));
+    assert!(matches!(
+        d2[0].action,
+        GovernorAction::RestoreProcess { .. }
+    ));
     engine.record_access_denied(hog_id, 2_000);
 
     let s3 = make_snapshot(
@@ -167,7 +196,10 @@ fn b3_pending_restore_denied_unprotected_retries_immediately_on_foreground() {
         "B3 counterexample: foreground promotion MUST break out of unprotected PendingRestore backoff immediately"
     );
     assert!(!d3[0].dry_run);
-    assert!(matches!(d3[0].action, GovernorAction::RestoreProcess { .. }));
+    assert!(matches!(
+        d3[0].action,
+        GovernorAction::RestoreProcess { .. }
+    ));
 }
 
 #[test]
@@ -193,10 +225,19 @@ fn b4_m2_static_rule_restore_retries_after_transient_failure_and_lease_expiry() 
     let w = make_proc(910, "worker.exe", 30.0, 100, false);
     let wid = w.identity;
 
-    let s1 = make_snapshot(1_000, 60.0, 50, Some(500), vec![make_proc(500, "fg.exe", 1.0, 40, true), w.clone()]);
+    let s1 = make_snapshot(
+        1_000,
+        60.0,
+        50,
+        Some(500),
+        vec![make_proc(500, "fg.exe", 1.0, 40, true), w.clone()],
+    );
     let d1 = engine.evaluate(&s1, &topo);
     assert_eq!(d1.len(), 1);
-    assert!(matches!(d1[0].action, GovernorAction::ApplyStaticRule { .. }));
+    assert!(matches!(
+        d1[0].action,
+        GovernorAction::ApplyStaticRule { .. }
+    ));
     engine.confirm_static_rule_enforced(
         wid,
         "bg-pool-only".into(),
@@ -204,15 +245,26 @@ fn b4_m2_static_rule_restore_retries_after_transient_failure_and_lease_expiry() 
             priority: PriorityTarget::Normal,
             default_cpu_sets: Vec::new(),
             affinity_mask: None,
+            power_throttling: None,
+            memory_priority: None,
+            io_priority: None,
         },
-        true,
-        false,
+        ResourceOwnership {
+            cores: true,
+            ..ResourceOwnership::default()
+        },
         true,
     );
     assert!(engine.has_any_active_governance());
     assert!(engine.has_any_enforced_os_state());
 
-    let mut s2 = make_snapshot(2_000, 60.0, 50, Some(500), vec![make_proc(500, "fg.exe", 1.0, 40, true), w.clone()]);
+    let mut s2 = make_snapshot(
+        2_000,
+        60.0,
+        50,
+        Some(500),
+        vec![make_proc(500, "fg.exe", 1.0, 40, true), w.clone()],
+    );
     s2.wct_dependency = WctDependencyGraph {
         foreground_pid: Some(500),
         acyclic_blocker_pids: vec![910],
@@ -221,16 +273,28 @@ fn b4_m2_static_rule_restore_retries_after_transient_failure_and_lease_expiry() 
     };
     let d2 = engine.evaluate(&s2, &topo);
     assert_eq!(d2.len(), 1);
-    assert!(matches!(d2[0].action, GovernorAction::RestoreProcess { .. }));
+    assert!(matches!(
+        d2[0].action,
+        GovernorAction::RestoreProcess { .. }
+    ));
 
-    let s3 = make_snapshot(10_000, 60.0, 50, Some(500), vec![make_proc(500, "fg.exe", 1.0, 40, true), w]);
+    let s3 = make_snapshot(
+        10_000,
+        60.0,
+        50,
+        Some(500),
+        vec![make_proc(500, "fg.exe", 1.0, 40, true), w],
+    );
     let d3 = engine.evaluate(&s3, &topo);
     assert_eq!(
         d3.len(),
         1,
         "B4 counterexample: failed static-rule restore must persist across WCT lease expiry until confirmed"
     );
-    assert!(matches!(d3[0].action, GovernorAction::RestoreProcess { .. }));
+    assert!(matches!(
+        d3[0].action,
+        GovernorAction::RestoreProcess { .. }
+    ));
     engine.confirm_restore_completed(wid);
     assert!(!engine.has_any_enforced_os_state());
 }
@@ -258,9 +322,19 @@ fn b5_same_tick_static_denied_then_probalance_enforced_still_restores_on_shutdow
     let hog = make_proc(920, "rustc.exe", 75.0, 200, false);
     let hog_id = hog.identity;
 
-    let s1 = make_snapshot(1_000, 90.0, 50, Some(500), vec![make_proc(500, "fg.exe", 1.0, 40, true), hog]);
+    let s1 = make_snapshot(
+        1_000,
+        90.0,
+        50,
+        Some(500),
+        vec![make_proc(500, "fg.exe", 1.0, 40, true), hog],
+    );
     let d1 = engine.evaluate(&s1, &topo);
-    assert_eq!(d1.len(), 2, "expected both ProBalance and StaticRule in same tick");
+    assert_eq!(
+        d1.len(),
+        2,
+        "expected both ProBalance and StaticRule in same tick"
+    );
 
     engine.record_access_denied(hog_id, 1_000);
     engine.confirm_restraint_enforced(
@@ -270,9 +344,11 @@ fn b5_same_tick_static_denied_then_probalance_enforced_still_restores_on_shutdow
             priority: PriorityTarget::Normal,
             default_cpu_sets: Vec::new(),
             affinity_mask: None,
+            power_throttling: None,
+            memory_priority: None,
+            io_priority: None,
         },
-        false,
-        false,
+        prio_only_mask(),
     );
 
     assert_eq!(
@@ -283,7 +359,10 @@ fn b5_same_tick_static_denied_then_probalance_enforced_still_restores_on_shutdow
     let shut = engine.build_shutdown_restore_decisions(2_000);
     assert_eq!(shut.len(), 1);
     assert!(!shut[0].dry_run);
-    assert!(matches!(shut[0].action, GovernorAction::RestoreProcess { .. }));
+    assert!(matches!(
+        shut[0].action,
+        GovernorAction::RestoreProcess { .. }
+    ));
 }
 
 #[test]
@@ -306,14 +385,29 @@ fn b1_b3_b4_b5_strict_restore_precedence_and_subtree_to_fg_breakout() {
             priority: PriorityTarget::Normal,
             default_cpu_sets: vec![256],
             affinity_mask: Some(0xFF),
+            power_throttling: None,
+            memory_priority: None,
+            io_priority: None,
         },
-        true,
-        true,
+        all_l3_mask(),
     );
-    let s1 = make_snapshot(1_000, 50.0, 40, Some(500), vec![make_proc(500, "fg.exe", 1.0, 40, true), p]);
+    let s1 = make_snapshot(
+        1_000,
+        50.0,
+        40,
+        Some(500),
+        vec![make_proc(500, "fg.exe", 1.0, 40, true), p],
+    );
     let d1 = eng1.evaluate(&s1, &topo);
-    assert_eq!(d1.len(), 1, "B1: static-only PendingRestore MUST retry on live ticks when ProBalance is disabled");
-    assert!(matches!(d1[0].action, GovernorAction::RestoreProcess { .. }));
+    assert_eq!(
+        d1.len(),
+        1,
+        "B1: static-only PendingRestore MUST retry on live ticks when ProBalance is disabled"
+    );
+    assert!(matches!(
+        d1[0].action,
+        GovernorAction::RestoreProcess { .. }
+    ));
 
     // 2. B3: Foreground descendant subject to throttling compiler rule -> PendingRestore ACCESS_DENIED ->
     //    becomes actual ForegroundWindow -> MUST break backoff immediately!
@@ -339,7 +433,16 @@ fn b1_b3_b4_b5_strict_restore_precedence_and_subtree_to_fg_breakout() {
     child_rustc.parent_pid = 500;
     let rustc_id = child_rustc.identity;
 
-    let t1 = make_snapshot(1_000, 90.0, 50, Some(500), vec![make_proc(500, "ide.exe", 1.0, 40, true), child_rustc.clone()]);
+    let t1 = make_snapshot(
+        1_000,
+        90.0,
+        50,
+        Some(500),
+        vec![
+            make_proc(500, "ide.exe", 1.0, 40, true),
+            child_rustc.clone(),
+        ],
+    );
     let _ = eng3.evaluate(&t1, &topo);
     eng3.confirm_restraint_enforced(
         rustc_id,
@@ -348,22 +451,48 @@ fn b1_b3_b4_b5_strict_restore_precedence_and_subtree_to_fg_breakout() {
             priority: PriorityTarget::Normal,
             default_cpu_sets: Vec::new(),
             affinity_mask: None,
+            power_throttling: None,
+            memory_priority: None,
+            io_priority: None,
         },
-        false,
-        false,
+        prio_only_mask(),
     );
 
     child_rustc.cpu_percent = 1.0;
-    let t2 = make_snapshot(2_000, 10.0, 50, Some(500), vec![make_proc(500, "ide.exe", 1.0, 40, true), child_rustc.clone()]);
+    let t2 = make_snapshot(
+        2_000,
+        10.0,
+        50,
+        Some(500),
+        vec![
+            make_proc(500, "ide.exe", 1.0, 40, true),
+            child_rustc.clone(),
+        ],
+    );
     let d2 = eng3.evaluate(&t2, &topo);
-    assert!(d2.iter().any(|d| matches!(d.action, GovernorAction::RestoreProcess { .. })));
+    assert!(d2
+        .iter()
+        .any(|d| matches!(d.action, GovernorAction::RestoreProcess { .. })));
     eng3.record_access_denied(rustc_id, 2_000);
 
     child_rustc.is_foreground = true;
-    let t3 = make_snapshot(3_000, 40.0, 50, Some(940), vec![make_proc(500, "ide.exe", 1.0, 40, false), child_rustc]);
+    let t3 = make_snapshot(
+        3_000,
+        40.0,
+        50,
+        Some(940),
+        vec![make_proc(500, "ide.exe", 1.0, 40, false), child_rustc],
+    );
     let d3 = eng3.evaluate(&t3, &topo);
-    assert_eq!(d3.len(), 1, "B3: subtree-throttled PendingRestore MUST break backoff on actual ForegroundWindow");
-    assert!(matches!(d3[0].action, GovernorAction::RestoreProcess { .. }));
+    assert_eq!(
+        d3.len(),
+        1,
+        "B3: subtree-throttled PendingRestore MUST break backoff on actual ForegroundWindow"
+    );
+    assert!(matches!(
+        d3[0].action,
+        GovernorAction::RestoreProcess { .. }
+    ));
 
     // 3. B4 + B5: While PendingRestore is active under high CPU with StaticRule + ProBalance enabled,
     //    ONLY RestoreProcess may be emitted!
@@ -391,14 +520,29 @@ fn b1_b3_b4_b5_strict_restore_precedence_and_subtree_to_fg_breakout() {
             priority: PriorityTarget::Normal,
             default_cpu_sets: Vec::new(),
             affinity_mask: None,
+            power_throttling: None,
+            memory_priority: None,
+            io_priority: None,
         },
-        false,
-        false,
+        prio_only_mask(),
     );
-    let t4 = make_snapshot(4_000, 95.0, 50, Some(500), vec![make_proc(500, "fg.exe", 1.0, 40, true), w]);
+    let t4 = make_snapshot(
+        4_000,
+        95.0,
+        50,
+        Some(500),
+        vec![make_proc(500, "fg.exe", 1.0, 40, true), w],
+    );
     let d4 = eng45.evaluate(&t4, &topo);
-    assert_eq!(d4.len(), 1, "B4/B5: pending restore MUST suppress same-tick ApplyStaticRule and RestrainProcess");
-    assert!(matches!(d4[0].action, GovernorAction::RestoreProcess { .. }));
+    assert_eq!(
+        d4.len(),
+        1,
+        "B4/B5: pending restore MUST suppress same-tick ApplyStaticRule and RestrainProcess"
+    );
+    assert!(matches!(
+        d4[0].action,
+        GovernorAction::RestoreProcess { .. }
+    ));
 }
 
 #[test]
@@ -429,7 +573,13 @@ fn b4_b5_fresh_probalance_restore_blocks_same_tick_static_and_memory_guard() {
     let mut w = make_proc(960, "worker.exe", 75.0, 400, false);
     let wid = w.identity;
 
-    let s1 = make_snapshot(1_000, 95.0, 90, Some(500), vec![make_proc(500, "fg.exe", 1.0, 40, true), w.clone()]);
+    let s1 = make_snapshot(
+        1_000,
+        95.0,
+        90,
+        Some(500),
+        vec![make_proc(500, "fg.exe", 1.0, 40, true), w.clone()],
+    );
     let _ = engine.evaluate(&s1, &topo);
     engine.confirm_restraint_enforced(
         wid,
@@ -438,13 +588,21 @@ fn b4_b5_fresh_probalance_restore_blocks_same_tick_static_and_memory_guard() {
             priority: PriorityTarget::Normal,
             default_cpu_sets: Vec::new(),
             affinity_mask: None,
+            power_throttling: None,
+            memory_priority: None,
+            io_priority: None,
         },
-        false,
-        false,
+        prio_only_mask(),
     );
 
     w.cpu_percent = 0.5;
-    let s2 = make_snapshot(2_000, 20.0, 90, Some(500), vec![make_proc(500, "fg.exe", 1.0, 40, true), w]);
+    let s2 = make_snapshot(
+        2_000,
+        20.0,
+        90,
+        Some(500),
+        vec![make_proc(500, "fg.exe", 1.0, 40, true), w],
+    );
     let d2 = engine.evaluate(&s2, &topo);
     assert_eq!(
         d2.len(),
@@ -452,5 +610,8 @@ fn b4_b5_fresh_probalance_restore_blocks_same_tick_static_and_memory_guard() {
         "B4/B5: fresh ProBalance OS restore must block same-tick ApplyStaticRule and TrimWorkingSet, got: {d2:?}"
     );
     assert!(!d2[0].dry_run);
-    assert!(matches!(d2[0].action, GovernorAction::RestoreProcess { .. }));
+    assert!(matches!(
+        d2[0].action,
+        GovernorAction::RestoreProcess { .. }
+    ));
 }

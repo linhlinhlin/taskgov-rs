@@ -36,17 +36,26 @@ fn workspace_crate_dependency_dag_and_unsafe_isolation_hold() {
             "taskgov-core must not depend on `{forbidden}`"
         );
     }
-    assert!(core_toml.contains("workspace = true"), "taskgov-core must inherit workspace lints");
+    assert!(
+        core_toml.contains("workspace = true"),
+        "taskgov-core must inherit workspace lints"
+    );
 
     let policy_toml = fs::read_to_string(root.join("crates/taskgov-policy/Cargo.toml")).unwrap();
     assert!(
         !policy_toml.contains("taskgov-cli"),
         "taskgov-policy must not depend on `taskgov-cli`"
     );
-    assert!(policy_toml.contains("workspace = true"), "taskgov-policy must inherit workspace lints");
+    assert!(
+        policy_toml.contains("workspace = true"),
+        "taskgov-policy must inherit workspace lints"
+    );
 
     let cli_toml = fs::read_to_string(root.join("crates/taskgov-cli/Cargo.toml")).unwrap();
-    assert!(cli_toml.contains("workspace = true"), "taskgov-cli must inherit workspace lints");
+    assert!(
+        cli_toml.contains("workspace = true"),
+        "taskgov-cli must inherit workspace lints"
+    );
 
     // Verify pure policy modules (`engine.rs`, `engine_subsystems.rs`, `fsm.rs`, `config.rs`) never invoke Win32 actuators.
     for pure_rel in [

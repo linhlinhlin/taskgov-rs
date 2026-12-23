@@ -6,6 +6,7 @@ use serde::{Deserialize, Serialize};
 use taskgov_sys::{CoreTier, PartitionMode, PortProtocol, TcpState};
 
 use crate::conformal::ConformalLatencySnapshot;
+use crate::lavd::LavdTelemetry;
 use crate::wct_graph::WctDependencyGraph;
 
 /// Unique identity of a Windows process instance.
@@ -49,6 +50,9 @@ pub struct ProcessSnapshot {
     pub io_read_bytes_per_sec: u64,
     pub io_write_bytes_per_sec: u64,
     pub is_foreground: bool,
+    /// Zero-syscall `WinLAVD` latency-criticality classification inferred from kernel thread counters.
+    #[serde(default)]
+    pub lavd: LavdTelemetry,
     pub threads: Vec<ThreadSnapshot>,
 }
 
@@ -293,15 +297,25 @@ pub fn wait_reason_name(reason: u32) -> &'static str {
         18 => "WrVirtualMemory",
         19 => "WrPageOut",
         20 => "WrRendezvous",
-        23 => "WrPushLock",
-        24 => "WrMutex",
-        25 => "WrQuantumEnd",
-        26 => "WrDispatchInt",
-        27 => "WrPreempted",
-        28 => "WrYieldExecution",
-        29 => "WrFastMutex",
-        30 => "WrGuardedMutex",
-        31 => "WrRundown",
+        21 => "WrKeyedEvent",
+        22 => "WrTerminated",
+        23 => "WrProcessInSwap",
+        24 => "WrCpuRateControl",
+        25 => "WrCalloutStack",
+        26 => "WrKernel",
+        27 => "WrResource",
+        28 => "WrPushLock",
+        29 => "WrMutex",
+        30 => "WrQuantumEnd",
+        31 => "WrDispatchInt",
+        32 => "WrPreempted",
+        33 => "WrYieldExecution",
+        34 => "WrFastMutex",
+        35 => "WrGuardedMutex",
+        36 => "WrRundown",
+        37 => "WrAlertByThreadId",
+        38 => "WrDeferredPreempt",
+        39 => "WrPhysicalFault",
         _ => "Other",
     }
 }

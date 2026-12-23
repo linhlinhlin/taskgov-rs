@@ -183,7 +183,7 @@ impl TuiApp {
         collector.set_conformal_budget_ms(cfg.probalance.latency_budget_ms);
         let topo = collector.cpu_topology().clone();
         let runtime = GovernorRuntime::new(cfg, &topo, 200);
-        let sample_opts = SampleOptions::governor(!opts.no_gpu);
+        let sample_opts = SampleOptions::governor_diagnostic(!opts.no_gpu, false);
 
         let _ = collector.sample_with_options(sample_opts)?;
         std::thread::sleep(Duration::from_millis(120));
@@ -218,7 +218,7 @@ impl TuiApp {
             gov_scroll: 0,
             active_restraints: 0,
             enforced_restraints: 0,
-            status_toast: format!("TaskGov-RS v0.2 TUI ready | Mode: {mode_label}"),
+            status_toast: format!("TaskGov-RS v0.3 TUI ready | Mode: {mode_label}"),
             inspect_modal: None,
         };
         app.reconcile_selection_after_refresh();
@@ -226,7 +226,7 @@ impl TuiApp {
     }
 
     fn refresh_tick(&mut self) {
-        let opts = SampleOptions::governor_with_restraints(
+        let opts = SampleOptions::governor_diagnostic(
             self.sample_opts.include_gpu,
             self.runtime.has_any_active_governance(),
         );
@@ -239,7 +239,9 @@ impl TuiApp {
                 self.status_toast = format!(
                     "Governor: {} ({}) -> {:?}",
                     last.process_name,
-                    last.pid.map(|p| p.to_string()).unwrap_or_else(|| "SYS".into()),
+                    last.pid
+                        .map(|p| p.to_string())
+                        .unwrap_or_else(|| "SYS".into()),
                     last.outcome
                 );
             }
@@ -386,7 +388,8 @@ impl TuiApp {
             'k' => {
                 let pool = self.runtime.background_pool_ids().to_vec();
                 if pool.is_empty() {
-                    self.status_toast = "No background CPU pool available on single-core host".into();
+                    self.status_toast =
+                        "No background CPU pool available on single-core host".into();
                     return;
                 }
                 apply_verified_controls(
@@ -397,7 +400,12 @@ impl TuiApp {
                         ..Default::default()
                     },
                 )
-                .map(|_| format!("PID {pid} ({name}): Placed onto BackgroundPool ({} logical cores)", pool.len()))
+                .map(|_| {
+                    format!(
+                        "PID {pid} ({name}): Placed onto BackgroundPool ({} logical cores)",
+                        pool.len()
+                    )
+                })
             }
             'a' => apply_verified_controls(
                 pid,
@@ -714,7 +722,10 @@ mod tests {
         let list = app.filtered_sorted_processes();
         let row = app.proc_table_state.selected().expect("selected row");
         assert_eq!(list[row].identity, id_a);
-        assert_eq!(app.selected_process().expect("selected proc").identity, id_a);
+        assert_eq!(
+            app.selected_process().expect("selected proc").identity,
+            id_a
+        );
 
         // Filter to "beta": alpha_cpu disappears -> highlight & selected_identity MUST both switch to id_b!
         app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
@@ -724,6 +735,9 @@ mod tests {
         let filtered = app.filtered_sorted_processes();
         let frow = app.proc_table_state.selected().expect("filtered row");
         assert_eq!(filtered[frow].identity, id_b);
-        assert_eq!(app.selected_process().expect("filtered proc").identity, id_b);
+        assert_eq!(
+            app.selected_process().expect("filtered proc").identity,
+            id_b
+        );
     }
 }

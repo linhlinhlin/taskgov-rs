@@ -67,7 +67,7 @@ impl TuiApp {
             .block(
                 Block::default()
                     .borders(Borders::ALL)
-                    .title(" TaskGov-RS v0.2 (Deterministic Windows Resource Governor) "),
+                    .title(" TaskGov-RS v0.3 (Deterministic Windows Resource Governor) "),
             )
             .select(self.active_tab.index())
             .style(Style::default().fg(Color::Gray))
@@ -160,7 +160,10 @@ impl TuiApp {
             Gauge::default()
                 .gauge_style(Style::default().fg(cpu_color))
                 .percent(s.total_cpu_percent.round().clamp(0.0, 100.0) as u16)
-                .label(format!("{} procs / {} thr", s.process_count, s.thread_count)),
+                .label(format!(
+                    "{} procs / {} thr",
+                    s.process_count, s.thread_count
+                )),
             cpu_split[0],
         );
         frame.render_widget(
@@ -216,7 +219,10 @@ impl TuiApp {
             None => "GPU : disabled / n/a".to_string(),
         };
         let conformal_line = match s.conformal_latency {
-            Some(c) => format!("q_hat: {:.2}ms (b={:.1}ms)", c.conformal_upper_ms, c.budget_ms),
+            Some(c) => format!(
+                "q_hat: {:.2}ms (b={:.1}ms)",
+                c.conformal_upper_ms, c.budget_ms
+            ),
             None => "q_hat: n/a".to_string(),
         };
         let io_card = Paragraph::new(vec![
@@ -226,9 +232,16 @@ impl TuiApp {
                 fmt_rate(s.total_io_read_bps),
                 fmt_rate(s.total_io_write_bps)
             )),
-            Line::from(Span::styled(conformal_line, Style::default().fg(Color::Cyan))),
+            Line::from(Span::styled(
+                conformal_line,
+                Style::default().fg(Color::Cyan),
+            )),
         ])
-        .block(Block::default().borders(Borders::ALL).title(" GPU / Conformal "));
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" GPU / Conformal "),
+        );
         frame.render_widget(io_card, cards[2]);
 
         let fg_name = s
@@ -247,11 +260,22 @@ impl TuiApp {
             self.snapshot.wct_dependency.deadlock_cycle_pids.len()
         );
         let net_card = Paragraph::new(vec![
-            Line::from(format!("Net : {} / {}", fmt_rate(s.net_rx_bps), fmt_rate(s.net_tx_bps))),
-            Line::from(Span::styled(format!("FG  : {fg_name}"), Style::default().fg(Color::Magenta))),
+            Line::from(format!(
+                "Net : {} / {}",
+                fmt_rate(s.net_rx_bps),
+                fmt_rate(s.net_tx_bps)
+            )),
+            Line::from(Span::styled(
+                format!("FG  : {fg_name}"),
+                Style::default().fg(Color::Magenta),
+            )),
             Line::from(Span::styled(wct_line, Style::default().fg(Color::Green))),
         ])
-        .block(Block::default().borders(Borders::ALL).title(" Network / uPIP-WCT "));
+        .block(
+            Block::default()
+                .borders(Borders::ALL)
+                .title(" Network / uPIP-WCT "),
+        );
         frame.render_widget(net_card, cards[3]);
     }
 
@@ -317,7 +341,8 @@ impl TuiApp {
                     Cell::from(format!("{:>7}", p.handle_count)),
                     Cell::from(format!("{:>5}", p.thread_count)),
                     Cell::from(fmt_rate(
-                        p.io_read_bytes_per_sec.saturating_add(p.io_write_bytes_per_sec),
+                        p.io_read_bytes_per_sec
+                            .saturating_add(p.io_write_bytes_per_sec),
                     )),
                 ])
                 .style(style)
@@ -441,8 +466,11 @@ impl TuiApp {
 
     fn render_ports_tab(&mut self, frame: &mut Frame, area: Rect) {
         if let Some(err) = &self.ports_error {
-            let msg = Paragraph::new(format!("Unable to query ports: {err}"))
-                .block(Block::default().borders(Borders::ALL).title(" Network Ports "));
+            let msg = Paragraph::new(format!("Unable to query ports: {err}")).block(
+                Block::default()
+                    .borders(Borders::ALL)
+                    .title(" Network Ports "),
+            );
             frame.render_widget(msg, area);
             return;
         }
@@ -491,7 +519,11 @@ impl TuiApp {
         let title = format!(
             " Network Endpoints ({}) | Filter: {} ('l' toggle, 'r' refresh) ",
             filtered.len(),
-            if self.ports_listening_only { "LISTENING" } else { "ALL" }
+            if self.ports_listening_only {
+                "LISTENING"
+            } else {
+                "ALL"
+            }
         );
 
         let table = Table::new(
@@ -521,9 +553,17 @@ impl TuiApp {
             Line::from(vec![
                 Span::raw("Mode       : "),
                 Span::styled(
-                    if cfg.dry_run { "DRY-RUN (safe preview)" } else { "ENFORCE (Zero-TOCTOU)" },
+                    if cfg.dry_run {
+                        "DRY-RUN (safe preview)"
+                    } else {
+                        "ENFORCE (Zero-TOCTOU)"
+                    },
                     Style::default()
-                        .fg(if cfg.dry_run { Color::Yellow } else { Color::LightRed })
+                        .fg(if cfg.dry_run {
+                            Color::Yellow
+                        } else {
+                            Color::LightRed
+                        })
                         .add_modifier(Modifier::BOLD),
                 ),
             ]),
@@ -605,7 +645,10 @@ impl TuiApp {
                     let tag = outcome_tag(&d.outcome);
                     let src = source_label(&d.source);
                     let act = compact_action(&d.action);
-                    let pid_s = d.pid.map(|p| format!("PID {p}")).unwrap_or_else(|| "SYS".into());
+                    let pid_s = d
+                        .pid
+                        .map(|p| format!("PID {p}"))
+                        .unwrap_or_else(|| "SYS".into());
                     ListItem::new(Line::from(vec![
                         Span::styled(format!("[{tag}] "), Style::default().fg(color)),
                         Span::styled(
@@ -704,14 +747,12 @@ impl TuiApp {
             Style::default().fg(Color::Gray),
         )));
 
-        let block = Paragraph::new(lines)
-            .wrap(Wrap { trim: false })
-            .block(
-                Block::default()
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(Color::Cyan))
-                    .title(" Process Inspector "),
-            );
+        let block = Paragraph::new(lines).wrap(Wrap { trim: false }).block(
+            Block::default()
+                .borders(Borders::ALL)
+                .border_style(Style::default().fg(Color::Cyan))
+                .title(" Process Inspector "),
+        );
         frame.render_widget(block, popup);
     }
 }

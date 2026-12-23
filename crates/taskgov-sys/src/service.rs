@@ -233,8 +233,9 @@ impl ServiceStatusReporter {
     }
 }
 
-type ServiceMainRunner =
-    Box<dyn FnOnce(&'static AtomicBool, ServiceStatusReporter) -> Result<(), String> + Send + 'static>;
+type ServiceMainRunner = Box<
+    dyn FnOnce(&'static AtomicBool, ServiceStatusReporter) -> Result<(), String> + Send + 'static,
+>;
 
 static SERVICE_STOP_FLAG: AtomicBool = AtomicBool::new(false);
 static CTRL_C_FLAG: AtomicBool = AtomicBool::new(false);
@@ -265,7 +266,8 @@ unsafe extern "system" fn service_ctrl_handler(
 ) -> u32 {
     if control == SERVICE_CONTROL_STOP || control == SERVICE_CONTROL_SHUTDOWN {
         SERVICE_STOP_FLAG.store(true, Ordering::SeqCst);
-        let status_handle = SERVICE_STATUS_HANDLE_RAW.load(Ordering::Acquire) as SERVICE_STATUS_HANDLE;
+        let status_handle =
+            SERVICE_STATUS_HANDLE_RAW.load(Ordering::Acquire) as SERVICE_STATUS_HANDLE;
         if !status_handle.is_null() {
             let status = make_service_status(SERVICE_STOP_PENDING, 0, 2_000, 0);
             let _ = SetServiceStatus(status_handle, &status);
@@ -301,11 +303,8 @@ unsafe extern "system" fn service_main_entry(_argc: u32, _argv: *mut *mut u16) {
     };
 
     let name_w = to_wide_nul(&name);
-    let status_handle = RegisterServiceCtrlHandlerExW(
-        name_w.as_ptr(),
-        Some(service_ctrl_handler),
-        ptr::null(),
-    );
+    let status_handle =
+        RegisterServiceCtrlHandlerExW(name_w.as_ptr(), Some(service_ctrl_handler), ptr::null());
     if status_handle.is_null() {
         return;
     }

@@ -134,7 +134,7 @@ impl McpServerState {
             }),
             json!({
                 "name": "get_conformal_latency_status",
-                "description": "Run a calibrated 1ms high-resolution OS dispatch-jitter probe and return the Adaptive Conformal Inference (ACI) upper latency bound and budget state.",
+                "description": "Run a calibrated 1ms high-resolution OS dispatch-jitter probe and return the Conformal PID upper latency bound, trend scorecast, and exact betting e-CUSUM alarm state.",
                 "inputSchema": { "type": "object", "properties": {} }
             }),
             json!({
@@ -179,9 +179,9 @@ enum McpToolError {
 fn opt_bool(args: &Value, key: &str, default: bool) -> Result<bool, McpToolError> {
     match args.get(key) {
         None => Ok(default),
-        Some(v) => v
-            .as_bool()
-            .ok_or_else(|| McpToolError::InvalidParams(format!("Argument `{key}` must be a boolean"))),
+        Some(v) => v.as_bool().ok_or_else(|| {
+            McpToolError::InvalidParams(format!("Argument `{key}` must be a boolean"))
+        }),
     }
 }
 
@@ -197,20 +197,16 @@ fn opt_u64(args: &Value, key: &str, default: u64) -> Result<u64, McpToolError> {
 fn opt_str<'a>(args: &'a Value, key: &str) -> Result<Option<&'a str>, McpToolError> {
     match args.get(key) {
         None => Ok(None),
-        Some(v) => v
-            .as_str()
-            .map(Some)
-            .ok_or_else(|| McpToolError::InvalidParams(format!("Argument `{key}` must be a string"))),
+        Some(v) => v.as_str().map(Some).ok_or_else(|| {
+            McpToolError::InvalidParams(format!("Argument `{key}` must be a string"))
+        }),
     }
 }
 
 fn req_pid_u32(args: &Value, key: &str) -> Result<u32, McpToolError> {
-    let raw = args
-        .get(key)
-        .and_then(|v| v.as_u64())
-        .ok_or_else(|| {
-            McpToolError::InvalidParams(format!("Missing or invalid integer argument `{key}`"))
-        })?;
+    let raw = args.get(key).and_then(|v| v.as_u64()).ok_or_else(|| {
+        McpToolError::InvalidParams(format!("Missing or invalid integer argument `{key}`"))
+    })?;
     u32::try_from(raw).map_err(|_| {
         McpToolError::InvalidParams(format!("Argument `{key}`={raw} exceeds u32 PID range"))
     })
@@ -221,7 +217,9 @@ fn opt_pid_u32(args: &Value, key: &str) -> Result<Option<u32>, McpToolError> {
         None => Ok(None),
         Some(v) => {
             let raw = v.as_u64().ok_or_else(|| {
-                McpToolError::InvalidParams(format!("Argument `{key}` must be a non-negative integer"))
+                McpToolError::InvalidParams(format!(
+                    "Argument `{key}` must be a non-negative integer"
+                ))
             })?;
             let pid = u32::try_from(raw).map_err(|_| {
                 McpToolError::InvalidParams(format!("Argument `{key}`={raw} exceeds u32 PID range"))
@@ -236,10 +234,14 @@ fn opt_port_u16(args: &Value, key: &str) -> Result<Option<u16>, McpToolError> {
         None => Ok(None),
         Some(v) => {
             let raw = v.as_u64().ok_or_else(|| {
-                McpToolError::InvalidParams(format!("Argument `{key}` must be a non-negative integer"))
+                McpToolError::InvalidParams(format!(
+                    "Argument `{key}` must be a non-negative integer"
+                ))
             })?;
             let port = u16::try_from(raw).map_err(|_| {
-                McpToolError::InvalidParams(format!("Argument `{key}`={raw} exceeds TCP/UDP port range 0..=65535"))
+                McpToolError::InvalidParams(format!(
+                    "Argument `{key}`={raw} exceeds TCP/UDP port range 0..=65535"
+                ))
             })?;
             Ok(Some(port))
         }
@@ -550,6 +552,8 @@ impl McpServerState {
                 cpu_sets: cpu_sets_owned.as_deref(),
                 affinity_mask: None,
                 eco_qos,
+                memory_priority: None,
+                io_priority: None,
             };
             apply_verified_controls(pid, proc.identity.creation_time_100ns, &patch)
                 .map_err(|e| McpToolError::Execution(e.to_string()))?;

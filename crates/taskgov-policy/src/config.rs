@@ -57,6 +57,7 @@ pub enum PriorityTarget {
     Normal,
     AboveNormal,
     High,
+    Realtime,
 }
 
 impl From<PriorityTarget> for PriorityClass {
@@ -67,6 +68,7 @@ impl From<PriorityTarget> for PriorityClass {
             PriorityTarget::Normal => Self::Normal,
             PriorityTarget::AboveNormal => Self::AboveNormal,
             PriorityTarget::High => Self::High,
+            PriorityTarget::Realtime => Self::Realtime,
         }
     }
 }
@@ -79,6 +81,7 @@ impl From<PriorityClass> for PriorityTarget {
             PriorityClass::Normal => Self::Normal,
             PriorityClass::AboveNormal => Self::AboveNormal,
             PriorityClass::High => Self::High,
+            PriorityClass::Realtime => Self::Realtime,
         }
     }
 }
@@ -190,6 +193,15 @@ pub struct ProBalanceConfig {
     pub enable_conformal_gating: bool,
     /// Conformal upper tail latency budget in milliseconds (default: 2.0 ms).
     pub latency_budget_ms: f64,
+    /// Enable zero-syscall `WinLAVD` latency-criticality protection for background services
+    /// (audio DSP, RPC/LSP, DB) exhibiting short slices (`<= 1.5 ms`) and high switch rates.
+    pub enable_lavd_protection: bool,
+    /// Minimum normalized `WinLAVD` score `[0, 100]` required for automatic protection.
+    pub lavd_min_protection_score: f32,
+    /// Enable joint multi-resource QoS actuation on `L3FullEcoIsolated`: lowers
+    /// `ProcessMemoryPriority` (`Low`) and `ProcessIoPriority` (`Low`) alongside EcoQoS,
+    /// and faithfully restores exact pre-intervention OS state upon release.
+    pub enable_multi_resource_qos: bool,
 }
 
 impl Default for ProBalanceConfig {
@@ -211,6 +223,9 @@ impl Default for ProBalanceConfig {
             upip_lease_secs: 5,
             enable_conformal_gating: true,
             latency_budget_ms: 2.0,
+            enable_lavd_protection: true,
+            lavd_min_protection_score: 45.0,
+            enable_multi_resource_qos: true,
         }
     }
 }
@@ -348,7 +363,7 @@ impl GovernorConfig {
             }],
             rules: vec![
                 ProcessRule {
-                    name: "Background Compilers & Encoders -> E-Cores + EcoQoS".into(),
+                    name: "Background Compilers & Encoders -> Background Pool + EcoQoS".into(),
                     match_names: vec![
                         "rustc.exe".into(),
                         "cargo.exe".into(),
@@ -357,7 +372,7 @@ impl GovernorConfig {
                         "ffmpeg.exe".into(),
                     ],
                     priority: Some(PriorityTarget::BelowNormal),
-                    core_tier: Some(CoreTierTarget::Efficiency),
+                    core_tier: Some(CoreTierTarget::BackgroundPool),
                     affinity_mask: None,
                     eco_qos: Some(EcoQosTarget::Enabled),
                     exempt_from_probalance: false,
@@ -446,6 +461,18 @@ impl GovernorConfig {
                 "probalance.latency_budget_ms must be finite and > 0.0".into(),
             ));
         }
+        if !self.probalance.lavd_min_protection_score.is_finite()
+            || !(0.0..=100.0).contains(&self.probalance.lavd_min_protection_score)
+        {
+            return Err(PolicyError::Validation(
+                "probalance.lavd_min_protection_score must be finite between 0.0 and 100.0".into(),
+            ));
+        }
+        if self.probalance.target_priority == PriorityTarget::Realtime {
+            return Err(PolicyError::Validation(
+                "probalance.target_priority cannot be `realtime` (`B02`: reserved for faithful snapshot/restore only)".into(),
+            ));
+        }
         if self.probalance.sustain_ticks == 0 || self.probalance.release_ticks == 0 {
             return Err(PolicyError::Validation(
                 "probalance.sustain_ticks and release_ticks must be >= 1".into(),
@@ -486,6 +513,12 @@ impl GovernorConfig {
             if rule.match_names.is_empty() {
                 return Err(PolicyError::Validation(format!(
                     "rule `{}` must specify at least one pattern in match_names",
+                    rule.name
+                )));
+            }
+            if rule.priority == Some(PriorityTarget::Realtime) {
+                return Err(PolicyError::Validation(format!(
+                    "rule `{}` cannot target `realtime` priority (`B02`)",
                     rule.name
                 )));
             }

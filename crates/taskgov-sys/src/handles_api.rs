@@ -224,8 +224,7 @@ fn enumerate_process_handles_fast(pid: u32) -> SysResult<Vec<RawHandleEntry>> {
 
     for i in 0..count {
         let entry = unsafe {
-            &*(buf.as_ptr().add(header_size + i * entry_size)
-                as *const ProcessHandleTableEntryInfo)
+            &*(buf.as_ptr().add(header_size + i * entry_size) as *const ProcessHandleTableEntryInfo)
         };
         result.push(RawHandleEntry {
             pid,

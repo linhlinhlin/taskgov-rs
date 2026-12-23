@@ -21,5 +21,5 @@ pub use engine::{
 pub use executor::{GovernorRuntime, TickSummary};
 pub use fsm::{
     step_probalance_fsm, FsmCommand, FsmTickInput, ProcessGovState, ProtectionReason,
-    RestraintLevel, SavedProcessSnapshot,
+    ResourceOwnership, RestraintLevel, SavedProcessSnapshot,
 };

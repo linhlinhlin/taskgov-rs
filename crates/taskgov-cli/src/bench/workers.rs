@@ -5,12 +5,12 @@
 
 use std::hint::black_box;
 use std::io::{self, Write};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
 use std::sync::Arc;
 use std::thread;
 use std::time::{Duration, Instant};
 
-use taskgov_sys::{HighResTimer, NamedMutex};
+use taskgov_sys::{HighResTimer, NamedMutex, QpcClock};
 
 /// Saturates `threads` worker threads with mixed ALU + L3 cache-line streaming for `duration_secs`.
 pub fn run_stress_worker(threads: usize, duration_secs: u64, l3_mib: usize) {
@@ -177,4 +177,101 @@ pub fn run_mem_worker(alloc_mib: usize, duration_secs: u64, touch_interval_ms: u
     }
 
     println!("SWEEPS={sweeps}");
+}
+
+/// Latency-critical background RPC/DSP service simulator (`__lc-worker`):
+/// spawns `threads` event-driven workers that wake on `HighResTimer` every `interval_ms`,
+/// perform a short sub-millisecond deterministic burst (`work_iters`), and yield back to wait.
+///
+/// Naturally consumes ~18-26% total CPU (crossing naive CPU-only ProBalance thresholds) while
+/// maintaining short slices (`<= 1.5 ms`) and high switch cadence (`> 1,500 Hz`), allowing
+/// `WinLAVD` to distinguish it from batch compute hogs with identical executable names (`wtm.exe`).
+pub fn run_lc_worker(duration_secs: u64, interval_ms: u64, work_iters: u64, threads: usize) {
+    let worker_count = threads.clamp(1, 12);
+    let delay_us = interval_ms.max(1) * 1_000;
+    let stop = Arc::new(AtomicBool::new(false));
+    let all_high_res = Arc::new(AtomicBool::new(true));
+    let workers_ok = Arc::new(AtomicUsize::new(0));
+    let mut handles = Vec::with_capacity(worker_count);
+
+    println!("READY");
+    let _ = io::stdout().flush();
+
+    for tid in 0..worker_count {
+        let stop_flag = Arc::clone(&stop);
+        let hr_flag = Arc::clone(&all_high_res);
+        let ok_counter = Arc::clone(&workers_ok);
+        handles.push(thread::spawn(move || -> Result<Vec<f64>, String> {
+            let timer = HighResTimer::new().map_err(|e| format!("HighResTimer init: {e}"))?;
+            if !timer.is_high_resolution() {
+                hr_flag.store(false, Ordering::Release);
+            }
+            let clock = QpcClock::new().map_err(|e| format!("QpcClock init: {e}"))?;
+            let mut latencies_ms = Vec::with_capacity(2048);
+            let mut scratch = vec![0x3Cu8; 32 * 1024];
+            let mut acc: u64 = 0xA5A5_5A5A_1234_5678u64 ^ ((tid as u64 + 1) * 0x9E37_79B9);
+            let warmup_deadline = Instant::now() + Duration::from_millis(1_000);
+
+            while !stop_flag.load(Ordering::Relaxed) {
+                let jit_us = timer
+                    .sleep_and_measure_jitter_us(delay_us)
+                    .map_err(|e| format!("HighResTimer wait: {e}"))?;
+                let work_start = clock.now_ticks();
+                for i in 0..work_iters {
+                    acc = acc.wrapping_mul(6364136223846793005).wrapping_add(i);
+                }
+                for chunk in scratch.chunks_mut(4096) {
+                    chunk[0] = chunk[0].wrapping_add(acc as u8);
+                    acc ^= chunk[0] as u64;
+                }
+                black_box(acc);
+                let work_us = clock.elapsed_us(work_start, clock.now_ticks());
+                if Instant::now() >= warmup_deadline {
+                    latencies_ms.push((jit_us + work_us) / 1_000.0);
+                }
+            }
+            ok_counter.fetch_add(1, Ordering::Release);
+            Ok(latencies_ms)
+        }));
+    }
+
+    thread::sleep(Duration::from_secs(duration_secs));
+    stop.store(true, Ordering::Relaxed);
+
+    let mut all_samples = Vec::with_capacity(worker_count * 2048);
+    for (tid, h) in handles.into_iter().enumerate() {
+        match h.join() {
+            Ok(Ok(mut v)) => all_samples.append(&mut v),
+            Ok(Err(err)) => {
+                eprintln!("lc-worker thread {tid} failed: {err}");
+                std::process::exit(2);
+            }
+            Err(err) => {
+                eprintln!("lc-worker thread {tid} panicked: {err:?}");
+                std::process::exit(2);
+            }
+        }
+    }
+
+    println!("HIGH_RES={}", all_high_res.load(Ordering::Acquire));
+    println!(
+        "WORKERS_OK={}/{}",
+        workers_ok.load(Ordering::Acquire),
+        worker_count
+    );
+    println!("LC_COUNT={}", all_samples.len());
+    // Emit raw millisecond samples in compact CSV chunks so the harness computes exact
+    // pooled percentiles across counterbalanced AB/BA runs.
+    let mut out = io::BufWriter::new(io::stdout().lock());
+    for chunk in all_samples.chunks(256) {
+        let _ = write!(out, "LC_SAMPLES=");
+        for (i, ms) in chunk.iter().enumerate() {
+            if i > 0 {
+                let _ = write!(out, ",");
+            }
+            let _ = write!(out, "{ms:.3}");
+        }
+        let _ = writeln!(out);
+    }
+    let _ = out.flush();
 }

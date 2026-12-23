@@ -14,7 +14,7 @@ use std::collections::{HashSet, VecDeque};
 
 use taskgov_policy::{
     step_probalance_fsm, FsmCommand, FsmTickInput, PriorityTarget, ProcessGovState,
-    ProtectionReason, RestraintLevel, SavedProcessSnapshot,
+    ProtectionReason, ResourceOwnership, RestraintLevel, SavedProcessSnapshot,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -80,6 +80,23 @@ fn dummy_snapshot() -> SavedProcessSnapshot {
         priority: PriorityTarget::Normal,
         default_cpu_sets: Vec::new(),
         affinity_mask: None,
+        power_throttling: Some((0, 0)),
+        memory_priority: Some(5),
+        io_priority: Some(2),
+    }
+}
+
+fn ownership_for(level: RestraintLevel) -> ResourceOwnership {
+    if level == RestraintLevel::L0Unrestricted {
+        ResourceOwnership::default()
+    } else {
+        ResourceOwnership {
+            priority: true,
+            cores: level.uses_core_pool(),
+            power_throttling: level.uses_eco_qos(),
+            memory_priority: level.uses_eco_qos(),
+            io_priority: level.uses_eco_qos(),
+        }
     }
 }
 
@@ -99,16 +116,15 @@ fn to_concrete(st: &ModelState, now_ms: u64) -> ProcessGovState {
                 level,
                 enforced_level,
                 enforced_on_os: enforced,
-                assigned_cores: enforced_level.uses_core_pool(),
-                enabled_eco: enforced_level.uses_eco_qos(),
+                mutated: ownership_for(enforced_level),
                 low_cpu_streak: low_streak as u32,
                 saved: snap,
             }
         }
         AbstractFsm::PendingRestore { enforced_level } => ProcessGovState::PendingRestore {
             enforced_level,
-            assigned_cores: enforced_level.uses_core_pool(),
-            enabled_eco: enforced_level.uses_eco_qos(),
+            mutated: ownership_for(enforced_level),
+            preserve_external_realtime: false,
             saved: snap,
         },
         AbstractFsm::AccessDeniedBackoff { remaining_ticks } => {
@@ -425,8 +441,7 @@ fn exhaustive_bfs_proves_seven_formal_governor_invariants() {
                                         level: l,
                                         enforced_level,
                                         enforced_on_os,
-                                        assigned_cores,
-                                        enabled_eco,
+                                        mutated,
                                         saved,
                                         ..
                                     } = &mut c_out
@@ -434,8 +449,7 @@ fn exhaustive_bfs_proves_seven_formal_governor_invariants() {
                                         *l = level;
                                         *enforced_level = level;
                                         *enforced_on_os = true;
-                                        *assigned_cores |= level.uses_core_pool();
-                                        *enabled_eco |= level.uses_eco_qos();
+                                        *mutated = mutated.union(ownership_for(level));
                                         if saved.is_none() {
                                             *saved = Some(dummy_snapshot());
                                         }
@@ -466,9 +480,8 @@ fn exhaustive_bfs_proves_seven_formal_governor_invariants() {
                                         enforced_on_os: false,
                                         ..
                                     } => {
-                                        c_out = ProcessGovState::Unrestrained {
-                                            high_cpu_streak: 0,
-                                        };
+                                        c_out =
+                                            ProcessGovState::Unrestrained { high_cpu_streak: 0 };
                                     }
                                     ProcessGovState::Restrained {
                                         level: l,
@@ -555,7 +568,12 @@ fn exhaustive_bfs_proves_seven_formal_governor_invariants() {
                                         concrete.is_pending_restore(),
                                         "I6 VIOLATION: failed restore not in PendingRestore"
                                     );
-                                    (concrete.clone(), st.os_level, effective_retry, effective_bwp)
+                                    (
+                                        concrete.clone(),
+                                        st.os_level,
+                                        effective_retry,
+                                        effective_bwp,
+                                    )
                                 }
                             };
                             let (next_fsm, has_snap) = from_concrete(&c_out, next_now_ms);
@@ -580,13 +598,23 @@ fn exhaustive_bfs_proves_seven_formal_governor_invariants() {
     }
 
     assert_eq!(level_mismatches, 0, "Zero FSM/OS level mismatches allowed");
-    assert_eq!(preview_os_restores, 0, "Zero preview-only OS restores allowed");
+    assert_eq!(
+        preview_os_restores, 0,
+        "Zero preview-only OS restores allowed"
+    );
     assert!(
         fresh_protection_breaks > 0,
         "BFS must verify unprotected-backoff -> fresh-protection immediate breakout (B3)"
     );
-    assert!(visited.len() >= 100, "Expected rich explored state space, got {}", visited.len());
-    assert!(transitions_checked >= 1500, "Expected >=1500 transitions, got {transitions_checked}");
+    assert!(
+        visited.len() >= 100,
+        "Expected rich explored state space, got {}",
+        visited.len()
+    );
+    assert!(
+        transitions_checked >= 1500,
+        "Expected >=1500 transitions, got {transitions_checked}"
+    );
 
     eprintln!(
         "[FORMAL BFS PASS] Explored {} reachable states and {} transitions across 7 explicit invariants I1-I7 (level_mismatches=0, preview_os_restores=0, fresh_protection_breaks={})",

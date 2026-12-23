@@ -10,15 +10,18 @@
 use std::collections::{HashMap, HashSet};
 
 use serde::{Deserialize, Serialize};
-use taskgov_core::{CpuTopologySnapshot, ProcessIdentity, ProcessSnapshot, SystemSnapshot};
+use taskgov_core::{
+    CpuTopologySnapshot, LatencyClass, ProcessIdentity, ProcessSnapshot, SystemSnapshot,
+};
 
 use crate::config::{
     wildcard_match_ci, CoreTierTarget, EcoQosTarget, GovernorConfig, PowerPlanPreset,
     PriorityTarget,
 };
+use crate::engine_subsystems::{build_restore_action, clear_entry_os_state, has_remaining_os_work};
 use crate::fsm::{
     step_probalance_fsm, FsmCommand, FsmTickInput, ProcessGovState, ProtectionReason,
-    RestraintLevel, SavedProcessSnapshot,
+    ResourceOwnership, RestraintLevel, SavedProcessSnapshot,
 };
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -41,14 +44,24 @@ pub enum GovernorAction {
         priority: PriorityTarget,
         core_tier: Option<CoreTierTarget>,
         eco_qos: Option<EcoQosTarget>,
+        #[serde(default)]
+        memory_priority: Option<u8>,
+        #[serde(default)]
+        io_priority: Option<u8>,
     },
     RestoreProcess {
         priority: PriorityTarget,
         restore_cpu_sets: Option<Vec<u32>>,
         #[serde(default)]
         restore_affinity_mask: Option<usize>,
-        restore_cores_to_all: bool,
-        restore_eco_qos: bool,
+        #[serde(default)]
+        restore_power_throttling: Option<(u32, u32)>,
+        #[serde(default)]
+        restore_memory_priority: Option<u8>,
+        #[serde(default)]
+        restore_io_priority: Option<u8>,
+        #[serde(default)]
+        restore_mask: ResourceOwnership,
     },
     ApplyStaticRule {
         priority: Option<PriorityTarget>,
@@ -112,15 +125,16 @@ pub(crate) struct TrackedProcessEntry {
     /// Separate backoff window for retry suppression on ALREADY-ENFORCED processes so
     /// `ERROR_ACCESS_DENIED` on an escalation/trim never wipes `fsm` or `original_os_snapshot` (`B3`).
     pub(crate) retry_backoff_until_ms: Option<u64>,
-    /// Whether the process was already protected (FG/WCT) when `retry_backoff_until_ms` was set (`B3`).
-    pub(crate) retry_backoff_was_protected: bool,
-    pub(crate) last_tick_protected: bool,
+    /// Highest protection urgency active when `retry_backoff_until_ms` was recorded (`B03`).
+    pub(crate) retry_backoff_protection_urgency: u8,
+    pub(crate) last_tick_protection_urgency: u8,
+    /// `true` once an externally promoted `Realtime` priority is observed while enforced (`B02`).
+    pub(crate) preserve_external_realtime: bool,
     pub(crate) static_rule_applied: Option<String>,
     pub(crate) static_rule_enforced_on_os: bool,
     pub(crate) static_rule_is_throttling: bool,
     pub(crate) static_pending_restore: bool,
-    pub(crate) static_assigned_cores: bool,
-    pub(crate) static_enabled_eco: bool,
+    pub(crate) static_mutated: ResourceOwnership,
     pub(crate) last_trim_ms: Option<u64>,
     pub(crate) last_trim_preview_ms: Option<u64>,
     pub(crate) refault_backoff_exp: u32,
@@ -129,6 +143,7 @@ pub(crate) struct TrackedProcessEntry {
     pub(crate) upip_lease_until_ms: Option<u64>,
 }
 
+#[derive(Debug, Clone)]
 pub struct GovernorEngine {
     pub(crate) config: GovernorConfig,
     pub(crate) tracked: HashMap<ProcessIdentity, TrackedProcessEntry>,
@@ -165,7 +180,7 @@ impl GovernorEngine {
         self.config.dry_run = dry_run;
     }
 
-    /// Commits a successful OS restraint execution onto the FSM (`M1`, `B5`).
+    /// Commits a successful OS restraint execution onto the FSM (`M1`, `B5`, `B01`).
     /// Always records confirmed OS enforcement even if another action in the same tick
     /// mutated `entry.fsm`, so confirmed OS mutations can NEVER become untracked!
     pub fn confirm_restraint_enforced(
@@ -173,69 +188,64 @@ impl GovernorEngine {
         id: ProcessIdentity,
         applied_level: RestraintLevel,
         saved: SavedProcessSnapshot,
-        applied_cores: bool,
-        applied_eco: bool,
+        applied_mutated: ResourceOwnership,
     ) {
         let entry = self.tracked.entry(id).or_default();
-        if entry.original_os_snapshot.is_none() {
-            entry.original_os_snapshot = Some(saved.clone());
+        match &mut entry.original_os_snapshot {
+            None => entry.original_os_snapshot = Some(saved.clone()),
+            Some(orig) => orig.merge_missing_originals(&saved),
         }
         let canonical = entry.original_os_snapshot.clone().unwrap_or(saved);
-        let (prev_cores, prev_eco, prev_low) = match &entry.fsm {
+        let (prev_mutated, prev_low) = match &entry.fsm {
             ProcessGovState::Restrained {
-                assigned_cores,
-                enabled_eco,
+                mutated,
                 low_cpu_streak,
                 ..
-            } => (*assigned_cores, *enabled_eco, *low_cpu_streak),
-            ProcessGovState::PendingRestore {
-                assigned_cores,
-                enabled_eco,
-                ..
-            } => (*assigned_cores, *enabled_eco, 0),
-            _ => (false, false, 0),
+            } => (*mutated, *low_cpu_streak),
+            ProcessGovState::PendingRestore { mutated, .. } => (*mutated, 0),
+            _ => (ResourceOwnership::default(), 0),
         };
         entry.fsm = ProcessGovState::Restrained {
             level: applied_level,
             enforced_level: applied_level,
             enforced_on_os: true,
-            assigned_cores: prev_cores || applied_cores,
-            enabled_eco: prev_eco || applied_eco,
+            mutated: prev_mutated.union(applied_mutated),
             low_cpu_streak: prev_low,
             saved: Some(canonical),
         };
     }
 
     /// Transitions a process whose transactional rollback partially failed into `PendingRestore`
-    /// carrying its exact pre-mutation snapshot so subsequent ticks and shutdown recover it (`B1`).
+    /// carrying its exact pre-mutation snapshot and mutated-resource mask (`B1`, `B01`).
     pub fn record_partial_rollback_pending_restore(
         &mut self,
         id: ProcessIdentity,
         saved: SavedProcessSnapshot,
-        applied_cores: bool,
-        applied_eco: bool,
+        applied_mutated: ResourceOwnership,
     ) {
         let entry = self.tracked.entry(id).or_default();
-        if entry.original_os_snapshot.is_none() {
-            entry.original_os_snapshot = Some(saved.clone());
-        } else if let (Some(orig), Some(aff)) = (&mut entry.original_os_snapshot, saved.affinity_mask)
-        {
-            orig.affinity_mask.get_or_insert(aff);
+        match &mut entry.original_os_snapshot {
+            None => entry.original_os_snapshot = Some(saved.clone()),
+            Some(orig) => orig.merge_missing_originals(&saved),
         }
         let canonical = entry.original_os_snapshot.clone().unwrap_or(saved);
         let prev_level = entry.fsm.enforced_level();
-        let (prev_cores, prev_eco) = match &entry.fsm {
-            ProcessGovState::Restrained {
-                assigned_cores,
-                enabled_eco,
-                ..
+        let (prev_mutated, prev_preserve_rt) = match &entry.fsm {
+            ProcessGovState::Restrained { mutated, .. } => {
+                (*mutated, entry.preserve_external_realtime)
             }
-            | ProcessGovState::PendingRestore {
-                assigned_cores,
-                enabled_eco,
+            ProcessGovState::PendingRestore {
+                mutated,
+                preserve_external_realtime,
                 ..
-            } => (*assigned_cores, *enabled_eco),
-            _ => (false, false),
+            } => (
+                *mutated,
+                *preserve_external_realtime || entry.preserve_external_realtime,
+            ),
+            _ => (
+                ResourceOwnership::default(),
+                entry.preserve_external_realtime,
+            ),
         };
         entry.fsm = ProcessGovState::PendingRestore {
             enforced_level: if prev_level == RestraintLevel::L0Unrestricted {
@@ -243,51 +253,38 @@ impl GovernorEngine {
             } else {
                 prev_level
             },
-            assigned_cores: prev_cores || applied_cores,
-            enabled_eco: prev_eco || applied_eco,
+            mutated: prev_mutated.union(applied_mutated),
+            preserve_external_realtime: prev_preserve_rt,
             saved: Some(canonical),
         };
     }
 
-    /// Commits a successful OS static rule execution (`B5`, `M2`).
+    /// Commits a successful OS static rule execution (`B5`, `M2`, `B01`).
     pub fn confirm_static_rule_enforced(
         &mut self,
         id: ProcessIdentity,
         rule_name: String,
         saved: SavedProcessSnapshot,
-        assigned_cores: bool,
-        enabled_eco: bool,
+        applied_mutated: ResourceOwnership,
         is_throttling: bool,
     ) {
         let entry = self.tracked.entry(id).or_default();
-        if entry.original_os_snapshot.is_none() {
-            entry.original_os_snapshot = Some(saved);
-        } else if let (Some(orig), Some(aff)) = (&mut entry.original_os_snapshot, saved.affinity_mask)
-        {
-            orig.affinity_mask.get_or_insert(aff);
+        match &mut entry.original_os_snapshot {
+            None => entry.original_os_snapshot = Some(saved),
+            Some(orig) => orig.merge_missing_originals(&saved),
         }
         entry.static_rule_applied = Some(rule_name);
         entry.static_rule_enforced_on_os = true;
         entry.static_rule_is_throttling |= is_throttling;
         entry.static_pending_restore = false;
-        entry.static_assigned_cores |= assigned_cores;
-        entry.static_enabled_eco |= enabled_eco;
+        entry.static_mutated = entry.static_mutated.union(applied_mutated);
     }
 
     /// Commits a confirmed OS restoration (or process exit / PID recycle) and clears
     /// `PendingRestore` and static-rule enforcement flags (`B4`, `B5`).
     pub fn confirm_restore_completed(&mut self, id: ProcessIdentity) {
         if let Some(entry) = self.tracked.get_mut(&id) {
-            entry.fsm = ProcessGovState::Unrestrained { high_cpu_streak: 0 };
-            entry.static_rule_enforced_on_os = false;
-            entry.static_rule_is_throttling = false;
-            entry.static_pending_restore = false;
-            entry.static_rule_applied = None;
-            entry.static_assigned_cores = false;
-            entry.static_enabled_eco = false;
-            entry.original_os_snapshot = None;
-            entry.retry_backoff_until_ms = None;
-            entry.retry_backoff_was_protected = false;
+            clear_entry_os_state(entry);
         }
     }
 
@@ -357,7 +354,7 @@ impl GovernorEngine {
             || entry.static_pending_restore
         {
             entry.retry_backoff_until_ms = Some(until_ms);
-            entry.retry_backoff_was_protected = entry.last_tick_protected;
+            entry.retry_backoff_protection_urgency = entry.last_tick_protection_urgency;
             return;
         }
 
@@ -463,14 +460,21 @@ impl GovernorEngine {
         if self.config.probalance.enable_wct_priority_inheritance {
             let lease_ms = self.config.probalance.upip_lease_secs.saturating_mul(1000);
             for &blocker_pid in &snapshot.wct_dependency.acyclic_blocker_pids {
-                if let Some(proc) = snapshot.processes.iter().find(|p| p.identity.pid == blocker_pid)
+                if let Some(proc) = snapshot
+                    .processes
+                    .iter()
+                    .find(|p| p.identity.pid == blocker_pid)
                 {
                     let entry = self.tracked.entry(proc.identity).or_default();
                     entry.upip_lease_until_ms = Some(now_ms.saturating_add(lease_ms));
                 }
             }
             for &dead_pid in &snapshot.wct_dependency.deadlock_cycle_pids {
-                if let Some(proc) = snapshot.processes.iter().find(|p| p.identity.pid == dead_pid) {
+                if let Some(proc) = snapshot
+                    .processes
+                    .iter()
+                    .find(|p| p.identity.pid == dead_pid)
+                {
                     if let Some(entry) = self.tracked.get_mut(&proc.identity) {
                         entry.upip_lease_until_ms = None;
                     }
@@ -484,7 +488,10 @@ impl GovernorEngine {
         if self.config.probalance.enable_wct_priority_inheritance {
             if let Some(fg_pid) = snapshot.wct_dependency.foreground_pid {
                 for &dead_pid in &snapshot.wct_dependency.deadlock_cycle_pids {
-                    if let Some(proc) = snapshot.processes.iter().find(|p| p.identity.pid == dead_pid)
+                    if let Some(proc) = snapshot
+                        .processes
+                        .iter()
+                        .find(|p| p.identity.pid == dead_pid)
                     {
                         let entry = self.tracked.entry(proc.identity).or_default();
                         if !entry.deadlock_reported {
@@ -518,8 +525,9 @@ impl GovernorEngine {
             .sample
             .conformal_latency
             .map(|cf| {
-                (cf.pressure_exceeded || cf.conformal_upper_ms > budget_ms)
-                    && cf.latest_jitter_ms > budget_ms
+                cf.e_cusum_alarm
+                    || ((cf.pressure_exceeded || cf.conformal_upper_ms > budget_ms)
+                        && cf.latest_jitter_ms > budget_ms)
             })
             .unwrap_or(sys_cpu >= self.config.probalance.system_cpu_trigger_percent);
 
@@ -527,6 +535,8 @@ impl GovernorEngine {
             RestraintLevel::target_for(&self.config.probalance, topology, latency_pressure);
         let (target_core_tier, target_eco_qos) =
             target_level.actuator_targets(&self.config.probalance, topology);
+        let (target_memory_priority, target_io_priority) =
+            target_level.multi_resource_targets(&self.config.probalance);
 
         // 3. Evaluate per-process policies: Static Rules, ProBalance FSM, and Refault-Aware SmartTrim.
         for proc in &snapshot.processes {
@@ -539,7 +549,11 @@ impl GovernorEngine {
                 .config
                 .rules
                 .iter()
-                .find(|r| r.match_names.iter().any(|pat| wildcard_match_ci(pat, &proc.name)))
+                .find(|r| {
+                    r.match_names
+                        .iter()
+                        .any(|pat| wildcard_match_ci(pat, &proc.name))
+                })
                 .cloned();
 
             let exempt_probalance = matched_rule
@@ -555,8 +569,10 @@ impl GovernorEngine {
             let is_throttling_rule = matched_rule
                 .as_ref()
                 .map(|r| {
-                    matches!(r.priority, Some(PriorityTarget::Idle | PriorityTarget::BelowNormal))
-                        || matches!(r.eco_qos, Some(EcoQosTarget::Enabled))
+                    matches!(
+                        r.priority,
+                        Some(PriorityTarget::Idle | PriorityTarget::BelowNormal)
+                    ) || matches!(r.eco_qos, Some(EcoQosTarget::Enabled))
                         || matches!(
                             r.core_tier,
                             Some(CoreTierTarget::Efficiency | CoreTierTarget::BackgroundPool)
@@ -564,16 +580,40 @@ impl GovernorEngine {
                         || r.affinity_mask.is_some()
                 })
                 .unwrap_or(false);
+            let is_realtime = proc.base_priority >= 24;
+            let lavd_protected = self.config.probalance.enable_lavd_protection
+                && proc.lavd.class == LatencyClass::LatencyCritical
+                && proc.lavd.latency_criticality_score
+                    >= self.config.probalance.lavd_min_protection_score;
             let protection = match raw_protection {
+                Some(ProtectionReason::ForegroundSubtree) if is_realtime => {
+                    Some(ProtectionReason::RealtimeProcess)
+                }
                 Some(ProtectionReason::ForegroundSubtree) if is_throttling_rule => None,
-                other => other,
+                Some(other) => Some(other),
+                None if is_realtime => Some(ProtectionReason::RealtimeProcess),
+                None if lavd_protected && !is_throttling_rule => {
+                    Some(ProtectionReason::LavdLatencyCritical)
+                }
+                None => None,
             };
-            // B3: Use EFFECTIVE protection (post-throttling-rule resolution) for backoff history
-            // so a foreground descendant subject to a compiler rule still breaks backoff immediately
-            // if it later becomes the actual ForegroundWindow or a WctBlocker!
-            let is_effectively_protected = protection.is_some();
+            // B03: Preserve the exact urgency tier (`0..=4`) so a newly urgent ForegroundWindow,
+            // WctBlocker, or Realtime promotion ALWAYS breaks out of a backoff entered while
+            // unprotected (`0`) or only soft `LavdLatencyCritical` (`1`).
+            let current_urgency = protection.map(ProtectionReason::urgency).unwrap_or(0);
 
             if let Some(entry) = self.tracked.get_mut(&proc.identity) {
+                if is_realtime
+                    && (entry.fsm.is_enforced_on_os()
+                        || entry.static_rule_enforced_on_os
+                        || entry.static_pending_restore)
+                {
+                    entry.preserve_external_realtime = true;
+                    if !has_remaining_os_work(entry, true) {
+                        clear_entry_os_state(entry);
+                        continue;
+                    }
+                }
                 if entry.fsm.is_backed_off(now_ms) {
                     continue;
                 }
@@ -582,36 +622,39 @@ impl GovernorEngine {
                     .map(|until| now_ms < until)
                     .unwrap_or(false)
                 {
-                    if is_effectively_protected && !entry.retry_backoff_was_protected {
+                    if current_urgency > entry.retry_backoff_protection_urgency {
                         entry.retry_backoff_until_ms = None;
+                        entry.retry_backoff_protection_urgency = 0;
                     } else {
                         continue;
                     }
+                } else {
+                    entry.retry_backoff_until_ms = None;
+                    entry.retry_backoff_protection_urgency = 0;
                 }
-                entry.last_tick_protected = is_effectively_protected;
+                entry.last_tick_protection_urgency = current_urgency;
 
-                // STRICT RESTORATION PRECEDENCE (`B1`, `B4`, `B5`):
+                // STRICT RESTORATION PRECEDENCE (`B1`, `B4`, `B5`, `B01`, `B02`):
                 // Any outstanding OS restoration (`PendingRestore` from ProBalance or
                 // `PartialRollbackFailed`, OR `static_pending_restore`) ALWAYS takes strict
                 // priority over new static-rule applications, new ProBalance restraints, and
                 // MemoryGuard — even when ProBalance is disabled or exempt!
                 if entry.fsm.is_pending_restore() || entry.static_pending_restore {
-                    let (fsm_cores, fsm_eco, fsm_saved) = match &entry.fsm {
+                    let (fsm_mutated, fsm_preserve_rt, fsm_saved) = match &entry.fsm {
                         ProcessGovState::PendingRestore {
-                            assigned_cores,
-                            enabled_eco,
+                            mutated,
+                            preserve_external_realtime,
                             saved,
                             ..
+                        } => (*mutated, *preserve_external_realtime, saved.clone()),
+                        ProcessGovState::Restrained { mutated, saved, .. } => {
+                            (*mutated, false, saved.clone())
                         }
-                        | ProcessGovState::Restrained {
-                            assigned_cores,
-                            enabled_eco,
-                            saved,
-                            ..
-                        } => (*assigned_cores, *enabled_eco, saved.clone()),
-                        _ => (false, false, None),
+                        _ => (ResourceOwnership::default(), false, None),
                     };
                     let canonical = entry.original_os_snapshot.clone().or(fsm_saved);
+                    let preserve_rt =
+                        fsm_preserve_rt || entry.preserve_external_realtime || is_realtime;
                     let (source, reason) = if protection == Some(ProtectionReason::WctBlocker) {
                         (
                             RuleSource::WctPriorityInheritance,
@@ -630,18 +673,11 @@ impl GovernorEngine {
                         process_name: proc.name.clone(),
                         source,
                         reason,
-                        action: GovernorAction::RestoreProcess {
-                            priority: canonical
-                                .as_ref()
-                                .map(|s| s.priority)
-                                .unwrap_or(PriorityTarget::Normal),
-                            restore_cpu_sets: canonical
-                                .as_ref()
-                                .map(|s| s.default_cpu_sets.clone()),
-                            restore_affinity_mask: canonical.and_then(|s| s.affinity_mask),
-                            restore_cores_to_all: fsm_cores || entry.static_assigned_cores,
-                            restore_eco_qos: fsm_eco || entry.static_enabled_eco,
-                        },
+                        action: build_restore_action(
+                            canonical,
+                            fsm_mutated.union(entry.static_mutated),
+                            preserve_rt,
+                        ),
                         dry_run: false,
                         outcome: DecisionOutcome::Planned,
                     });
@@ -649,16 +685,18 @@ impl GovernorEngine {
                 }
             }
 
-            // 3a. Static declarative rules (suppress throttling on protected FG/WCT;
-            // stickily retry restoration via `static_pending_restore` until confirmed: B4, M2).
-            let strong_protection = matches!(
-                protection,
-                Some(
-                    ProtectionReason::WctBlocker
-                        | ProtectionReason::ForegroundWindow
-                        | ProtectionReason::ForegroundAppGroup
-                )
-            );
+            // 3a. Static declarative rules (suppress throttling on protected FG/WCT/Realtime;
+            // stickily retry restoration via `static_pending_restore` until confirmed: B4, M2, B02).
+            let strong_protection = is_realtime
+                || matches!(
+                    protection,
+                    Some(
+                        ProtectionReason::WctBlocker
+                            | ProtectionReason::ForegroundWindow
+                            | ProtectionReason::ForegroundAppGroup
+                            | ProtectionReason::RealtimeProcess
+                    )
+                );
             let static_blocked_by_protection = is_throttling_rule && strong_protection;
 
             if let Some(entry) = self.tracked.get_mut(&proc.identity) {
@@ -668,7 +706,11 @@ impl GovernorEngine {
                     && !entry.fsm.is_enforced_on_os()
                 {
                     entry.static_pending_restore = true;
+                    if is_realtime {
+                        entry.preserve_external_realtime = true;
+                    }
                     let orig = entry.original_os_snapshot.clone();
+                    let preserve_rt = entry.preserve_external_realtime || is_realtime;
                     let (source, reason) = if protection == Some(ProtectionReason::WctBlocker) {
                         (
                             RuleSource::WctPriorityInheritance,
@@ -688,16 +730,7 @@ impl GovernorEngine {
                         process_name: proc.name.clone(),
                         source,
                         reason,
-                        action: GovernorAction::RestoreProcess {
-                            priority: orig
-                                .as_ref()
-                                .map(|s| s.priority)
-                                .unwrap_or(PriorityTarget::Normal),
-                            restore_cpu_sets: orig.as_ref().map(|s| s.default_cpu_sets.clone()),
-                            restore_affinity_mask: orig.and_then(|s| s.affinity_mask),
-                            restore_cores_to_all: entry.static_assigned_cores,
-                            restore_eco_qos: entry.static_enabled_eco,
-                        },
+                        action: build_restore_action(orig, entry.static_mutated, preserve_rt),
                         dry_run: false,
                         outcome: DecisionOutcome::Planned,
                     });
@@ -705,12 +738,13 @@ impl GovernorEngine {
                 }
             }
 
-            // 3a. Typestate ProBalance + uPIP-WCT + Conformal Lattice FSM FIRST so a fresh
-            // real OS restoration (`must_restore_os == true`) immediately `continue`s and can
-            // NEVER share a tick with `ApplyStaticRule` (`B5`) or `MemoryGuard` (`B4`)!
+            // 3a. Typestate ProBalance + uPIP-WCT + Conformal PID/e-CUSUM + WinLAVD FSM FIRST.
+            // B02: Never skip the FSM for Realtime processes — `ProtectionReason::RealtimeProcess`
+            // prevents fresh restraint while immediately restoring cores/QoS on already-enforced
+            // processes externally promoted to Realtime without demoting their Realtime priority.
             if self.config.probalance.enabled && !exempt_probalance {
                 let entry = self.tracked.entry(proc.identity).or_default();
-                entry.last_tick_protected = is_effectively_protected;
+                entry.last_tick_protection_urgency = current_urgency;
                 let cmd = step_probalance_fsm(
                     &mut entry.fsm,
                     FsmTickInput {
@@ -762,6 +796,8 @@ impl GovernorEngine {
                                 priority: self.config.probalance.target_priority,
                                 core_tier: target_core_tier,
                                 eco_qos: target_eco_qos,
+                                memory_priority: target_memory_priority,
+                                io_priority: target_io_priority,
                             },
                             dry_run: self.config.dry_run,
                             outcome: DecisionOutcome::Planned,
@@ -769,8 +805,7 @@ impl GovernorEngine {
                     }
                     FsmCommand::Restore {
                         saved,
-                        restore_cores,
-                        restore_eco,
+                        mutated,
                         must_restore_os,
                         immediate_protection,
                     } => {
@@ -794,13 +829,7 @@ impl GovernorEngine {
                             ),
                         };
                         let canonical = entry.original_os_snapshot.clone().or(saved);
-                        let restore_priority = canonical
-                            .as_ref()
-                            .map(|s| s.priority)
-                            .unwrap_or(PriorityTarget::Normal);
-                        let restore_cpu_sets =
-                            canonical.as_ref().map(|s| s.default_cpu_sets.clone());
-                        let restore_aff = canonical.and_then(|s| s.affinity_mask);
+                        let preserve_rt = entry.preserve_external_realtime || is_realtime;
                         decisions.push(GovernorDecision {
                             timestamp_unix_ms: now_ms,
                             pid: Some(pid),
@@ -808,13 +837,11 @@ impl GovernorEngine {
                             process_name: proc.name.clone(),
                             source,
                             reason,
-                            action: GovernorAction::RestoreProcess {
-                                priority: restore_priority,
-                                restore_cpu_sets,
-                                restore_affinity_mask: restore_aff,
-                                restore_cores_to_all: restore_cores || entry.static_assigned_cores,
-                                restore_eco_qos: restore_eco || entry.static_enabled_eco,
-                            },
+                            action: build_restore_action(
+                                canonical,
+                                mutated.union(entry.static_mutated),
+                                preserve_rt,
+                            ),
                             // B2 FIX: NEVER touch the OS unless `must_restore_os == true`!
                             // Conversely, if `must_restore_os == true`, ALWAYS restore even under Dry-Run!
                             dry_run: !must_restore_os,
@@ -828,51 +855,16 @@ impl GovernorEngine {
             }
 
             // 3b. Static declarative rules (runs only when no real OS restoration occurred this tick).
-            if let Some(rule) = matched_rule {
-                let effective_tier = rule.core_tier.filter(|tier| match tier {
-                    CoreTierTarget::All => true,
-                    CoreTierTarget::Efficiency => topology.is_hybrid,
-                    CoreTierTarget::Performance => {
-                        topology.is_hybrid || !topology.partition.interactive_core_ids.is_empty()
-                    }
-                    CoreTierTarget::BackgroundPool => {
-                        !topology.partition.background_pool_ids.is_empty()
-                    }
-                });
-                let has_action = rule.priority.is_some()
-                    || effective_tier.is_some()
-                    || rule.affinity_mask.is_some()
-                    || rule.eco_qos.is_some();
-
-                if has_action && !static_blocked_by_protection {
-                    let entry = self.tracked.entry(proc.identity).or_default();
-                    entry.last_tick_protected = is_effectively_protected;
-                    let already_satisfied = entry.static_rule_applied.as_deref()
-                        == Some(rule.name.as_str())
-                        && (self.config.dry_run || entry.static_rule_enforced_on_os);
-
-                    if !already_satisfied {
-                        if self.config.dry_run {
-                            entry.static_rule_applied = Some(rule.name.clone());
-                        }
-                        decisions.push(GovernorDecision {
-                            timestamp_unix_ms: now_ms,
-                            pid: Some(pid),
-                            identity: Some(proc.identity),
-                            process_name: proc.name.clone(),
-                            source: RuleSource::StaticRule(rule.name.clone()),
-                            reason: format!("Matched declarative rule `{}`", rule.name),
-                            action: GovernorAction::ApplyStaticRule {
-                                priority: rule.priority,
-                                core_tier: effective_tier,
-                                affinity_mask: rule.affinity_mask,
-                                eco_qos: rule.eco_qos,
-                            },
-                            dry_run: self.config.dry_run,
-                            outcome: DecisionOutcome::Planned,
-                        });
-                    }
-                }
+            if let Some(rule) = matched_rule.as_ref() {
+                self.evaluate_static_rule_for_process(
+                    proc,
+                    rule,
+                    topology,
+                    now_ms,
+                    current_urgency,
+                    static_blocked_by_protection,
+                    &mut decisions,
+                );
             }
 
             // 3c. Refault-Aware SmartTrim (`MemoryGuard v2`).
@@ -888,10 +880,7 @@ impl GovernorEngine {
     }
 }
 
-pub fn find_process_identity(
-    processes: &[ProcessSnapshot],
-    pid: u32,
-) -> Option<ProcessIdentity> {
+pub fn find_process_identity(processes: &[ProcessSnapshot], pid: u32) -> Option<ProcessIdentity> {
     processes
         .iter()
         .find(|p| p.identity.pid == pid)

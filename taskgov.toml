@@ -40,6 +40,9 @@ enable_wct_priority_inheritance = true
 upip_lease_secs = 5
 enable_conformal_gating = true
 latency_budget_ms = 2.0
+enable_lavd_protection = true
+lavd_min_protection_score = 45.0
+enable_multi_resource_qos = true
 
 [memory_guard]
 enabled = true

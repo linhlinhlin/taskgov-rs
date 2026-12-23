@@ -5,6 +5,7 @@
 mod bench;
 mod cli_args;
 mod commands;
+mod commands_govern;
 mod format;
 mod mcp;
 mod service_host;

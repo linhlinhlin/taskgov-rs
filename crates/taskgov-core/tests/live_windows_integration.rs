@@ -13,7 +13,10 @@ fn live_collector_snapshots_processes_tree_handles_ports_and_zero_handle_leak() 
 
     // 1. Verify CPU topology query succeeded
     let topo = collector.cpu_topology();
-    assert!(topo.logical_count >= 1, "must report at least 1 logical CPU");
+    assert!(
+        topo.logical_count >= 1,
+        "must report at least 1 logical CPU"
+    );
 
     // 2. Take warm-up + 6 consecutive lightweight samples (with Network & GPU polling enabled)
     // and verify zero handle leak + Peak RSS < 35 MiB.
@@ -79,7 +82,15 @@ fn live_collector_snapshots_processes_tree_handles_ports_and_zero_handle_leak() 
     assert!(handle_summary.total_handles > 0);
     assert!(!handle_summary.by_type.is_empty());
 
-    let known_names = ["File", "Event", "Key", "Section", "Mutant", "Thread", "Directory"];
+    let known_names = [
+        "File",
+        "Event",
+        "Key",
+        "Section",
+        "Mutant",
+        "Thread",
+        "Directory",
+    ];
     let has_resolved_type = handle_summary
         .by_type
         .iter()

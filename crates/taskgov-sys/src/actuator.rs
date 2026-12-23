@@ -5,13 +5,10 @@
 //! is wrapped in RAII guards so 24/7 enforcement never leaks kernel handles or memory.
 
 use core::ffi::c_void;
-use core::fmt;
 use core::mem::size_of;
 use core::ptr;
 
-use windows_sys::core::GUID;
-use windows_sys::Win32::Foundation::{GetLastError, LocalFree, ERROR_SUCCESS, FILETIME, HLOCAL};
-use windows_sys::Win32::System::Power::{PowerGetActiveScheme, PowerSetActiveScheme};
+use windows_sys::Win32::Foundation::{GetLastError, FILETIME};
 use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetPriorityClass, GetProcessAffinityMask,
@@ -21,14 +18,19 @@ use windows_sys::Win32::System::Threading::{
     IDLE_PRIORITY_CLASS, NORMAL_PRIORITY_CLASS, PROCESS_POWER_THROTTLING_CURRENT_VERSION,
     PROCESS_POWER_THROTTLING_EXECUTION_SPEED, PROCESS_POWER_THROTTLING_STATE,
     PROCESS_QUERY_LIMITED_INFORMATION, PROCESS_SET_INFORMATION, PROCESS_SET_QUOTA,
-    THREAD_PRIORITY_ABOVE_NORMAL,
+    REALTIME_PRIORITY_CLASS, THREAD_PRIORITY_ABOVE_NORMAL,
 };
 
 use crate::handle::OwnedHandle;
-use crate::{SysError, SysResult};
+use crate::process_qos::{
+    read_io_priority_raw, read_memory_priority_raw, read_power_throttling_raw, set_io_priority_raw,
+    set_memory_priority_raw, write_power_throttling_raw, IoPriorityHint, MemoryPriorityLevel,
+    PowerThrottlingRaw,
+};
+use crate::{ResourceRestoreMask, SysError, SysResult};
 
-/// Safe subset of Windows process priority classes (intentionally omits `REALTIME_PRIORITY_CLASS`
-/// to avoid starving kernel/input threads).
+/// Complete Windows process priority classes (including `Realtime` so `GetPriorityClass`
+/// never silently maps a realtime process to `Normal`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum PriorityClass {
     Idle,
@@ -36,6 +38,7 @@ pub enum PriorityClass {
     Normal,
     AboveNormal,
     High,
+    Realtime,
 }
 
 impl PriorityClass {
@@ -46,6 +49,7 @@ impl PriorityClass {
             Self::Normal => NORMAL_PRIORITY_CLASS,
             Self::AboveNormal => ABOVE_NORMAL_PRIORITY_CLASS,
             Self::High => HIGH_PRIORITY_CLASS,
+            Self::Realtime => REALTIME_PRIORITY_CLASS,
         }
     }
 
@@ -56,6 +60,7 @@ impl PriorityClass {
             NORMAL_PRIORITY_CLASS => Some(Self::Normal),
             ABOVE_NORMAL_PRIORITY_CLASS => Some(Self::AboveNormal),
             HIGH_PRIORITY_CLASS => Some(Self::High),
+            REALTIME_PRIORITY_CLASS => Some(Self::Realtime),
             _ => None,
         }
     }
@@ -70,148 +75,6 @@ pub enum EcoQosState {
     Disabled,
     /// Clears override and returns control to the Windows OS scheduler.
     Default,
-}
-
-/// Windows Power Plan scheme GUID with standard built-in plan constants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
-pub struct PowerSchemeGuid {
-    pub data1: u32,
-    pub data2: u16,
-    pub data3: u16,
-    pub data4: [u8; 8],
-}
-
-impl PowerSchemeGuid {
-    pub const BALANCED: Self = Self {
-        data1: 0x381b_4222,
-        data2: 0xf694,
-        data3: 0x41f0,
-        data4: [0x96, 0x85, 0xff, 0x5b, 0xb2, 0x60, 0xdf, 0x2e],
-    };
-
-    pub const HIGH_PERFORMANCE: Self = Self {
-        data1: 0x8c5e_7fda,
-        data2: 0xe8bf,
-        data3: 0x4a96,
-        data4: [0x9a, 0x85, 0xa6, 0xe2, 0x3a, 0x8c, 0x63, 0x5c],
-    };
-
-    pub const POWER_SAVER: Self = Self {
-        data1: 0xa184_1308,
-        data2: 0x3541,
-        data3: 0x4fab,
-        data4: [0xbc, 0x81, 0xf7, 0x15, 0x56, 0xf2, 0x0b, 0x4a],
-    };
-
-    pub const ULTIMATE_PERFORMANCE: Self = Self {
-        data1: 0xe9a4_2b02,
-        data2: 0xd5df,
-        data3: 0x448d,
-        data4: [0xaa, 0x00, 0x03, 0xf1, 0x47, 0x49, 0xeb, 0x61],
-    };
-
-    pub const fn from_win32(g: GUID) -> Self {
-        Self {
-            data1: g.data1,
-            data2: g.data2,
-            data3: g.data3,
-            data4: g.data4,
-        }
-    }
-
-    pub const fn to_win32(self) -> GUID {
-        GUID {
-            data1: self.data1,
-            data2: self.data2,
-            data3: self.data3,
-            data4: self.data4,
-        }
-    }
-
-    /// Parses a standard hyphenated GUID (`xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx`).
-    /// Validates ASCII and exact field widths before slicing so malformed UTF-8 cannot panic.
-    pub fn parse(s: &str) -> Option<Self> {
-        let trimmed = s.trim().trim_matches(|c| c == '{' || c == '}');
-        if !trimmed.is_ascii() {
-            return None;
-        }
-        let parts: Vec<&str> = trimmed.split('-').collect();
-        if parts.len() != 5
-            || parts[0].len() != 8
-            || parts[1].len() != 4
-            || parts[2].len() != 4
-            || parts[3].len() != 4
-            || parts[4].len() != 12
-        {
-            return None;
-        }
-        let data1 = u32::from_str_radix(parts[0], 16).ok()?;
-        let data2 = u16::from_str_radix(parts[1], 16).ok()?;
-        let data3 = u16::from_str_radix(parts[2], 16).ok()?;
-        let mut data4 = [0u8; 8];
-        data4[0] = u8::from_str_radix(&parts[3][0..2], 16).ok()?;
-        data4[1] = u8::from_str_radix(&parts[3][2..4], 16).ok()?;
-        for i in 0..6 {
-            data4[2 + i] = u8::from_str_radix(&parts[4][i * 2..i * 2 + 2], 16).ok()?;
-        }
-        Some(Self {
-            data1,
-            data2,
-            data3,
-            data4,
-        })
-    }
-
-    /// Returns a human-friendly name for standard Windows Power Plans, if recognized.
-    pub fn friendly_name(&self) -> &'static str {
-        if *self == Self::BALANCED {
-            "Balanced"
-        } else if *self == Self::HIGH_PERFORMANCE {
-            "High Performance"
-        } else if *self == Self::POWER_SAVER {
-            "Power Saver"
-        } else if *self == Self::ULTIMATE_PERFORMANCE {
-            "Ultimate Performance"
-        } else {
-            "Custom"
-        }
-    }
-}
-
-impl fmt::Display for PowerSchemeGuid {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "{:08x}-{:04x}-{:04x}-{:02x}{:02x}-{:02x}{:02x}{:02x}{:02x}{:02x}{:02x}",
-            self.data1,
-            self.data2,
-            self.data3,
-            self.data4[0],
-            self.data4[1],
-            self.data4[2],
-            self.data4[3],
-            self.data4[4],
-            self.data4[5],
-            self.data4[6],
-            self.data4[7],
-        )
-    }
-}
-
-/// RAII guard for memory allocated by Win32 `LocalAlloc` (e.g., `PowerGetActiveScheme`).
-struct LocalAllocGuard {
-    ptr: HLOCAL,
-}
-
-impl Drop for LocalAllocGuard {
-    fn drop(&mut self) {
-        if !self.ptr.is_null() {
-            unsafe {
-                let _ = LocalFree(self.ptr);
-            }
-            self.ptr = ptr::null_mut();
-        }
-    }
 }
 
 /// Helper to execute an operation against either `GetCurrentProcess()` (no handle opened)
@@ -370,23 +233,6 @@ pub fn trim_process_working_set(pid: u32) -> SysResult<()> {
     )
 }
 
-/// Queries the currently active Windows Power Plan GUID via `PowerGetActiveScheme`.
-pub fn get_active_power_scheme() -> SysResult<PowerSchemeGuid> {
-    let mut guid_ptr: *mut GUID = ptr::null_mut();
-    let status = unsafe { PowerGetActiveScheme(ptr::null_mut(), &mut guid_ptr) };
-    if status != ERROR_SUCCESS || guid_ptr.is_null() {
-        return Err(SysError::Win32 {
-            api: "PowerGetActiveScheme",
-            code: status,
-        });
-    }
-    let _guard = LocalAllocGuard {
-        ptr: guid_ptr as HLOCAL,
-    };
-    let guid = unsafe { *guid_ptr };
-    Ok(PowerSchemeGuid::from_win32(guid))
-}
-
 /// Elevates only the calling control-plane thread to `THREAD_PRIORITY_ABOVE_NORMAL` so
 /// the Resource Governor loop cannot be starved by a 100%-CPU `Normal`-priority hog.
 pub fn set_current_thread_above_normal() -> SysResult<()> {
@@ -400,37 +246,29 @@ pub fn set_current_thread_above_normal() -> SysResult<()> {
     Ok(())
 }
 
-/// Switches the active Windows Power Plan via `PowerSetActiveScheme`.
-pub fn set_active_power_scheme(scheme: &PowerSchemeGuid) -> SysResult<()> {
-    let raw = scheme.to_win32();
-    let status = unsafe { PowerSetActiveScheme(ptr::null_mut(), &raw) };
-    if status != ERROR_SUCCESS {
-        return Err(SysError::Win32 {
-            api: "PowerSetActiveScheme",
-            code: status,
-        });
-    }
-    Ok(())
-}
-
-/// Snapshot of a process's pre-intervention Win32 scheduling attributes captured right
-/// before mutation so restoration returns the exact prior priority, default CPU sets,
-/// and hard affinity mask. Note: Windows does not expose a universal query API for
-/// `ProcessPowerThrottling` (EcoQoS), so EcoQoS restores to `EcoQosState::Default`.
+/// Faithful snapshot of a process's pre-intervention Win32/NT scheduling & QoS attributes
+/// captured right before mutation so restoration returns the exact prior priority, default
+/// CPU sets, hard affinity mask, `ProcessPowerThrottling` (EcoQoS), `ProcessMemoryPriority`,
+/// and `ProcessIoPriority`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SavedProcessState {
     pub priority: PriorityClass,
     pub default_cpu_sets: Vec<u32>,
     pub affinity_mask: Option<usize>,
+    pub power_throttling: Option<PowerThrottlingRaw>,
+    pub memory_priority: Option<MemoryPriorityLevel>,
+    pub io_priority: Option<IoPriorityHint>,
 }
 
-/// Set of process-level Win32 control changes applied transactionally on one verified handle.
+/// Set of multi-resource process-level Win32/NT controls applied transactionally on one handle.
 #[derive(Debug, Clone, Default)]
 pub struct ProcessControlPatch<'a> {
     pub priority: Option<PriorityClass>,
     pub cpu_sets: Option<&'a [u32]>,
     pub affinity_mask: Option<usize>,
     pub eco_qos: Option<EcoQosState>,
+    pub memory_priority: Option<MemoryPriorityLevel>,
+    pub io_priority: Option<IoPriorityHint>,
 }
 
 /// Zero-TOCTOU identity-verified process handle.
@@ -489,8 +327,7 @@ fn set_priority_raw(handle: *mut c_void, priority: PriorityClass) -> SysResult<(
 fn read_cpu_sets_raw(handle: *mut c_void) -> SysResult<Vec<u32>> {
     const ERROR_INSUFFICIENT_BUFFER: u32 = 122;
     let mut required: u32 = 0;
-    let first_ok =
-        unsafe { GetProcessDefaultCpuSets(handle, ptr::null_mut(), 0, &mut required) };
+    let first_ok = unsafe { GetProcessDefaultCpuSets(handle, ptr::null_mut(), 0, &mut required) };
     if first_ok != 0 {
         if required == 0 {
             return Ok(Vec::new());
@@ -633,10 +470,17 @@ impl VerifiedProcessHandle {
         self.pid
     }
 
-    /// Snapshots the process's complete Win32 priority class, default CPU Set IDs, and
-    /// optionally hard affinity mask. NEVER swallows query failures (`B1`): any error querying
-    /// priority or default CPU sets aborts before mutation so canonical snapshots stay complete.
-    pub fn snapshot_state(&self, capture_affinity: bool) -> SysResult<SavedProcessState> {
+    /// Snapshots the process's complete pre-intervention Win32/NT attributes: priority class,
+    /// default CPU Set IDs, optional hard affinity mask, exact `ProcessPowerThrottling`,
+    /// `ProcessMemoryPriority`, and `ProcessIoPriority`. Propagates query errors for every
+    /// attribute that will be mutated so canonical snapshots stay complete (`B1`).
+    pub fn snapshot_state(
+        &self,
+        capture_affinity: bool,
+        require_power_throttling: bool,
+        require_memory_priority: bool,
+        require_io_priority: bool,
+    ) -> SysResult<SavedProcessState> {
         let priority = read_priority_raw(self.raw)?;
         let default_cpu_sets = read_cpu_sets_raw(self.raw)?;
         let affinity_mask = if capture_affinity {
@@ -644,10 +488,31 @@ impl VerifiedProcessHandle {
         } else {
             None
         };
+        // Capture each optional QoS attribute ONLY when this patch mutates it, preventing
+        // an earlier unrelated mutation (e.g. priority-only) from freezing a stale opportunistic
+        // snapshot before a later rule mutates that QoS resource (`B5`).
+        let power_throttling = if require_power_throttling {
+            Some(read_power_throttling_raw(self.raw)?)
+        } else {
+            None
+        };
+        let memory_priority = if require_memory_priority {
+            Some(read_memory_priority_raw(self.raw)?)
+        } else {
+            None
+        };
+        let io_priority = if require_io_priority {
+            Some(read_io_priority_raw(self.raw)?)
+        } else {
+            None
+        };
         Ok(SavedProcessState {
             priority,
             default_cpu_sets,
             affinity_mask,
+            power_throttling,
+            memory_priority,
+            io_priority,
         })
     }
 
@@ -659,11 +524,18 @@ impl VerifiedProcessHandle {
         &self,
         patch: &ProcessControlPatch<'_>,
     ) -> SysResult<SavedProcessState> {
-        let saved = self.snapshot_state(patch.affinity_mask.is_some())?;
+        let saved = self.snapshot_state(
+            patch.affinity_mask.is_some(),
+            patch.eco_qos.is_some(),
+            patch.memory_priority.is_some(),
+            patch.io_priority.is_some(),
+        )?;
         let mut applied_prio = false;
         let mut applied_cpu_sets = false;
         let mut applied_affinity = false;
         let mut applied_eco = false;
+        let mut applied_mem_prio = false;
+        let mut applied_io_prio = false;
 
         let res: SysResult<()> = (|| {
             if let Some(p) = patch.priority {
@@ -682,11 +554,40 @@ impl VerifiedProcessHandle {
                 set_eco_qos_raw(self.raw, eco)?;
                 applied_eco = true;
             }
+            if let Some(mp) = patch.memory_priority {
+                set_memory_priority_raw(self.raw, mp)?;
+                applied_mem_prio = true;
+            }
+            if let Some(iop) = patch.io_priority {
+                set_io_priority_raw(self.raw, iop)?;
+                applied_io_prio = true;
+            }
             Ok(())
         })();
 
         if let Err(err) = res {
             let mut rollback_err: Option<SysError> = None;
+            if applied_io_prio {
+                if let Some(orig_io) = saved.io_priority {
+                    if let Err(e) = set_io_priority_raw(self.raw, orig_io) {
+                        rollback_err.get_or_insert(e);
+                    }
+                }
+            }
+            if applied_mem_prio {
+                if let Some(orig_mp) = saved.memory_priority {
+                    if let Err(e) = set_memory_priority_raw(self.raw, orig_mp) {
+                        rollback_err.get_or_insert(e);
+                    }
+                }
+            }
+            if applied_eco {
+                if let Some(orig_pt) = saved.power_throttling {
+                    if let Err(e) = write_power_throttling_raw(self.raw, orig_pt) {
+                        rollback_err.get_or_insert(e);
+                    }
+                }
+            }
             if applied_affinity {
                 if let Some(orig_mask) = saved.affinity_mask {
                     if let Err(e) = set_affinity_raw(self.raw, orig_mask) {
@@ -709,8 +610,13 @@ impl VerifiedProcessHandle {
                     primary: Box::new(err),
                     rollback: Box::new(rb),
                     saved: Box::new(saved),
-                    applied_cores: applied_cpu_sets,
-                    applied_eco,
+                    mutated: ResourceRestoreMask {
+                        priority: applied_prio,
+                        cores: applied_cpu_sets,
+                        power_throttling: applied_eco,
+                        memory_priority: applied_mem_prio,
+                        io_priority: applied_io_prio,
+                    },
                 });
             }
             return Err(err);
@@ -735,7 +641,11 @@ impl VerifiedProcessHandle {
 
 /// Queries the exact `creation_time_100ns` for `pid` via `GetProcessTimes`.
 pub fn query_process_creation_time(pid: u32) -> SysResult<i64> {
-    with_process_handle(pid, PROCESS_QUERY_LIMITED_INFORMATION, read_creation_time_raw)
+    with_process_handle(
+        pid,
+        PROCESS_QUERY_LIMITED_INFORMATION,
+        read_creation_time_raw,
+    )
 }
 
 /// Opens `(pid, expected_creation_time_100ns)` with Zero-TOCTOU verification, snapshots its
@@ -753,39 +663,53 @@ pub fn apply_verified_controls(
     handle.apply_transactional(patch)
 }
 
-/// Restores a verified process identity back to its saved priority/CPU sets/EcoQoS state.
+/// Faithfully restores ONLY the exact OS resources indicated by `mask` (plus `saved.affinity_mask`
+/// when present) on a verified process identity (`B01`, `B02`).
 pub fn restore_verified_controls(
     pid: u32,
     expected_creation_time_100ns: i64,
     saved: &SavedProcessState,
-    restore_cores: bool,
-    restore_eco_qos: bool,
+    mask: ResourceRestoreMask,
 ) -> SysResult<()> {
     let handle = VerifiedProcessHandle::open_verified(
         pid,
         expected_creation_time_100ns,
         PROCESS_SET_INFORMATION,
     )?;
-    let patch = ProcessControlPatch {
-        priority: Some(saved.priority),
-        cpu_sets: restore_cores.then_some(saved.default_cpu_sets.as_slice()),
-        affinity_mask: saved.affinity_mask,
-        eco_qos: restore_eco_qos.then_some(EcoQosState::Default),
-    };
-    let _ = handle.apply_transactional(&patch)?;
+    if mask.priority {
+        set_priority_raw(handle.raw, saved.priority)?;
+    }
+    if mask.cores {
+        set_cpu_sets_raw(handle.raw, &saved.default_cpu_sets)?;
+    }
+    if let Some(aff) = saved.affinity_mask {
+        set_affinity_raw(handle.raw, aff)?;
+    }
+    if mask.power_throttling {
+        if let Some(orig_pt) = saved.power_throttling {
+            write_power_throttling_raw(handle.raw, orig_pt)?;
+        } else {
+            set_eco_qos_raw(handle.raw, EcoQosState::Default)?;
+        }
+    }
+    if mask.memory_priority {
+        if let Some(orig_mp) = saved.memory_priority {
+            set_memory_priority_raw(handle.raw, orig_mp)?;
+        }
+    }
+    if mask.io_priority {
+        if let Some(orig_io) = saved.io_priority {
+            set_io_priority_raw(handle.raw, orig_io)?;
+        }
+    }
+    let _ = &handle.owned;
     Ok(())
 }
 
 /// Trims working-set RAM only after proving `(pid, expected_creation_time_100ns)` identity.
-pub fn trim_verified_working_set(
-    pid: u32,
-    expected_creation_time_100ns: i64,
-) -> SysResult<()> {
-    let handle = VerifiedProcessHandle::open_verified(
-        pid,
-        expected_creation_time_100ns,
-        PROCESS_SET_QUOTA,
-    )?;
+pub fn trim_verified_working_set(pid: u32, expected_creation_time_100ns: i64) -> SysResult<()> {
+    let handle =
+        VerifiedProcessHandle::open_verified(pid, expected_creation_time_100ns, PROCESS_SET_QUOTA)?;
     handle.trim_working_set()
 }
 
@@ -793,23 +717,16 @@ pub fn trim_verified_working_set(
 mod tests {
     use super::{
         apply_verified_controls, query_process_creation_time, restore_verified_controls,
-        EcoQosState, PowerSchemeGuid, PriorityClass, ProcessControlPatch,
+        EcoQosState, PriorityClass, ProcessControlPatch,
     };
+    use crate::process_qos::{IoPriorityHint, MemoryPriorityLevel};
     use crate::SysError;
 
     #[test]
-    fn power_scheme_guid_round_trips() {
-        let s = PowerSchemeGuid::BALANCED.to_string();
-        assert_eq!(s, "381b4222-f694-41f0-9685-ff5bb260df2e");
-        let parsed = PowerSchemeGuid::parse(&s).expect("parse balanced GUID");
-        assert_eq!(parsed, PowerSchemeGuid::BALANCED);
-        assert_eq!(parsed.friendly_name(), "Balanced");
-        assert!(PowerSchemeGuid::parse("381b4222-f694-41f0-😀-ff5bb260df2e").is_none());
-        assert!(PowerSchemeGuid::parse("381b4222-f694-41f0-éé-ff5bb260df2e").is_none());
-    }
-
-    #[test]
     fn verified_process_handle_rejects_mismatched_creation_time_and_round_trips() {
+        let _lock = crate::SELF_QOS_TEST_LOCK
+            .lock()
+            .expect("self qos test lock");
         let my_pid = std::process::id();
         let real_ct = query_process_creation_time(my_pid).expect("creation time");
         let bogus_patch = ProcessControlPatch {
@@ -828,10 +745,26 @@ mod tests {
                 cpu_sets: None,
                 affinity_mask: None,
                 eco_qos: Some(EcoQosState::Enabled),
+                memory_priority: Some(MemoryPriorityLevel::Low),
+                io_priority: Some(IoPriorityHint::Low),
             },
         )
-        .expect("apply transactional");
-        restore_verified_controls(my_pid, real_ct, &saved, false, true)
-            .expect("restore verified");
+        .expect("apply transactional multi-resource patch");
+        assert!(saved.power_throttling.is_some());
+        assert!(saved.memory_priority.is_some());
+        assert!(saved.io_priority.is_some());
+        restore_verified_controls(
+            my_pid,
+            real_ct,
+            &saved,
+            crate::ResourceRestoreMask {
+                priority: true,
+                cores: false,
+                power_throttling: true,
+                memory_priority: true,
+                io_priority: true,
+            },
+        )
+        .expect("restore verified multi-resource controls");
     }
 }

@@ -276,13 +276,24 @@ fn run_single_pi_run(
         let _ = collector.sample_with_options(opts);
 
         while !gov_stop.load(Ordering::Acquire) {
-            thread::sleep(Duration::from_millis(120));
+            // Adaptive fast WCT cadence: 35ms while any restraint is active (minimizing
+            // priority-inversion detection window), relaxing to 120ms when idle.
+            let sleep_ms = if runtime.has_any_active_governance() {
+                35
+            } else {
+                120
+            };
+            thread::sleep(Duration::from_millis(sleep_ms));
             if gov_stop.load(Ordering::Acquire) {
                 break;
             }
             if let Ok(mut snap) = collector.sample_with_options(opts) {
                 cpu_samples.push(snap.sample.total_cpu_percent);
-                if snap.wct_dependency.acyclic_blocker_pids.contains(&helper_pid) {
+                if snap
+                    .wct_dependency
+                    .acyclic_blocker_pids
+                    .contains(&helper_pid)
+                {
                     gov_wct.fetch_add(1, Ordering::Relaxed);
                 }
                 // B8: Restrict governor strictly to benchmark participant PIDs!
@@ -447,7 +458,9 @@ fn run_single_refault_run(
         .iter()
         .find(|p| p.identity.pid == worker_pid);
     let start_faults = init_proc.map(|p| p.page_fault_count as u64).unwrap_or(0);
-    let worker_ct = init_proc.map(|p| p.identity.creation_time_100ns).unwrap_or(0);
+    let worker_ct = init_proc
+        .map(|p| p.identity.creation_time_100ns)
+        .unwrap_or(0);
 
     let mut trims_executed = 0usize;
     let mut refault_backoffs = 0usize;
