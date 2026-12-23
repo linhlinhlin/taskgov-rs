@@ -1,0 +1,7 @@
+# TigerStyle + matklad Clippy configuration:
+# Strictly forbid `.unwrap()`, `.expect()`, and `panic!()` in ALL production code while
+# permitting ergonomic assertions inside `#[cfg(test)]` test modules.
+allow-unwrap-in-tests = true
+allow-expect-in-tests = true
+allow-panic-in-tests = true
+too-many-arguments-threshold = 12

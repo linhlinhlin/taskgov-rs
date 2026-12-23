@@ -6,6 +6,7 @@
 #![cfg(target_os = "windows")]
 
 pub mod actuator;
+mod actuator_ops;
 pub mod app_meta;
 pub mod gpu;
 pub mod handle;

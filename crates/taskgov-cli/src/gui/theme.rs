@@ -101,19 +101,25 @@ pub(super) enum WelcomeStage {
     Setup,
 }
 
-/// Exclusive overlay state: Welcome onboarding and Process Inspector can NEVER coexist.
+/// Exclusive overlay state: Welcome onboarding, Process Inspector, and Command Palette can NEVER coexist.
 /// Anchors Inspector to exact [`ProcessIdentity`] `(pid, creation_time_100ns)` to block PID-reuse races.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GuiOverlay {
     None,
     Welcome(WelcomeStage),
     Inspector(ProcessIdentity),
+    CommandPalette,
 }
 
 impl GuiOverlay {
     #[inline]
     pub(super) const fn is_welcome(self) -> bool {
         matches!(self, Self::Welcome(_))
+    }
+
+    #[inline]
+    pub(super) const fn is_palette(self) -> bool {
+        matches!(self, Self::CommandPalette)
     }
 
     #[cfg(test)]
@@ -177,6 +183,9 @@ pub(super) enum HitTarget {
     WelcomeSkip,
     WelcomeFinish,
     WelcomeToggleMode,
+    PaletteBackdrop,
+    PaletteSurface,
+    PaletteItem(usize),
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -214,8 +223,14 @@ mod tests {
         assert_eq!(ov.welcome_stage(), None);
         assert_eq!(ov.inspected_identity(), Some(id));
 
+        ov = GuiOverlay::CommandPalette;
+        assert!(ov.is_palette());
+        assert!(!ov.is_welcome());
+        assert_eq!(ov.inspected_identity(), None);
+
         ov = GuiOverlay::None;
         assert!(!ov.is_welcome());
+        assert!(!ov.is_palette());
         assert_eq!(ov.inspected_identity(), None);
     }
 }

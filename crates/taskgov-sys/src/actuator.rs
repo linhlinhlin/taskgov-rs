@@ -79,9 +79,15 @@ pub enum EcoQosState {
     Default,
 }
 
+pub use crate::actuator_ops::{
+    apply_verified_controls, apply_verified_controls_non_realtime, query_process_creation_time,
+    restore_verified_controls, restore_verified_controls_preserving_realtime,
+    trim_verified_working_set, trim_verified_working_set_measured,
+};
+
 /// Helper to execute an operation against either `GetCurrentProcess()` (no handle opened)
 /// or an RAII-managed `OwnedHandle` for another PID.
-fn with_process_handle<T>(
+pub(crate) fn with_process_handle<T>(
     pid: u32,
     access: u32,
     f: impl FnOnce(*mut c_void) -> SysResult<T>,
@@ -280,8 +286,8 @@ pub struct ProcessControlPatch<'a> {
 /// permitting any Win32 scheduling or memory mutation — closing the PID-reuse race.
 pub struct VerifiedProcessHandle {
     pid: u32,
-    owned: Option<OwnedHandle>,
-    raw: *mut c_void,
+    pub(crate) owned: Option<OwnedHandle>,
+    pub(crate) raw: *mut c_void,
 }
 
 #[inline]
@@ -289,7 +295,7 @@ fn filetime_to_i64(ft: FILETIME) -> i64 {
     (((ft.dwHighDateTime as u64) << 32) | (ft.dwLowDateTime as u64)) as i64
 }
 
-fn read_creation_time_raw(handle: *mut c_void) -> SysResult<i64> {
+pub(crate) fn read_creation_time_raw(handle: *mut c_void) -> SysResult<i64> {
     let mut create: FILETIME = unsafe { core::mem::zeroed() };
     let mut exit: FILETIME = unsafe { core::mem::zeroed() };
     let mut kernel: FILETIME = unsafe { core::mem::zeroed() };
@@ -304,7 +310,7 @@ fn read_creation_time_raw(handle: *mut c_void) -> SysResult<i64> {
     Ok(filetime_to_i64(create))
 }
 
-fn read_priority_raw(handle: *mut c_void) -> SysResult<PriorityClass> {
+pub(crate) fn read_priority_raw(handle: *mut c_void) -> SysResult<PriorityClass> {
     let raw = unsafe { GetPriorityClass(handle) };
     if raw == 0 {
         return Err(SysError::Win32 {
@@ -315,7 +321,7 @@ fn read_priority_raw(handle: *mut c_void) -> SysResult<PriorityClass> {
     Ok(PriorityClass::from_win32(raw).unwrap_or(PriorityClass::Normal))
 }
 
-fn set_priority_raw(handle: *mut c_void, priority: PriorityClass) -> SysResult<()> {
+pub(crate) fn set_priority_raw(handle: *mut c_void, priority: PriorityClass) -> SysResult<()> {
     let ok = unsafe { SetPriorityClass(handle, priority.to_win32()) };
     if ok == 0 {
         return Err(SysError::Win32 {
@@ -358,7 +364,7 @@ fn read_cpu_sets_raw(handle: *mut c_void) -> SysResult<Vec<u32>> {
     Ok(ids)
 }
 
-fn set_cpu_sets_raw(handle: *mut c_void, cpu_set_ids: &[u32]) -> SysResult<()> {
+pub(crate) fn set_cpu_sets_raw(handle: *mut c_void, cpu_set_ids: &[u32]) -> SysResult<()> {
     let (ptr_ids, count) = if cpu_set_ids.is_empty() {
         (ptr::null(), 0u32)
     } else {
@@ -387,7 +393,7 @@ fn read_affinity_raw(handle: *mut c_void) -> SysResult<usize> {
     Ok(proc_mask)
 }
 
-fn set_affinity_raw(handle: *mut c_void, mask: usize) -> SysResult<()> {
+pub(crate) fn set_affinity_raw(handle: *mut c_void, mask: usize) -> SysResult<()> {
     if mask == 0 {
         return Err(SysError::Win32 {
             api: "SetProcessAffinityMask(zero_mask)",
@@ -404,7 +410,7 @@ fn set_affinity_raw(handle: *mut c_void, mask: usize) -> SysResult<()> {
     Ok(())
 }
 
-fn set_eco_qos_raw(handle: *mut c_void, state: EcoQosState) -> SysResult<()> {
+pub(crate) fn set_eco_qos_raw(handle: *mut c_void, state: EcoQosState) -> SysResult<()> {
     let (control_mask, state_mask) = match state {
         EcoQosState::Enabled => (
             PROCESS_POWER_THROTTLING_EXECUTION_SPEED,
@@ -668,224 +674,5 @@ impl VerifiedProcessHandle {
             });
         }
         Ok(())
-    }
-}
-
-/// Queries the exact `creation_time_100ns` for `pid` via `GetProcessTimes`.
-pub fn query_process_creation_time(pid: u32) -> SysResult<i64> {
-    with_process_handle(
-        pid,
-        PROCESS_QUERY_LIMITED_INFORMATION,
-        read_creation_time_raw,
-    )
-}
-
-/// Opens `(pid, expected_creation_time_100ns)` with Zero-TOCTOU verification, snapshots its
-/// pre-intervention attributes, and applies `patch` transactionally with automatic rollback.
-pub fn apply_verified_controls(
-    pid: u32,
-    expected_creation_time_100ns: i64,
-    patch: &ProcessControlPatch<'_>,
-) -> SysResult<SavedProcessState> {
-    let handle = VerifiedProcessHandle::open_verified(
-        pid,
-        expected_creation_time_100ns,
-        PROCESS_SET_INFORMATION,
-    )?;
-    handle.apply_transactional(patch)
-}
-
-/// Faithfully restores ONLY the exact OS resources indicated by `mask` (plus `saved.affinity_mask`
-/// when present) on a verified process identity (`B01`, `B02`).
-pub fn restore_verified_controls(
-    pid: u32,
-    expected_creation_time_100ns: i64,
-    saved: &SavedProcessState,
-    mask: ResourceRestoreMask,
-) -> SysResult<()> {
-    let handle = VerifiedProcessHandle::open_verified(
-        pid,
-        expected_creation_time_100ns,
-        PROCESS_SET_INFORMATION,
-    )?;
-    if mask.priority {
-        set_priority_raw(handle.raw, saved.priority)?;
-    }
-    if mask.cores {
-        set_cpu_sets_raw(handle.raw, &saved.default_cpu_sets)?;
-    }
-    if let Some(aff) = saved.affinity_mask {
-        set_affinity_raw(handle.raw, aff)?;
-    }
-    if mask.power_throttling {
-        if let Some(orig_pt) = saved.power_throttling {
-            write_power_throttling_raw(handle.raw, orig_pt)?;
-        } else {
-            set_eco_qos_raw(handle.raw, EcoQosState::Default)?;
-        }
-    }
-    if mask.memory_priority {
-        if let Some(orig_mp) = saved.memory_priority {
-            set_memory_priority_raw(handle.raw, orig_mp)?;
-        }
-    }
-    if mask.io_priority {
-        if let Some(orig_io) = saved.io_priority {
-            set_io_priority_raw(handle.raw, orig_io)?;
-        }
-    }
-    let _ = &handle.owned;
-    Ok(())
-}
-
-/// Opens `(pid, expected_creation_time_100ns)` with Zero-TOCTOU verification, refuses live
-/// `PriorityClass::Realtime` processes directly on the verified kernel handle (closing stale-snapshot
-/// TOCTOU), and otherwise applies `patch` transactionally with automatic rollback.
-/// Returns `Ok(None)` iff the process's live kernel priority is `Realtime`.
-pub fn apply_verified_controls_non_realtime(
-    pid: u32,
-    expected_creation_time_100ns: i64,
-    patch: &ProcessControlPatch<'_>,
-) -> SysResult<Option<SavedProcessState>> {
-    let handle = VerifiedProcessHandle::open_verified(
-        pid,
-        expected_creation_time_100ns,
-        PROCESS_SET_INFORMATION,
-    )?;
-    if read_priority_raw(handle.raw)? == PriorityClass::Realtime {
-        return Ok(None);
-    }
-    handle.apply_transactional(patch).map(Some)
-}
-
-/// Faithfully restores ONLY the exact OS resources indicated by `mask` on a verified process
-/// identity, preserving any external administrator promotion to `Realtime` (`B02`).
-pub fn restore_verified_controls_preserving_realtime(
-    pid: u32,
-    expected_creation_time_100ns: i64,
-    saved: &SavedProcessState,
-    mut mask: ResourceRestoreMask,
-) -> SysResult<()> {
-    let handle = VerifiedProcessHandle::open_verified(
-        pid,
-        expected_creation_time_100ns,
-        PROCESS_SET_INFORMATION,
-    )?;
-    if mask.priority
-        && saved.priority != PriorityClass::Realtime
-        && read_priority_raw(handle.raw).ok() == Some(PriorityClass::Realtime)
-    {
-        mask.priority = false;
-    }
-    if mask.priority {
-        set_priority_raw(handle.raw, saved.priority)?;
-    }
-    if mask.cores {
-        set_cpu_sets_raw(handle.raw, &saved.default_cpu_sets)?;
-    }
-    if let Some(aff) = saved.affinity_mask {
-        set_affinity_raw(handle.raw, aff)?;
-    }
-    if mask.power_throttling {
-        if let Some(orig_pt) = saved.power_throttling {
-            write_power_throttling_raw(handle.raw, orig_pt)?;
-        } else {
-            set_eco_qos_raw(handle.raw, EcoQosState::Default)?;
-        }
-    }
-    if mask.memory_priority {
-        if let Some(orig_mp) = saved.memory_priority {
-            set_memory_priority_raw(handle.raw, orig_mp)?;
-        }
-    }
-    if mask.io_priority {
-        if let Some(orig_io) = saved.io_priority {
-            set_io_priority_raw(handle.raw, orig_io)?;
-        }
-    }
-    let _ = &handle.owned;
-    Ok(())
-}
-
-/// Trims working-set RAM only after proving `(pid, expected_creation_time_100ns)` identity.
-pub fn trim_verified_working_set(pid: u32, expected_creation_time_100ns: i64) -> SysResult<()> {
-    let handle =
-        VerifiedProcessHandle::open_verified(pid, expected_creation_time_100ns, PROCESS_SET_QUOTA)?;
-    handle.trim_working_set()
-}
-
-/// Trims working-set RAM on a single Zero-TOCTOU verified handle and returns
-/// `(rss_before_bytes, rss_after_bytes)` measured directly on that same handle.
-pub fn trim_verified_working_set_measured(
-    pid: u32,
-    expected_creation_time_100ns: i64,
-) -> SysResult<(u64, u64)> {
-    let handle =
-        VerifiedProcessHandle::open_verified(pid, expected_creation_time_100ns, PROCESS_SET_QUOTA)?;
-    let before = handle.working_set_bytes()?;
-    handle.trim_working_set()?;
-    let after = handle.working_set_bytes().unwrap_or(before);
-    Ok((before, after))
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        apply_verified_controls, query_process_creation_time, restore_verified_controls,
-        EcoQosState, PriorityClass, ProcessControlPatch,
-    };
-    use crate::process_qos::{IoPriorityHint, MemoryPriorityLevel};
-    use crate::SysError;
-
-    #[test]
-    fn verified_process_handle_rejects_mismatched_creation_time_and_round_trips() {
-        let _lock = crate::SELF_QOS_TEST_LOCK
-            .lock()
-            .expect("self qos test lock");
-        let my_pid = std::process::id();
-        let real_ct = query_process_creation_time(my_pid).expect("creation time");
-        let self_handle = super::VerifiedProcessHandle::open_verified(my_pid, real_ct, 0)
-            .expect("open verified self handle");
-        assert!(
-            self_handle.working_set_bytes().expect("self working set") > 0,
-            "verified handle must report non-zero working set"
-        );
-        let bogus_patch = ProcessControlPatch {
-            priority: Some(PriorityClass::BelowNormal),
-            ..Default::default()
-        };
-        let err = apply_verified_controls(my_pid, real_ct.wrapping_add(1), &bogus_patch)
-            .expect_err("must reject recycled PID with wrong creation_time");
-        assert!(matches!(err, SysError::IdentityMismatch { .. }));
-
-        let saved = apply_verified_controls(
-            my_pid,
-            real_ct,
-            &ProcessControlPatch {
-                priority: Some(PriorityClass::BelowNormal),
-                cpu_sets: None,
-                affinity_mask: None,
-                eco_qos: Some(EcoQosState::Enabled),
-                memory_priority: Some(MemoryPriorityLevel::Low),
-                io_priority: Some(IoPriorityHint::Low),
-            },
-        )
-        .expect("apply transactional multi-resource patch");
-        assert!(saved.power_throttling.is_some());
-        assert!(saved.memory_priority.is_some());
-        assert!(saved.io_priority.is_some());
-        restore_verified_controls(
-            my_pid,
-            real_ct,
-            &saved,
-            crate::ResourceRestoreMask {
-                priority: true,
-                cores: false,
-                power_throttling: true,
-                memory_priority: true,
-                io_priority: true,
-            },
-        )
-        .expect("restore verified multi-resource controls");
     }
 }

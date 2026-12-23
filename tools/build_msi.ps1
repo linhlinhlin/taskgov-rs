@@ -24,7 +24,7 @@ param(
     [string]$IconPath,
     [Parameter(Mandatory = $true)]
     [string]$OutMsi,
-    [string]$Version = "0.9.0"
+    [string]$Version = "1.0.0"
 )
 
 $ErrorActionPreference = "Stop"

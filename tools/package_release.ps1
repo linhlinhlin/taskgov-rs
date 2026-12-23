@@ -13,7 +13,7 @@ param(
     [string]$Toolchain = "+1.97.1-x86_64-pc-windows-msvc",
     [ValidateSet("release", "release-fast")]
     [string]$Profile = "release-fast",
-    [string]$Version = "0.9.0"
+    [string]$Version = "1.0.0"
 )
 
 $ErrorActionPreference = "Stop"

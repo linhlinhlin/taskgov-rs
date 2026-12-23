@@ -3,14 +3,16 @@
 
 use std::collections::{HashMap, HashSet};
 
-use taskgov_core::{ProcessSnapshot, SystemSnapshot};
+use taskgov_core::{ProcessIdentity, ProcessSnapshot, SystemSnapshot};
 
 use crate::config::{wildcard_match_ci, CoreTierTarget, EcoQosTarget, PriorityTarget, ProcessRule};
 use crate::engine::{
     DecisionOutcome, GovernorAction, GovernorDecision, GovernorEngine, RuleSource,
     TrackedProcessEntry,
 };
-use crate::fsm::{ProcessGovState, ProtectionReason, ResourceOwnership, SavedProcessSnapshot};
+use crate::fsm::{
+    ProcessGovState, ProtectionReason, ResourceOwnership, RestraintLevel, SavedProcessSnapshot,
+};
 
 /// Clears all OS-enforced tracking state on `entry` once restoration completes or external
 /// Realtime promotion supersedes the sole priority-only mutation (`B02`).
@@ -532,5 +534,119 @@ impl GovernorEngine {
         }
 
         protected
+    }
+
+    /// Commits a successful OS restraint execution onto the FSM (`M1`, `B5`, `B01`).
+    pub fn confirm_restraint_enforced(
+        &mut self,
+        id: ProcessIdentity,
+        applied_level: RestraintLevel,
+        saved: SavedProcessSnapshot,
+        applied_mutated: ResourceOwnership,
+    ) {
+        let entry = self.tracked.entry(id).or_default();
+        match &mut entry.original_os_snapshot {
+            None => entry.original_os_snapshot = Some(saved.clone()),
+            Some(orig) => orig.merge_missing_originals(&saved),
+        }
+        let canonical = entry.original_os_snapshot.clone().unwrap_or(saved);
+        let (prev_mutated, prev_low) = match &entry.fsm {
+            ProcessGovState::Restrained {
+                mutated,
+                low_cpu_streak,
+                ..
+            } => (*mutated, *low_cpu_streak),
+            ProcessGovState::PendingRestore { mutated, .. } => (*mutated, 0),
+            _ => (ResourceOwnership::default(), 0),
+        };
+        entry.fsm = ProcessGovState::Restrained {
+            level: applied_level,
+            enforced_level: applied_level,
+            enforced_on_os: true,
+            mutated: prev_mutated.union(applied_mutated),
+            low_cpu_streak: prev_low,
+            saved: Some(canonical),
+        };
+    }
+
+    /// Transitions a process whose transactional rollback partially failed into `PendingRestore`
+    /// carrying its exact pre-mutation snapshot and mutated-resource mask (`B1`, `B01`).
+    pub fn record_partial_rollback_pending_restore(
+        &mut self,
+        id: ProcessIdentity,
+        saved: SavedProcessSnapshot,
+        applied_mutated: ResourceOwnership,
+    ) {
+        let entry = self.tracked.entry(id).or_default();
+        match &mut entry.original_os_snapshot {
+            None => entry.original_os_snapshot = Some(saved.clone()),
+            Some(orig) => orig.merge_missing_originals(&saved),
+        }
+        let canonical = entry.original_os_snapshot.clone().unwrap_or(saved);
+        let prev_level = entry.fsm.enforced_level();
+        let (prev_mutated, prev_preserve_rt) = match &entry.fsm {
+            ProcessGovState::Restrained { mutated, .. } => {
+                (*mutated, entry.preserve_external_realtime)
+            }
+            ProcessGovState::PendingRestore {
+                mutated,
+                preserve_external_realtime,
+                ..
+            } => (
+                *mutated,
+                *preserve_external_realtime || entry.preserve_external_realtime,
+            ),
+            _ => (
+                ResourceOwnership::default(),
+                entry.preserve_external_realtime,
+            ),
+        };
+        entry.fsm = ProcessGovState::PendingRestore {
+            enforced_level: if prev_level == RestraintLevel::L0Unrestricted {
+                RestraintLevel::L1PriorityOnly
+            } else {
+                prev_level
+            },
+            mutated: prev_mutated.union(applied_mutated),
+            preserve_external_realtime: prev_preserve_rt,
+            saved: Some(canonical),
+        };
+    }
+
+    /// Commits a successful OS static rule execution (`B5`, `M2`, `B01`).
+    pub fn confirm_static_rule_enforced(
+        &mut self,
+        id: ProcessIdentity,
+        rule_name: String,
+        saved: SavedProcessSnapshot,
+        applied_mutated: ResourceOwnership,
+        is_throttling: bool,
+    ) {
+        let entry = self.tracked.entry(id).or_default();
+        match &mut entry.original_os_snapshot {
+            None => entry.original_os_snapshot = Some(saved),
+            Some(orig) => orig.merge_missing_originals(&saved),
+        }
+        entry.static_rule_applied = Some(rule_name);
+        entry.static_rule_enforced_on_os = true;
+        entry.static_rule_is_throttling |= is_throttling;
+        entry.static_pending_restore = false;
+        entry.static_mutated = entry.static_mutated.union(applied_mutated);
+    }
+
+    /// Commits a confirmed OS restoration (or process exit / PID recycle) and clears
+    /// `PendingRestore` and static-rule enforcement flags (`B4`, `B5`).
+    pub fn confirm_restore_completed(&mut self, id: ProcessIdentity) {
+        if let Some(entry) = self.tracked.get_mut(&id) {
+            clear_entry_os_state(entry);
+        }
+    }
+
+    /// Commits a successful OS working-set trim timestamp so Dry-Run and failed trims never
+    /// consume real cooldowns or fabricate refault spikes (`M5`).
+    pub fn confirm_trim_enforced(&mut self, id: ProcessIdentity, now_ms: u64) {
+        let entry = self.tracked.entry(id).or_default();
+        entry.last_trim_ms = Some(now_ms);
+        entry.refault_recorded_for_last_trim = false;
     }
 }

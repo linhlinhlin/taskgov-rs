@@ -439,7 +439,7 @@ mod tests {
 
         assert!(decompress_xpress_huff(&[], 128).is_err());
         assert!(decompress_xpress_huff(&compressed, sample.len() - 7).is_err());
-        let mut corrupt = compressed.clone();
+        let mut corrupt = compressed;
         for b in corrupt.iter_mut().take(32) {
             *b ^= 0xA5;
         }

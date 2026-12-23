@@ -125,6 +125,44 @@ impl<'a> Surface<'a> {
         }
     }
 
+    /// Gamma-correct translucent rectangle fill (e.g. modal backdrop scrim).
+    pub(super) fn fill_rect_alpha(
+        &mut self,
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        color: Rgb,
+        alpha: u8,
+    ) {
+        if w <= 0 || h <= 0 || alpha == 0 || self.width <= 0 || self.height <= 0 {
+            return;
+        }
+        if alpha == 255 {
+            self.fill_rect(x, y, w, h, color);
+            return;
+        }
+        let x0 = x.max(0);
+        let y0 = y.max(0);
+        let x1 = x.saturating_add(w).min(self.width);
+        let y1 = y.saturating_add(h).min(self.height);
+        if x0 >= x1 || y0 >= y1 {
+            return;
+        }
+        let lut = blend_lut();
+        let cov = alpha as f32 / 255.0;
+        let stride = self.width as usize;
+        for row in y0..y1 {
+            let start = (row as usize) * stride + (x0 as usize);
+            let end = (row as usize) * stride + (x1 as usize);
+            if let Some(slice) = self.pixels.get_mut(start..end) {
+                for px in slice {
+                    *px = blend_pixel_linear(*px, color, cov, lut);
+                }
+            }
+        }
+    }
+
     /// Crisp 1px rectangular border.
     pub(super) fn stroke_rect(&mut self, x: i32, y: i32, w: i32, h: i32, color: Rgb) {
         if w <= 0 || h <= 0 {

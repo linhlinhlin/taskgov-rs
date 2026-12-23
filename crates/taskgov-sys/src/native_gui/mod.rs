@@ -9,13 +9,13 @@
 
 mod aa;
 mod app_icons;
+mod bmp;
 mod brand_vec;
 mod gdi;
+mod window_ops;
 
 use core::cell::RefCell;
-use core::mem::zeroed;
 use core::ptr;
-use std::path::Path;
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
@@ -23,7 +23,7 @@ use windows_sys::Win32::Foundation::{
 };
 use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
-use windows_sys::Win32::Graphics::Gdi::{BitBlt, GdiFlush, GetDC, ValidateRect, SRCCOPY};
+use windows_sys::Win32::Graphics::Gdi::{GetDC, ValidateRect};
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS};
@@ -34,14 +34,13 @@ use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
     GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
-    GetWindowLongPtrW, LoadCursorW, PeekMessageW, RegisterClassExW, SendMessageW, SetCursor,
-    SetWindowLongPtrW, SetWindowPos, ShowWindow, TranslateMessage, UnregisterClassW, CS_HREDRAW,
-    CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HTCLIENT, ICON_BIG, ICON_SMALL, IDC_ARROW, IDC_HAND,
-    MINMAXINFO, MSG, PM_REMOVE, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW, WM_CLOSE,
-    WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN, WM_MOUSEMOVE,
-    WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WM_SETCURSOR, WM_SETICON, WNDCLASSEXW, WS_OVERLAPPEDWINDOW,
-    WS_VISIBLE,
+    CreateWindowExW, DefWindowProcW, DestroyWindow, GetWindowLongPtrW, LoadCursorW,
+    RegisterClassExW, SendMessageW, SetCursor, SetWindowLongPtrW, SetWindowPos, ShowWindow,
+    UnregisterClassW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA, HTCLIENT, ICON_BIG,
+    ICON_SMALL, IDC_ARROW, IDC_HAND, MINMAXINFO, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOZORDER, SW_SHOW,
+    WM_CLOSE, WM_DPICHANGED, WM_ERASEBKGND, WM_GETMINMAXINFO, WM_KEYDOWN, WM_LBUTTONDOWN,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_SETCURSOR, WM_SETICON, WNDCLASSEXW,
+    WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 /// Win32 `WM_CHAR` (`0x0102`) for Unicode text input into live search controls.
@@ -51,9 +50,10 @@ const WM_MOUSELEAVE: u32 = 0x02A3;
 
 use self::app_icons::AppIconCache;
 use self::gdi::{
-    create_taskgov_hicon, paint_draw_ops_hybrid, prewarm_font_set, write_dib_bmp_from_backbuffer,
-    BrandCache, FontSet, OwnedIcon, PersistentBackBuffer, WindowDc,
+    create_taskgov_hicon, prewarm_font_set, BrandCache, FontSet, OwnedIcon, PersistentBackBuffer,
+    WindowDc,
 };
+use self::window_ops::physical_client_size;
 use crate::{SysError, SysResult};
 
 static GUI_CLASS_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -89,6 +89,7 @@ pub enum GuiEvent {
     TextChar(char),
     Backspace,
     Escape,
+    CommandPalette,
     Up,
     Down,
     Hover { x: i32, y: i32 },
@@ -108,6 +109,14 @@ pub enum DrawOp {
         w: i32,
         h: i32,
         color: Rgb,
+    },
+    FillRectAlpha {
+        x: i32,
+        y: i32,
+        w: i32,
+        h: i32,
+        color: Rgb,
+        alpha: u8,
     },
     StrokeRect {
         x: i32,
@@ -369,10 +378,13 @@ unsafe extern "system" fn native_gui_wndproc(
             if !state_ptr.is_null() {
                 const VK_CONTROL: i32 = 0x11;
                 const VK_MENU: i32 = 0x12;
-                let ctrl_or_alt = (GetKeyState(VK_CONTROL) < 0) || (GetKeyState(VK_MENU) < 0);
+                let ctrl_down = GetKeyState(VK_CONTROL) < 0;
+                let alt_down = GetKeyState(VK_MENU) < 0;
+                let ctrl_or_alt = ctrl_down || alt_down;
                 let mut evs = (*state_ptr).events.borrow_mut();
                 let vk = (wparam & 0xFFFF) as u32;
                 match vk {
+                    0x4B if ctrl_down && !alt_down => evs.push(GuiEvent::CommandPalette),
                     0x0D if !ctrl_or_alt => evs.push(GuiEvent::KeyChar('\n')),
                     0x1B => evs.push(GuiEvent::Escape),
                     0x20 if !ctrl_or_alt => evs.push(GuiEvent::KeyChar(' ')),
@@ -619,274 +631,5 @@ impl NativeWindow {
             _icon_big: icon_big,
             _icon_small: icon_small,
         })
-    }
-
-    /// Updates Windows 11 DWM immersive dark/light titlebar and caption color dynamically.
-    pub fn set_theme_chrome(&self, dark: bool, caption_rgb: Rgb) {
-        if self.hwnd.is_null() {
-            return;
-        }
-        unsafe {
-            const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
-            const DWMWA_CAPTION_COLOR: u32 = 35;
-            let dark_val: i32 = i32::from(dark);
-            let _ = DwmSetWindowAttribute(
-                self.hwnd,
-                DWMWA_USE_IMMERSIVE_DARK_MODE,
-                (&dark_val as *const i32).cast(),
-                core::mem::size_of::<i32>() as u32,
-            );
-            let cap_color: COLORREF = caption_rgb.to_colorref();
-            let _ = DwmSetWindowAttribute(
-                self.hwnd,
-                DWMWA_CAPTION_COLOR,
-                (&cap_color as *const COLORREF).cast(),
-                core::mem::size_of::<COLORREF>() as u32,
-            );
-        }
-    }
-
-    /// Switches between pointer hand (`IDC_HAND`) and default arrow (`IDC_ARROW`) over interactive hitboxes.
-    pub fn set_hand_cursor(&self, hand: bool) {
-        if !self.state_ptr.is_null() {
-            let prev = unsafe { (*self.state_ptr).hand_cursor.swap(hand, Ordering::Relaxed) };
-            if prev != hand {
-                let res = if hand { IDC_HAND } else { IDC_ARROW };
-                unsafe {
-                    let _ = SetCursor(LoadCursorW(ptr::null_mut(), res));
-                }
-            }
-        }
-    }
-
-    /// Shows the native window after initial DWM chrome is configured.
-    pub fn show(&self) {
-        if !self.hwnd.is_null() {
-            unsafe {
-                let _ = ShowWindow(self.hwnd, SW_SHOW);
-            }
-        }
-    }
-
-    /// Returns the live client area `(width, height)` in DPI-independent logical pixels
-    /// (ceiling-rounded so root background fills cover 100% of physical pixels at fractional DPIs).
-    pub fn client_size(&self) -> (i32, i32) {
-        let (pw, ph) = physical_client_size(self.hwnd);
-        let dpi = self.current_dpi();
-        (
-            to_logical_span_ceil(pw, dpi).max(1),
-            to_logical_span_ceil(ph, dpi).max(1),
-        )
-    }
-
-    fn current_dpi(&self) -> u32 {
-        if !self.state_ptr.is_null() {
-            unsafe { (*self.state_ptr).dpi.load(Ordering::Relaxed).max(96) }
-        } else {
-            96
-        }
-    }
-
-    /// Pumps all queued Win32 messages without blocking and returns captured keyboard/mouse events.
-    pub fn poll_events(&mut self) -> Vec<GuiEvent> {
-        let mut msg: MSG = unsafe { zeroed() };
-        let mut saw_quit = false;
-        unsafe {
-            while PeekMessageW(&mut msg, ptr::null_mut(), 0, 0, PM_REMOVE) != 0 {
-                if msg.message == WM_QUIT {
-                    saw_quit = true;
-                    break;
-                }
-                let _ = TranslateMessage(&msg);
-                let _ = DispatchMessageW(&msg);
-            }
-        }
-        let mut out = if !self.state_ptr.is_null() {
-            let st = unsafe { &*self.state_ptr };
-            core::mem::take(&mut *st.events.borrow_mut())
-        } else {
-            Vec::new()
-        };
-        if saw_quit {
-            out.push(GuiEvent::CloseRequested);
-        }
-        out
-    }
-
-    /// Executes all `ops` onto the persistent 32-bit DIB and blits atomically to the window.
-    pub fn render_ops(&self, ops: &[DrawOp]) -> SysResult<()> {
-        self.render_internal(ops, None)
-    }
-
-    /// Renders `ops` onto the persistent DIB, blits to the window, AND writes a 24-bit BMP snapshot.
-    pub fn render_ops_to_bmp(&self, ops: &[DrawOp], path: &Path) -> SysResult<()> {
-        self.render_internal(ops, Some(path))
-    }
-
-    fn render_internal(&self, ops: &[DrawOp], bmp_out: Option<&Path>) -> SysResult<()> {
-        let (pw, ph) = physical_client_size(self.hwnd);
-        let dpi = self.current_dpi();
-        let raw_dc = unsafe { GetDC(self.hwnd) };
-        if raw_dc.is_null() {
-            return Err(SysError::InvalidHandle {
-                api: "GetDC(NativeWindow)",
-            });
-        }
-        let win_dc = WindowDc {
-            hwnd: self.hwnd,
-            hdc: raw_dc,
-        };
-
-        let mut st = self.render.borrow_mut();
-        st.backbuffer.ensure_size(pw, ph)?;
-        if st.fonts.dpi != dpi {
-            st.fonts = FontSet::create_for_dpi(dpi);
-            prewarm_font_set(&st.backbuffer, &st.fonts);
-        }
-
-        let RenderState {
-            ref mut backbuffer,
-            ref fonts,
-            ref mut brands,
-            ref mut app_icons,
-        } = *st;
-        paint_draw_ops_hybrid(backbuffer, fonts, brands, app_icons, dpi, ops);
-
-        unsafe {
-            let _ = BitBlt(win_dc.hdc, 0, 0, pw, ph, backbuffer.mem_dc.0, 0, 0, SRCCOPY);
-            // Synchronize GDI command batch so `BitBlt` finishes reading the persistent
-            // DIBSection BEFORE the next frame's CPU software rasterizer writes to it (`M1`).
-            let _ = GdiFlush();
-        }
-
-        if let Some(path) = bmp_out {
-            write_dib_bmp_from_backbuffer(backbuffer, path)?;
-        }
-        Ok(())
-    }
-}
-
-fn physical_client_size(hwnd: HWND) -> (i32, i32) {
-    let mut rc: RECT = unsafe { zeroed() };
-    let ok = unsafe { GetClientRect(hwnd, &mut rc) };
-    if ok == 0 {
-        return (1260, 780);
-    }
-    ((rc.right - rc.left).max(1), (rc.bottom - rc.top).max(1))
-}
-
-impl Drop for NativeWindow {
-    fn drop(&mut self) {
-        if !self.hwnd.is_null() {
-            unsafe {
-                // Detach state pointer BEFORE DestroyWindow so WM_DESTROY never touches freed memory.
-                SetWindowLongPtrW(self.hwnd, GWLP_USERDATA, 0);
-                let _ = DestroyWindow(self.hwnd);
-            }
-            self.hwnd = ptr::null_mut();
-        }
-        if !self.state_ptr.is_null() {
-            unsafe {
-                drop(Box::from_raw(self.state_ptr));
-            }
-            self.state_ptr = ptr::null_mut();
-        }
-        unsafe {
-            let _ = UnregisterClassW(self.class_wide.as_ptr(), self.hinstance);
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::{current_gdi_object_count, DrawOp, FontTier, NativeWindow, Rgb};
-
-    #[test]
-    fn native_gdi_window_renders_dotmatrix_primitives_with_zero_gdi_leak() {
-        let _lock = crate::GDI_TEST_LOCK
-            .lock()
-            .unwrap_or_else(|p| p.into_inner());
-        let mut win =
-            NativeWindow::create("TaskGov-RS Atomic-Pixel DIB Test", 800, 480, false).expect("win");
-        let ops = vec![
-            DrawOp::FillRect {
-                x: 0,
-                y: 0,
-                w: 800,
-                h: 480,
-                color: Rgb(11, 11, 13),
-            },
-            DrawOp::RoundRect {
-                x: 12,
-                y: 12,
-                w: 240,
-                h: 140,
-                radius: 12,
-                fill: Some(Rgb(20, 20, 23)),
-                stroke: Some(Rgb(38, 38, 44)),
-            },
-            DrawOp::BrandMark {
-                x: 20,
-                y: 20,
-                size: 32,
-                is_dark: true,
-                armed: true,
-                load_norm: 0.42,
-                paused: false,
-            },
-            DrawOp::CircleAa {
-                cx: 60.0,
-                cy: 40.0,
-                r: 5.0,
-                fill: None,
-                stroke: Some(Rgb(240, 68, 56)),
-                stroke_w: 1.4,
-            },
-            DrawOp::AreaFill {
-                points: vec![(20, 120), (80, 70), (140, 95), (220, 45)],
-                baseline_y: 140,
-                color: Rgb(232, 91, 63),
-                top_alpha: 42,
-            },
-            DrawOp::PolylineAa {
-                points: vec![(20.0, 120.0), (80.0, 70.0), (140.0, 95.0), (220.0, 45.0)],
-                color: Rgb(235, 235, 240),
-                width: 1.8,
-            },
-            DrawOp::Text {
-                x: 24,
-                y: 22,
-                w: 180,
-                h: 20,
-                text: "01 CPU LOAD".into(),
-                color: Rgb(176, 176, 186),
-                bold: true,
-                mono: true,
-                size: FontTier::Small,
-                align_right: false,
-                align_center: false,
-            },
-        ];
-
-        win.render_ops(&ops).expect("warmup 1");
-        win.render_ops(&ops).expect("warmup 2");
-        let gdi_before = current_gdi_object_count();
-        for _ in 0..20 {
-            let _ = win.poll_events();
-            win.render_ops(&ops).expect("render frame");
-        }
-        let gdi_after = current_gdi_object_count();
-        assert_eq!(
-            gdi_before, gdi_after,
-            "NativeWindow::render_ops leaked GDI objects ({gdi_before} -> {gdi_after})"
-        );
-
-        let bmp_path =
-            std::env::temp_dir().join(format!("taskgov_gdi_unit_{}.bmp", std::process::id()));
-        win.render_ops_to_bmp(&ops, &bmp_path).expect("bmp export");
-        let bytes = std::fs::read(&bmp_path).expect("read bmp");
-        let _ = std::fs::remove_file(&bmp_path);
-        assert!(bytes.len() > 54 && &bytes[0..2] == b"BM");
-        assert_eq!(gdi_before, current_gdi_object_count());
     }
 }

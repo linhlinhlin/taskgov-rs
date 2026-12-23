@@ -5,6 +5,7 @@
 //! matte-obsidian dot-matrix dashboard built on `googlechrome/modern-web-guidance` & `taste-skill`.
 
 mod api_ext;
+mod assets;
 mod http;
 mod png;
 
@@ -23,6 +24,7 @@ use taskgov_sys::{
     query_process_image_path, query_self_metrics,
 };
 
+use self::assets::resolve_asset;
 use self::http::{
     parse_loopback_bind, read_http_request, verify_loopback_request, write_http_response,
     write_http_response_cached, HttpRequest,
@@ -33,8 +35,6 @@ use crate::service_ipc::{
     fetch_inspect_handles, fetch_ports, fetch_tui_state, probe_service_pipe,
     request_process_action, request_restore_all, request_set_dry_run,
 };
-
-const DASHBOARD_HTML: &str = include_str!("dashboard.html");
 
 /// Startup options for `wtm web`.
 #[derive(Debug, Clone)]
@@ -498,13 +498,33 @@ fn route_request(
 ) {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") | ("GET", "/index.html") => {
-            write_http_response(
-                stream,
-                200,
-                "OK",
-                "text/html; charset=utf-8",
-                DASHBOARD_HTML.as_bytes(),
-            );
+            if let Some(asset) = resolve_asset("index.html") {
+                write_http_response_cached(
+                    stream,
+                    200,
+                    "OK",
+                    asset.content_type,
+                    asset.cache_control,
+                    &asset.body,
+                );
+            } else {
+                write_http_response(stream, 404, "Not Found", "text/plain", b"not found");
+            }
+        }
+        ("GET", p) if p.starts_with("/assets/") => {
+            let name = &p["/assets/".len()..];
+            if let Some(asset) = resolve_asset(name) {
+                write_http_response_cached(
+                    stream,
+                    200,
+                    "OK",
+                    asset.content_type,
+                    asset.cache_control,
+                    &asset.body,
+                );
+            } else {
+                write_http_response(stream, 404, "Not Found", "text/plain", b"asset not found");
+            }
         }
         ("GET", "/api/state") => {
             let val = backend.state_json();

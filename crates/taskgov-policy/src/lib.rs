@@ -6,10 +6,12 @@
 pub mod config;
 pub mod engine;
 mod engine_subsystems;
+mod engine_types;
 pub mod executor;
 pub mod fsm;
 pub mod manual;
 mod manual_ext;
+mod manual_ops;
 
 pub use config::{
     wildcard_match_ci, ConfigFormat, CoreTierTarget, EcoQosTarget, GovernorConfig,

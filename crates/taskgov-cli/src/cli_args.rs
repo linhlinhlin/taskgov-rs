@@ -314,6 +314,9 @@ pub struct GuiCliArgs {
     /// Show the 2-step first-run Welcome & Setup onboarding sheet on launch
     #[arg(long)]
     pub welcome: bool,
+    /// Open the instant Ctrl+K Command Palette overlay on launch (useful for automated visual QA)
+    #[arg(long)]
+    pub palette: bool,
     /// Initial desktop navigation view (`processes`, `performance`, `activity`, `diagnostics`)
     #[arg(long, value_enum, default_value_t = CliGuiView::Processes)]
     pub view: CliGuiView,

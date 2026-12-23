@@ -9,141 +9,20 @@
 
 use std::collections::{HashMap, HashSet};
 
-use serde::{Deserialize, Serialize};
 use taskgov_core::{
     CpuTopologySnapshot, LatencyClass, ProcessIdentity, ProcessSnapshot, SystemSnapshot,
 };
 
 use crate::config::{
-    wildcard_match_ci, CoreTierTarget, EcoQosTarget, GovernorConfig, PowerPlanPreset,
-    PriorityTarget,
+    wildcard_match_ci, CoreTierTarget, EcoQosTarget, GovernorConfig, PriorityTarget,
 };
 use crate::engine_subsystems::{build_restore_action, clear_entry_os_state, has_remaining_os_work};
+pub(crate) use crate::engine_types::TrackedProcessEntry;
+pub use crate::engine_types::{DecisionOutcome, GovernorAction, GovernorDecision, RuleSource};
 use crate::fsm::{
     step_probalance_fsm, FsmCommand, FsmTickInput, ProcessGovState, ProtectionReason,
-    ResourceOwnership, RestraintLevel, SavedProcessSnapshot,
+    ResourceOwnership, RestraintLevel,
 };
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum RuleSource {
-    ProBalance,
-    WctPriorityInheritance,
-    WctDeadlockDetector,
-    StaticRule(String),
-    MemoryGuard,
-    PowerProfile(String),
-    ManualUser,
-    ShutdownRestore,
-}
-
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum GovernorAction {
-    RestrainProcess {
-        level: RestraintLevel,
-        priority: PriorityTarget,
-        core_tier: Option<CoreTierTarget>,
-        eco_qos: Option<EcoQosTarget>,
-        #[serde(default)]
-        memory_priority: Option<u8>,
-        #[serde(default)]
-        io_priority: Option<u8>,
-    },
-    RestoreProcess {
-        priority: PriorityTarget,
-        restore_cpu_sets: Option<Vec<u32>>,
-        #[serde(default)]
-        restore_affinity_mask: Option<usize>,
-        #[serde(default)]
-        restore_power_throttling: Option<(u32, u32)>,
-        #[serde(default)]
-        restore_memory_priority: Option<u8>,
-        #[serde(default)]
-        restore_io_priority: Option<u8>,
-        #[serde(default)]
-        restore_mask: ResourceOwnership,
-    },
-    ApplyStaticRule {
-        priority: Option<PriorityTarget>,
-        core_tier: Option<CoreTierTarget>,
-        affinity_mask: Option<usize>,
-        eco_qos: Option<EcoQosTarget>,
-    },
-    TrimWorkingSet {
-        rss_bytes: u64,
-        system_memory_load_percent: u32,
-    },
-    RefaultBackoff {
-        page_fault_rate_per_sec: f64,
-        next_cooldown_secs: u64,
-    },
-    ReportDeadlockCycle {
-        foreground_pid: u32,
-        involved_pid: u32,
-    },
-    SwitchPowerPlan {
-        preset: PowerPlanPreset,
-        plan_name: String,
-    },
-    RestorePowerPlan {
-        target_guid: String,
-    },
-    TerminateProcess,
-}
-
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "snake_case")]
-pub enum DecisionOutcome {
-    Planned,
-    DryRunLogged,
-    Applied,
-    DiagnosticOnly,
-    AccessDeniedBackoff,
-    IdentityMismatchSkipped,
-    Failed(String),
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct GovernorDecision {
-    pub timestamp_unix_ms: u64,
-    pub pid: Option<u32>,
-    #[serde(default)]
-    pub identity: Option<ProcessIdentity>,
-    pub process_name: String,
-    pub source: RuleSource,
-    pub reason: String,
-    pub action: GovernorAction,
-    pub dry_run: bool,
-    pub outcome: DecisionOutcome,
-}
-
-#[derive(Debug, Clone, Default)]
-pub(crate) struct TrackedProcessEntry {
-    pub(crate) fsm: ProcessGovState,
-    /// True pre-TaskGov OS state captured on the VERY FIRST enforced mutation (whether from
-    /// StaticRule or ProBalance) and preserved across composed mutations until full restore (`B5`).
-    pub(crate) original_os_snapshot: Option<SavedProcessSnapshot>,
-    /// Separate backoff window for retry suppression on ALREADY-ENFORCED processes so
-    /// `ERROR_ACCESS_DENIED` on an escalation/trim never wipes `fsm` or `original_os_snapshot` (`B3`).
-    pub(crate) retry_backoff_until_ms: Option<u64>,
-    /// Highest protection urgency active when `retry_backoff_until_ms` was recorded (`B03`).
-    pub(crate) retry_backoff_protection_urgency: u8,
-    pub(crate) last_tick_protection_urgency: u8,
-    /// `true` once an externally promoted `Realtime` priority is observed while enforced (`B02`).
-    pub(crate) preserve_external_realtime: bool,
-    pub(crate) static_rule_applied: Option<String>,
-    pub(crate) static_rule_enforced_on_os: bool,
-    pub(crate) static_rule_is_throttling: bool,
-    pub(crate) static_pending_restore: bool,
-    pub(crate) static_mutated: ResourceOwnership,
-    pub(crate) last_trim_ms: Option<u64>,
-    pub(crate) last_trim_preview_ms: Option<u64>,
-    pub(crate) refault_backoff_exp: u32,
-    pub(crate) refault_recorded_for_last_trim: bool,
-    pub(crate) deadlock_reported: bool,
-    pub(crate) upip_lease_until_ms: Option<u64>,
-}
 
 #[derive(Debug, Clone)]
 pub struct GovernorEngine {
@@ -180,122 +59,6 @@ impl GovernorEngine {
 
     pub fn set_dry_run(&mut self, dry_run: bool) {
         self.config.dry_run = dry_run;
-    }
-
-    /// Commits a successful OS restraint execution onto the FSM (`M1`, `B5`, `B01`).
-    /// Always records confirmed OS enforcement even if another action in the same tick
-    /// mutated `entry.fsm`, so confirmed OS mutations can NEVER become untracked!
-    pub fn confirm_restraint_enforced(
-        &mut self,
-        id: ProcessIdentity,
-        applied_level: RestraintLevel,
-        saved: SavedProcessSnapshot,
-        applied_mutated: ResourceOwnership,
-    ) {
-        let entry = self.tracked.entry(id).or_default();
-        match &mut entry.original_os_snapshot {
-            None => entry.original_os_snapshot = Some(saved.clone()),
-            Some(orig) => orig.merge_missing_originals(&saved),
-        }
-        let canonical = entry.original_os_snapshot.clone().unwrap_or(saved);
-        let (prev_mutated, prev_low) = match &entry.fsm {
-            ProcessGovState::Restrained {
-                mutated,
-                low_cpu_streak,
-                ..
-            } => (*mutated, *low_cpu_streak),
-            ProcessGovState::PendingRestore { mutated, .. } => (*mutated, 0),
-            _ => (ResourceOwnership::default(), 0),
-        };
-        entry.fsm = ProcessGovState::Restrained {
-            level: applied_level,
-            enforced_level: applied_level,
-            enforced_on_os: true,
-            mutated: prev_mutated.union(applied_mutated),
-            low_cpu_streak: prev_low,
-            saved: Some(canonical),
-        };
-    }
-
-    /// Transitions a process whose transactional rollback partially failed into `PendingRestore`
-    /// carrying its exact pre-mutation snapshot and mutated-resource mask (`B1`, `B01`).
-    pub fn record_partial_rollback_pending_restore(
-        &mut self,
-        id: ProcessIdentity,
-        saved: SavedProcessSnapshot,
-        applied_mutated: ResourceOwnership,
-    ) {
-        let entry = self.tracked.entry(id).or_default();
-        match &mut entry.original_os_snapshot {
-            None => entry.original_os_snapshot = Some(saved.clone()),
-            Some(orig) => orig.merge_missing_originals(&saved),
-        }
-        let canonical = entry.original_os_snapshot.clone().unwrap_or(saved);
-        let prev_level = entry.fsm.enforced_level();
-        let (prev_mutated, prev_preserve_rt) = match &entry.fsm {
-            ProcessGovState::Restrained { mutated, .. } => {
-                (*mutated, entry.preserve_external_realtime)
-            }
-            ProcessGovState::PendingRestore {
-                mutated,
-                preserve_external_realtime,
-                ..
-            } => (
-                *mutated,
-                *preserve_external_realtime || entry.preserve_external_realtime,
-            ),
-            _ => (
-                ResourceOwnership::default(),
-                entry.preserve_external_realtime,
-            ),
-        };
-        entry.fsm = ProcessGovState::PendingRestore {
-            enforced_level: if prev_level == RestraintLevel::L0Unrestricted {
-                RestraintLevel::L1PriorityOnly
-            } else {
-                prev_level
-            },
-            mutated: prev_mutated.union(applied_mutated),
-            preserve_external_realtime: prev_preserve_rt,
-            saved: Some(canonical),
-        };
-    }
-
-    /// Commits a successful OS static rule execution (`B5`, `M2`, `B01`).
-    pub fn confirm_static_rule_enforced(
-        &mut self,
-        id: ProcessIdentity,
-        rule_name: String,
-        saved: SavedProcessSnapshot,
-        applied_mutated: ResourceOwnership,
-        is_throttling: bool,
-    ) {
-        let entry = self.tracked.entry(id).or_default();
-        match &mut entry.original_os_snapshot {
-            None => entry.original_os_snapshot = Some(saved),
-            Some(orig) => orig.merge_missing_originals(&saved),
-        }
-        entry.static_rule_applied = Some(rule_name);
-        entry.static_rule_enforced_on_os = true;
-        entry.static_rule_is_throttling |= is_throttling;
-        entry.static_pending_restore = false;
-        entry.static_mutated = entry.static_mutated.union(applied_mutated);
-    }
-
-    /// Commits a confirmed OS restoration (or process exit / PID recycle) and clears
-    /// `PendingRestore` and static-rule enforcement flags (`B4`, `B5`).
-    pub fn confirm_restore_completed(&mut self, id: ProcessIdentity) {
-        if let Some(entry) = self.tracked.get_mut(&id) {
-            clear_entry_os_state(entry);
-        }
-    }
-
-    /// Commits a successful OS working-set trim timestamp so Dry-Run and failed trims never
-    /// consume real cooldowns or fabricate refault spikes (`M5`).
-    pub fn confirm_trim_enforced(&mut self, id: ProcessIdentity, now_ms: u64) {
-        let entry = self.tracked.entry(id).or_default();
-        entry.last_trim_ms = Some(now_ms);
-        entry.refault_recorded_for_last_trim = false;
     }
 
     /// Reverts an attempted restraint if OS actuation failed: if never enforced, returns to

@@ -111,6 +111,7 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
                 headless_ticks: args.headless_ticks,
                 screenshot: args.screenshot,
                 welcome: args.welcome,
+                palette: args.palette,
                 initial_view,
                 theme_override,
                 lang_override,

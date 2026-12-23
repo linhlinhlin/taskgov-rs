@@ -493,7 +493,7 @@ fn b3_b4_b5_access_denied_and_failed_restore_preserve_original_os_snapshot() {
         90.0,
         50,
         Some(500),
-        vec![make_proc(500, "fg.exe", 1.0, 40, true), hog.clone()],
+        vec![make_proc(500, "fg.exe", 1.0, 40, true), hog],
     );
     let d1 = engine.evaluate(&s1, &topo);
     assert_eq!(d1.len(), 1);

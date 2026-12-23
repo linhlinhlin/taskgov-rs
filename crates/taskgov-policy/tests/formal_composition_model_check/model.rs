@@ -93,7 +93,7 @@ impl VirtualOsState {
             ..
         } = action
         else {
-            panic!("expected RestoreProcess in {ctx}");
+            unreachable!("expected RestoreProcess in {ctx}");
         };
         assert!(
             self.prio != 2 || !restore_mask.priority,
@@ -104,7 +104,7 @@ impl VirtualOsState {
                 PriorityTarget::AboveNormal => 0,
                 PriorityTarget::BelowNormal => 1,
                 PriorityTarget::Realtime => 2,
-                other => panic!("unexpected priority {other:?} in {ctx}"),
+                other => unreachable!("unexpected priority {other:?} in {ctx}"),
             };
         }
         if restore_mask.cores {
@@ -501,7 +501,7 @@ pub fn assert_restore_carries_original_snapshot(
         ..
     } = action
     else {
-        panic!("expected RestoreProcess, got {action:?}");
+        unreachable!("expected RestoreProcess, got {action:?}");
     };
     assert_eq!(*priority, orig.priority, "C2 ({ctx}): priority");
     assert_eq!(

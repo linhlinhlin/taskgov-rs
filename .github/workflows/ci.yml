@@ -21,16 +21,30 @@ jobs:
         with:
           components: clippy, rustfmt
 
+      - name: Setup Node.js (Web Console JS Tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
       - name: Cargo Cache
         uses: Swatinem/rust-cache@v2
 
       - name: Format Check (rustfmt)
         run: cargo fmt --all -- --check
 
-      - name: Clippy (-D warnings, all targets)
+      - name: Clippy (-D warnings, all targets, TigerStyle lints)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
-      - name: Workspace Tests (Unit + Arch DAG/LOC + Formal BFS + 5000-tick DST + Contracts + Live Win32)
+      - name: Web Console JS Syntax & Pure Domain Unit Tests
+        shell: pwsh
+        run: |
+          Get-ChildItem crates/taskgov-cli/src/web/assets -Include *.js,*.mjs -Recurse | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          node --test crates/taskgov-cli/src/web/assets/domain.test.mjs
+
+      - name: Workspace Tests (Unit + Arch DAG/750-LOC/Wire + Formal BFS + 5000-tick DST + Contracts + Live Win32)
         run: cargo test --workspace -- --nocapture
 
       - name: Build release-fast binaries (wtm + TaskGovSetup)

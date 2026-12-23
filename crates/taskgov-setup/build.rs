@@ -181,40 +181,58 @@ fn sha256_hex(data: &[u8]) -> String {
     out
 }
 
+fn fail(msg: &str) -> ! {
+    eprintln!("cargo:warning={msg}");
+    std::process::exit(1);
+}
+
 fn main() {
     println!("cargo:rerun-if-env-changed=TASKGOV_EMBED_WTM_PATH");
-    let out_dir = PathBuf::from(env::var_os("OUT_DIR").expect("OUT_DIR set by cargo"));
+    let Some(out_os) = env::var_os("OUT_DIR") else {
+        fail("OUT_DIR not set by cargo");
+    };
+    let out_dir = PathBuf::from(out_os);
     let rs_path = out_dir.join("embedded_payload.rs");
 
     let raw_env = env::var("TASKGOV_EMBED_WTM_PATH").unwrap_or_default();
     let trimmed = raw_env.trim();
     if trimmed.is_empty() {
-        fs::write(
+        if let Err(e) = fs::write(
             &rs_path,
             "pub const HAS_EMBEDDED_WTM: bool = false;\n\
              pub const EMBEDDED_WTM_ORIG_LEN: usize = 0;\n\
              pub const EMBEDDED_WTM_SHA256: &str = \"\";\n\
              pub const EMBEDDED_WTM_DATA: &[u8] = &[];\n",
-        )
-        .expect("write embedded_payload.rs stub");
+        ) {
+            fail(&format!("failed writing embedded_payload.rs stub: {e}"));
+        }
         return;
     }
 
     let bin_path = PathBuf::from(trimmed);
     println!("cargo:rerun-if-changed={}", bin_path.display());
-    let raw = fs::read(&bin_path)
-        .unwrap_or_else(|e| panic!("failed reading TASKGOV_EMBED_WTM_PATH `{}`: {e}", trimmed));
-    assert!(
-        raw.len() >= 500_000 && raw.starts_with(b"MZ"),
-        "TASKGOV_EMBED_WTM_PATH `{}` is not a valid Windows PE executable ({} bytes)",
-        trimmed,
-        raw.len()
-    );
+    let raw = match fs::read(&bin_path) {
+        Ok(b) => b,
+        Err(e) => fail(&format!(
+            "failed reading TASKGOV_EMBED_WTM_PATH `{trimmed}`: {e}"
+        )),
+    };
+    if raw.len() < 500_000 || !raw.starts_with(b"MZ") {
+        fail(&format!(
+            "TASKGOV_EMBED_WTM_PATH `{trimmed}` is not a valid Windows PE executable ({} bytes)",
+            raw.len()
+        ));
+    }
 
     let sha256 = sha256_hex(&raw);
-    let compressed = compress_and_verify(&raw).expect("compress wtm.exe with XPRESS_HUFF");
+    let compressed = match compress_and_verify(&raw) {
+        Ok(c) => c,
+        Err(e) => fail(&format!("compress wtm.exe with XPRESS_HUFF failed: {e}")),
+    };
     let payload_path = out_dir.join("embedded_wtm.xhuf");
-    fs::write(&payload_path, &compressed).expect("write embedded_wtm.xhuf");
+    if let Err(e) = fs::write(&payload_path, &compressed) {
+        fail(&format!("failed writing embedded_wtm.xhuf: {e}"));
+    }
 
     let generated = format!(
         "pub const HAS_EMBEDDED_WTM: bool = true;\n\
@@ -224,5 +242,7 @@ fn main() {
         raw.len(),
         sha256
     );
-    fs::write(&rs_path, generated).expect("write embedded_payload.rs");
+    if let Err(e) = fs::write(&rs_path, generated) {
+        fail(&format!("failed writing embedded_payload.rs: {e}"));
+    }
 }

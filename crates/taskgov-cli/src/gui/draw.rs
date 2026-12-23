@@ -80,6 +80,11 @@ impl GuiApp {
                 self.draw_diagnostics_view(ops, content_x, content_y, content_w, content_h)
             }
         }
+
+        if self.overlay.is_palette() {
+            hits.clear();
+            self.draw_command_palette(ops, hits, w, h);
+        }
     }
 
     fn draw_header(&self, ops: &mut Vec<DrawOp>, hits: &mut Vec<HitRect>, x: i32, w: i32) {

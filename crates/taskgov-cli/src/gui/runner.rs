@@ -84,8 +84,24 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
             let mut break_to_rebuild_hits = false;
             match ev {
                 GuiEvent::CloseRequested => return Ok(()),
+                GuiEvent::CommandPalette => {
+                    if app.overlay.is_palette() {
+                        app.close_command_palette();
+                    } else {
+                        app.open_command_palette();
+                    }
+                    should_redraw = true;
+                    break_to_rebuild_hits = true;
+                }
                 GuiEvent::TextChar(ch) => {
-                    if app.search_focused && !app.overlay.is_welcome() {
+                    if app.overlay.is_palette() {
+                        if app.palette_query.chars().count() < 48 {
+                            app.palette_query.push(ch);
+                            app.palette_selected = 0;
+                            should_redraw = true;
+                            break_to_rebuild_hits = true;
+                        }
+                    } else if app.search_focused && !app.overlay.is_welcome() {
                         if app.search_query.chars().count() < 48 {
                             app.search_query.push(ch);
                             app.proc_scroll = 0;
@@ -101,6 +117,13 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                         break_to_rebuild_hits = true;
                     }
                 }
+                GuiEvent::Backspace if app.overlay.is_palette() => {
+                    if app.palette_query.pop().is_some() {
+                        app.palette_selected = 0;
+                        should_redraw = true;
+                        break_to_rebuild_hits = true;
+                    }
+                }
                 GuiEvent::Backspace if app.search_focused => {
                     if app.search_query.pop().is_some() {
                         app.proc_scroll = 0;
@@ -110,7 +133,11 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                 }
                 GuiEvent::Backspace => {}
                 GuiEvent::Escape => {
-                    if app.search_focused || !app.search_query.is_empty() {
+                    if app.overlay.is_palette() {
+                        app.close_command_palette();
+                        should_redraw = true;
+                        break_to_rebuild_hits = true;
+                    } else if app.search_focused || !app.search_query.is_empty() {
                         app.search_query.clear();
                         app.search_focused = false;
                         app.proc_scroll = 0;
@@ -130,12 +157,22 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                                 should_redraw = true;
                                 break_to_rebuild_hits = true;
                             }
+                            GuiOverlay::CommandPalette => {
+                                app.close_command_palette();
+                                should_redraw = true;
+                                break_to_rebuild_hits = true;
+                            }
                             GuiOverlay::None => return Ok(()),
                         }
                     }
                 }
                 GuiEvent::KeyChar('\n') => {
-                    if app.search_focused {
+                    if app.overlay.is_palette() {
+                        let idx = app.palette_selected;
+                        app.execute_palette_index(idx);
+                        should_redraw = true;
+                        break_to_rebuild_hits = true;
+                    } else if app.search_focused {
                         app.search_focused = false;
                         should_redraw = true;
                     } else {
@@ -175,7 +212,7 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                         }
                     }
                 }
-                GuiEvent::KeyChar(_) if app.search_focused => {}
+                GuiEvent::KeyChar(_) if app.search_focused || app.overlay.is_palette() => {}
                 GuiEvent::KeyChar('q') => return Ok(()),
                 GuiEvent::KeyChar('t') => {
                     app.toggle_theme();
@@ -207,6 +244,24 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                     app.paused = !app.paused;
                     should_redraw = true;
                 }
+                GuiEvent::Up if app.overlay.is_palette() => {
+                    let len = app.palette_entries().len();
+                    if len > 0 {
+                        let cur = app.palette_selected.min(len - 1);
+                        app.palette_selected = if cur == 0 { len - 1 } else { cur - 1 };
+                        should_redraw = true;
+                        break_to_rebuild_hits = true;
+                    }
+                }
+                GuiEvent::Down if app.overlay.is_palette() => {
+                    let len = app.palette_entries().len();
+                    if len > 0 {
+                        let cur = app.palette_selected.min(len - 1);
+                        app.palette_selected = (cur + 1) % len;
+                        should_redraw = true;
+                        break_to_rebuild_hits = true;
+                    }
+                }
                 GuiEvent::Up if !app.overlay.is_welcome() => {
                     app.scroll_active_list(-1);
                     should_redraw = true;
@@ -217,7 +272,9 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                     should_redraw = true;
                     break_to_rebuild_hits = true;
                 }
-                GuiEvent::Wheel { delta } if delta != 0 && !app.overlay.is_welcome() => {
+                GuiEvent::Wheel { delta }
+                    if delta != 0 && !app.overlay.is_welcome() && !app.overlay.is_palette() =>
+                {
                     app.scroll_active_list(if delta > 0 { -2 } else { 2 });
                     should_redraw = true;
                     break_to_rebuild_hits = true;
@@ -289,11 +346,7 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
             let (w, h) = win.client_size();
             app.build_frame_into(w, h, &mut ops, &mut hits);
             if let Some((mx, my)) = app.cursor_pos {
-                let live_hover = hits
-                    .iter()
-                    .rev()
-                    .find(|r| r.contains(mx, my))
-                    .map(|r| r.target);
+                let live_hover = super::input::hover_hit_target(&hits, mx, my);
                 app.hovered_target = live_hover;
                 win.set_hand_cursor(live_hover.is_some());
             }

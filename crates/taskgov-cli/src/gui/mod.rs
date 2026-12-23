@@ -10,17 +10,23 @@ mod charts;
 mod draw;
 mod grouping;
 mod i18n;
+mod i18n_fmt;
 mod icons;
+mod input;
 mod inspector;
 mod palette;
+mod palette_modal;
 mod processes;
+mod processes_rows;
 mod runner;
 mod sidebar;
+mod sidebar_pulse;
 mod spring;
 mod state;
 mod system_views;
 mod theme;
 mod views;
+mod views_ops;
 mod wait_view;
 mod welcome;
 
@@ -35,20 +41,19 @@ use taskgov_core::{
     WindowsServiceEntry,
 };
 use taskgov_policy::{GovernorConfig, GovernorDecision, GovernorRuntime, ManualActionKind};
-use taskgov_sys::{current_gdi_object_count, open_file_location, query_self_metrics};
+use taskgov_sys::{current_gdi_object_count, query_self_metrics};
 
 pub use self::i18n::Locale;
 pub use self::palette::ThemeMode;
 pub use self::runner::run_gui;
 pub use self::theme::GuiView;
 
-use self::grouping::{group_key_id, ProcessMetaCache};
+use self::grouping::ProcessMetaCache;
 use self::i18n::{format_manual_action_toast, strings};
 use self::palette::ThemePalette;
-use self::state::{mark_onboarding_complete, should_show_welcome, GuiMotion, UiPrefs};
+use self::state::{should_show_welcome, GuiMotion, UiPrefs};
 use self::theme::{
-    GuiOverlay, GuiSort, HitRect, HitTarget, ProcCategoryFilter, ProcViewMode, ServicesFilter,
-    WelcomeStage,
+    GuiOverlay, GuiSort, HitTarget, ProcCategoryFilter, ProcViewMode, ServicesFilter, WelcomeStage,
 };
 use crate::format::unix_now_ms;
 use crate::service_ipc::{
@@ -70,6 +75,7 @@ pub struct GuiOptions {
     pub headless_ticks: usize,
     pub screenshot: Option<PathBuf>,
     pub welcome: bool,
+    pub palette: bool,
     pub initial_view: GuiView,
     pub theme_override: Option<ThemeMode>,
     pub lang_override: Option<Locale>,
@@ -111,6 +117,8 @@ struct GuiApp {
     proc_scroll: usize,
     search_query: String,
     search_focused: bool,
+    palette_query: String,
+    palette_selected: usize,
     ports_cache: Vec<PortEntry>,
     ports_listen_only: bool,
     ports_scroll: usize,
@@ -157,7 +165,9 @@ impl GuiApp {
         let ui_rss_bytes = self_m.map(|m| m.working_set_bytes).unwrap_or(0);
         let ui_handles = self_m.map(|m| m.handle_count).unwrap_or(0);
         let ui_gdi_objects = current_gdi_object_count();
-        let overlay = if should_show_welcome(opts) {
+        let overlay = if opts.palette {
+            GuiOverlay::CommandPalette
+        } else if should_show_welcome(opts) {
             GuiOverlay::Welcome(WelcomeStage::Intro)
         } else {
             GuiOverlay::None
@@ -248,6 +258,8 @@ impl GuiApp {
             proc_scroll: 0,
             search_query: String::new(),
             search_focused: false,
+            palette_query: String::new(),
+            palette_selected: 0,
             ports_cache: Vec::new(),
             ports_listen_only: false,
             ports_scroll: 0,
@@ -620,20 +632,20 @@ impl GuiApp {
         }
     }
 
-    fn toggle_theme(&mut self) {
+    pub(super) fn toggle_theme(&mut self) {
         self.prefs.theme = self.prefs.theme.toggle();
         self.prefs.save();
         self.theme_dirty = true;
     }
 
-    fn toggle_locale(&mut self) {
+    pub(super) fn toggle_locale(&mut self) {
         self.prefs.locale = self.prefs.locale.toggle();
         self.prefs.save();
         self.toast.clear();
         self.toast_expires_at = None;
     }
 
-    fn toggle_mode(&mut self) {
+    pub(super) fn toggle_mode(&mut self) {
         let next_dry = !self.is_dry_run();
         let t = strings(self.prefs.locale);
         match &mut self.backend {
@@ -667,7 +679,7 @@ impl GuiApp {
         }
     }
 
-    fn restore_all(&mut self) {
+    pub(super) fn restore_all(&mut self) {
         let t = strings(self.prefs.locale);
         match &mut self.backend {
             GuiBackend::ServiceClient { pipe, .. } => match request_restore_all(pipe) {
@@ -685,198 +697,6 @@ impl GuiApp {
                 self.set_toast(t.toast_restored_defaults, true);
             }
         }
-    }
-
-    fn scroll_active_list(&mut self, delta: isize) {
-        match self.active_view {
-            GuiView::Processes => {
-                let total = self.display_rows().len();
-                let cap = if self.show_all_rows
-                    || !self.search_query.is_empty()
-                    || self.proc_category != ProcCategoryFilter::All
-                {
-                    total
-                } else {
-                    28.min(total)
-                };
-                let max_idx = cap.saturating_sub(1);
-                self.proc_scroll =
-                    (self.proc_scroll as isize + delta).clamp(0, max_idx as isize) as usize;
-            }
-            GuiView::Ports => {
-                let max_idx = self.filtered_ports().len().saturating_sub(1);
-                self.ports_scroll =
-                    (self.ports_scroll as isize + delta).clamp(0, max_idx as isize) as usize;
-            }
-            GuiView::WaitChains | GuiView::Startup | GuiView::Services => {
-                self.scroll_system_views(delta);
-            }
-            _ => {}
-        }
-    }
-
-    fn handle_hover(&mut self, x: i32, y: i32, hits: &[HitRect]) -> bool {
-        let prev_cursor = self.cursor_pos;
-        self.cursor_pos = Some((x, y));
-        let next = hits
-            .iter()
-            .rev()
-            .find(|r| r.contains(x, y))
-            .map(|r| r.target);
-        if next != self.hovered_target {
-            self.hovered_target = next;
-            if next.is_some() {
-                self.motion.hover_blend.snap(0.25);
-                self.motion.hover_blend.set_target(1.0);
-            } else {
-                self.motion.hover_blend.snap(0.0);
-            }
-            return true;
-        }
-        self.active_view == GuiView::Performance && prev_cursor != self.cursor_pos
-    }
-
-    fn handle_click(&mut self, x: i32, y: i32, hits: &[HitRect]) -> bool {
-        let Some(hit) = hits.iter().rev().find(|r| r.contains(x, y)) else {
-            if self.search_focused {
-                self.search_focused = false;
-                return true;
-            }
-            return false;
-        };
-        if !matches!(
-            hit.target,
-            HitTarget::FocusSearch | HitTarget::ClearSearch | HitTarget::SidebarQuickSearch
-        ) {
-            self.search_focused = false;
-        }
-        match hit.target {
-            HitTarget::SelectView(v) => self.select_view(v),
-            HitTarget::ToggleSidebar => self.sidebar_collapsed = !self.sidebar_collapsed,
-            HitTarget::SidebarQuickSearch => {
-                self.select_view(GuiView::Processes);
-                self.search_focused = true;
-            }
-            HitTarget::ToggleMode => self.toggle_mode(),
-            HitTarget::RestoreAll => self.restore_all(),
-            HitTarget::ToggleTheme => self.toggle_theme(),
-            HitTarget::ToggleLocale => self.toggle_locale(),
-            HitTarget::TogglePause => {
-                self.paused = !self.paused;
-                if self.paused {
-                    self.set_toast(strings(self.prefs.locale).toast_sampling_paused, true);
-                } else {
-                    self.toast.clear();
-                    self.toast_expires_at = None;
-                }
-            }
-            HitTarget::OpenWelcome => {
-                self.overlay = GuiOverlay::Welcome(WelcomeStage::Intro);
-                self.terminate_confirm = None;
-                self.motion.welcome_slide.snap(0.0);
-            }
-            HitTarget::SortBy(sort) => {
-                self.sort_by = sort;
-                self.proc_scroll = 0;
-            }
-            HitTarget::SetProcViewMode(mode) => {
-                self.proc_view_mode = mode;
-                self.proc_scroll = 0;
-            }
-            HitTarget::SetProcCategory(cat) => {
-                self.proc_category = cat;
-                self.proc_scroll = 0;
-            }
-            HitTarget::FocusSearch => {
-                self.search_focused = true;
-            }
-            HitTarget::ClearSearch => {
-                self.search_query.clear();
-                self.proc_scroll = 0;
-            }
-            HitTarget::ToggleAppGroup(key_id) => {
-                if let Some(row) = self
-                    .display_rows()
-                    .into_iter()
-                    .find(|r| r.is_group && group_key_id(&r.group_key) == key_id)
-                {
-                    if !self.expanded_groups.remove(&row.group_key) {
-                        self.expanded_groups.insert(row.group_key);
-                    }
-                }
-            }
-            HitTarget::SelectProcessRow(id) => {
-                if self.overlay.inspected_identity() == Some(id) {
-                    self.overlay = GuiOverlay::None;
-                    self.terminate_confirm = None;
-                } else {
-                    self.open_inspector_for_identity(id);
-                }
-            }
-            HitTarget::InspectRow { pid, .. } => self.open_inspector_for_pid(pid),
-            HitTarget::ManualAction(id, action) => {
-                self.terminate_confirm = None;
-                self.execute_manual_action(id, action);
-            }
-            HitTarget::OpenFileLocation(id) => {
-                let t = strings(self.prefs.locale);
-                let path = self
-                    .snapshot
-                    .processes
-                    .iter()
-                    .find(|p| p.identity == id)
-                    .cloned()
-                    .and_then(|p| self.meta_cache.resolve_path(&p));
-                match path {
-                    Some(p) => match open_file_location(&p) {
-                        Ok(()) => self.set_toast(t.toast_opened_folder, true),
-                        Err(e) => self.set_toast(e, false),
-                    },
-                    None => self.set_toast(t.toast_no_exe_path, false),
-                }
-            }
-            HitTarget::ArmTerminate(id) => {
-                self.terminate_confirm = Some(id);
-            }
-            HitTarget::CancelTerminate => {
-                self.terminate_confirm = None;
-            }
-            HitTarget::ConfirmTerminate(id) => {
-                self.terminate_confirm = None;
-                self.execute_manual_action(id, ManualActionKind::Terminate);
-            }
-            HitTarget::ConfirmTerminateTree(id) => {
-                self.terminate_confirm = None;
-                self.execute_manual_action(id, ManualActionKind::TerminateTree);
-            }
-            HitTarget::CloseInspector => {
-                self.overlay = GuiOverlay::None;
-                self.terminate_confirm = None;
-            }
-            HitTarget::ToggleShowMore => self.show_all_rows = !self.show_all_rows,
-            HitTarget::TogglePortsListen => {
-                self.ports_listen_only = !self.ports_listen_only;
-                self.ports_scroll = 0;
-            }
-            HitTarget::RefreshPorts => self.refresh_ports_now(),
-            HitTarget::WelcomeNext => {
-                self.overlay = GuiOverlay::Welcome(WelcomeStage::Setup);
-                self.motion.welcome_slide.set_target(1.0);
-            }
-            HitTarget::WelcomeBack => {
-                self.overlay = GuiOverlay::Welcome(WelcomeStage::Intro);
-                self.motion.welcome_slide.set_target(0.0);
-            }
-            HitTarget::WelcomeToggleMode => self.toggle_mode(),
-            HitTarget::WelcomeSkip | HitTarget::WelcomeFinish => {
-                mark_onboarding_complete();
-                self.overlay = GuiOverlay::None;
-            }
-            other => {
-                let _ = self.handle_system_view_click(other);
-            }
-        }
-        true
     }
 }
 

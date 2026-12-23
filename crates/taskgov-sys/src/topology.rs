@@ -198,10 +198,18 @@ impl TopologyPartition {
             })
             .collect();
 
-        let reserve_key = unparked_phys
+        let Some(reserve_key) = unparked_phys
             .last()
             .copied()
-            .unwrap_or_else(|| *physical_keys.last().expect("physical_core_count >= 2"));
+            .or_else(|| physical_keys.last().copied())
+        else {
+            return Self {
+                mode: PartitionMode::SingleCoreNone,
+                physical_core_count,
+                interactive_core_ids: cores.iter().map(|c| c.cpu_set_id).collect(),
+                background_pool_ids: Vec::new(),
+            };
+        };
 
         let mut interactive_core_ids = Vec::new();
         let mut background_pool_ids = Vec::new();

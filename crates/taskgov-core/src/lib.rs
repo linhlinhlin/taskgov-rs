@@ -4,6 +4,7 @@
 #![forbid(unsafe_code)]
 
 pub mod collector;
+mod collector_inspect;
 pub mod conformal;
 pub mod inspect_ext;
 pub mod lavd;

@@ -16,8 +16,11 @@ mod i18n;
 mod installer;
 #[forbid(unsafe_code)]
 mod ps_helpers;
+#[forbid(unsafe_code)]
+mod scripts;
 mod win_gui;
 mod win_ipc;
+mod win_paint;
 
 fn main() {
     let args = installer::SetupArgs::parse_from_env();
