@@ -13,7 +13,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use windows_sys::Win32::Foundation::{COLORREF, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Foundation::{ERROR_SUCCESS, HWND, LPARAM, LRESULT, RECT, WPARAM};
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BeginPaint, BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW,
@@ -31,6 +32,7 @@ use windows_sys::Win32::Graphics::GdiPlus::{
     SmoothingModeHighQuality, UnitPixel,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
@@ -45,7 +47,33 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_EX_APPWINDOW, WS_POPUP,
 };
 
+use crate::i18n::{strings, SetupLocale, SetupTheme};
 use crate::installer::{run_install_pipeline, SetupArgs, UiProgress};
+
+unsafe fn detect_os_light_theme() -> bool {
+    let subkey = to_wide(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let value = to_wide("AppsUseLightTheme");
+    let mut data: u32 = 0;
+    let mut size: u32 = std::mem::size_of::<u32>() as u32;
+    let status = RegGetValueW(
+        HKEY_CURRENT_USER,
+        subkey.as_ptr(),
+        value.as_ptr(),
+        RRF_RT_REG_DWORD,
+        std::ptr::null_mut(),
+        (&mut data as *mut u32).cast(),
+        &mut size,
+    );
+    status == ERROR_SUCCESS && data == 1
+}
+
+unsafe fn detect_os_locale() -> SetupLocale {
+    if (GetUserDefaultUILanguage() & 0x03FF) == 0x002A {
+        SetupLocale::Vi
+    } else {
+        SetupLocale::En
+    }
+}
 
 const LOGICAL_WIDTH: i32 = 468;
 const LOGICAL_HEIGHT: i32 = 280;
@@ -53,14 +81,6 @@ const TIMER_ID: usize = 1;
 const DWMWA_WINDOW_CORNER_PREFERENCE: u32 = 33;
 const DWMWCP_ROUND: u32 = 2;
 const HTCAPTION: usize = 2;
-
-const fn rgb(r: u8, g: u8, b: u8) -> COLORREF {
-    (r as u32) | ((g as u32) << 8) | ((b as u32) << 16)
-}
-
-const fn argb(a: u8, r: u8, g: u8, b: u8) -> u32 {
-    ((a as u32) << 24) | ((r as u32) << 16) | ((g as u32) << 8) | (b as u32)
-}
 
 fn to_wide(s: &str) -> Vec<u16> {
     OsStr::new(s).encode_wide().chain(Some(0)).collect()
@@ -118,10 +138,13 @@ struct WindowCtx {
     progress: Arc<Mutex<UiProgress>>,
     cancel: Arc<AtomicBool>,
     started: Instant,
+    last_frame: Instant,
     displayed_pct: f32,
+    displayed_vel: f32,
     hover_btn: u8,
     auto_close_at: Option<Instant>,
     fonts: CachedFonts,
+    theme: SetupTheme,
 }
 
 fn hit_test_control(x: i32, y: i32, w: i32, dpi: u32) -> u8 {
@@ -155,19 +178,26 @@ pub fn run_setup_window(args: SetupArgs) {
         };
         let gdip_ok = GdiplusStartup(&mut gdip_token, &startup, std::ptr::null_mut()) == 0;
 
+        let locale = args.lang_override.unwrap_or_else(|| detect_os_locale());
+        let is_light = args
+            .theme_override
+            .unwrap_or_else(|| detect_os_light_theme());
+        let theme = SetupTheme::for_light(is_light);
+        let t = strings(locale);
+
         if let Some(ref bmp_path) = args.screenshot {
             let snap = if args.preview_error {
                 UiProgress {
-                    title: "Installation could not complete".into(),
-                    subtitle: "Background service did not respond. Check setup.log.".into(),
+                    title: t.error_title.into(),
+                    subtitle: t.error_pipe_sub.into(),
                     target_percent: Some(0),
                     failed: true,
                     finished: false,
                 }
             } else {
                 UiProgress {
-                    title: "Installing TaskGov…".into(),
-                    subtitle: "Configuring background service and shortcuts".into(),
+                    title: t.installing_title.into(),
+                    subtitle: t.configuring_sub.into(),
                     target_percent: Some(68),
                     failed: false,
                     finished: false,
@@ -177,10 +207,13 @@ pub fn run_setup_window(args: SetupArgs) {
                 progress: Arc::new(Mutex::new(snap)),
                 cancel: Arc::new(AtomicBool::new(false)),
                 started: Instant::now(),
+                last_frame: Instant::now(),
                 displayed_pct: if args.preview_error { 0.0 } else { 68.0 },
+                displayed_vel: 0.0,
                 hover_btn: 0,
                 auto_close_at: None,
                 fonts: CachedFonts::new(96),
+                theme,
             };
             let _ = render_offscreen_bmp(bmp_path, 96, &mut ctx);
             drop(ctx);
@@ -192,7 +225,7 @@ pub fn run_setup_window(args: SetupArgs) {
 
         let hinstance = GetModuleHandleW(std::ptr::null());
         let class_name = to_wide("TaskGovSilentInstallerClass");
-        let window_title = to_wide("TaskGov Setup");
+        let window_title = to_wide(t.window_title);
 
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW,
@@ -236,7 +269,14 @@ pub fn run_setup_window(args: SetupArgs) {
         }
 
         let dpi = GetDpiForWindow(hwnd).max(96);
-        let progress = Arc::new(Mutex::new(UiProgress::default()));
+        let init_prog = UiProgress {
+            title: t.preparing_title.into(),
+            subtitle: t.preparing_sub.into(),
+            target_percent: None,
+            failed: false,
+            finished: false,
+        };
+        let progress = Arc::new(Mutex::new(init_prog));
         let cancel = Arc::new(AtomicBool::new(false));
         let worker_done = Arc::new(AtomicBool::new(false));
 
@@ -244,10 +284,13 @@ pub fn run_setup_window(args: SetupArgs) {
             progress: Arc::clone(&progress),
             cancel: Arc::clone(&cancel),
             started: Instant::now(),
+            last_frame: Instant::now(),
             displayed_pct: 0.0,
+            displayed_vel: 0.0,
             hover_btn: 0,
             auto_close_at: None,
             fonts: CachedFonts::new(dpi),
+            theme,
         });
         let ctx_ptr = Box::into_raw(ctx);
         SetWindowLongPtrW(hwnd, GWLP_USERDATA, ctx_ptr as isize);
@@ -257,7 +300,7 @@ pub fn run_setup_window(args: SetupArgs) {
         let worker_cancel = Arc::clone(&cancel);
         let worker_done_flag = Arc::clone(&worker_done);
         std::thread::spawn(move || {
-            run_install_pipeline(args, worker_progress, worker_cancel);
+            run_install_pipeline(args, locale, worker_progress, worker_cancel);
             worker_done_flag.store(true, Ordering::Release);
         });
 
@@ -325,11 +368,20 @@ unsafe extern "system" fn wnd_proc(
                     .map(|g| (g.target_percent, g.finished))
                     .unwrap_or((None, false));
 
+                let dt = ctx.last_frame.elapsed().as_secs_f32().clamp(0.001, 0.08);
+                ctx.last_frame = Instant::now();
                 if let Some(t) = target {
                     let tf = f32::from(t);
                     if tf > ctx.displayed_pct {
-                        let delta = (tf - ctx.displayed_pct) * 0.14;
-                        ctx.displayed_pct = (ctx.displayed_pct + delta.max(0.35)).min(tf);
+                        // Closed-form critically damped spring (`response = 0.28s`, zero overshoot)
+                        let w0 = core::f32::consts::TAU / 0.28;
+                        let y0 = ctx.displayed_pct - tf;
+                        let v0 = ctx.displayed_vel;
+                        let decay = (-w0 * dt).exp();
+                        let c2 = v0 + w0 * y0;
+                        let next_pos = (tf + decay * (y0 + c2 * dt)).clamp(ctx.displayed_pct, tf);
+                        ctx.displayed_vel = (decay * (v0 - w0 * c2 * dt)).max(0.0);
+                        ctx.displayed_pct = if (tf - next_pos) < 0.05 { tf } else { next_pos };
                     }
                 }
 
@@ -443,30 +495,14 @@ unsafe fn fill_rounded_rect(
     GdipDeletePath(path);
 }
 
-unsafe fn draw_brand_mark_gdip(g: *mut GpGraphics, x: f32, y: f32, sz: f32) {
+unsafe fn draw_brand_mark_gdip(g: *mut GpGraphics, th: SetupTheme, x: f32, y: f32, sz: f32) {
     let gap = (sz * 0.14).max(3.0);
     let cell = (sz - gap) / 2.0;
     let r = (cell * 0.24).max(2.5);
-    fill_rounded_rect(g, x, y, cell, cell, r, argb(255, 242, 242, 245));
-    fill_rounded_rect(g, x + cell + gap, y, cell, cell, r, argb(255, 229, 72, 55));
-    fill_rounded_rect(
-        g,
-        x,
-        y + cell + gap,
-        cell,
-        cell,
-        r,
-        argb(255, 168, 168, 179),
-    );
-    fill_rounded_rect(
-        g,
-        x + cell + gap,
-        y + cell + gap,
-        cell,
-        cell,
-        r,
-        argb(255, 58, 58, 70),
-    );
+    fill_rounded_rect(g, x, y, cell, cell, r, th.logo_tl);
+    fill_rounded_rect(g, x + cell + gap, y, cell, cell, r, th.logo_tr);
+    fill_rounded_rect(g, x, y + cell + gap, cell, cell, r, th.logo_bl);
+    fill_rounded_rect(g, x + cell + gap, y + cell + gap, cell, cell, r, th.logo_br);
 }
 
 unsafe fn paint_surface(
@@ -477,6 +513,7 @@ unsafe fn paint_surface(
     ctx: &mut WindowCtx,
 ) {
     ctx.fonts.ensure_dpi(dpi);
+    let th = ctx.theme;
     let rc = RECT {
         left: 0,
         top: 0,
@@ -484,7 +521,7 @@ unsafe fn paint_surface(
         bottom: h,
     };
 
-    let bg_brush = CreateSolidBrush(rgb(18, 18, 22));
+    let bg_brush = CreateSolidBrush(th.bg);
     if !bg_brush.is_null() {
         FillRect(mem_dc, &rc, bg_brush);
         DeleteObject(bg_brush);
@@ -505,20 +542,19 @@ unsafe fn paint_surface(
         );
         if !border_path.is_null() {
             let mut pen: *mut GpPen = std::ptr::null_mut();
-            if GdipCreatePen1(argb(255, 42, 42, 52), 1.0, UnitPixel, &mut pen) == 0
-                && !pen.is_null()
-            {
+            if GdipCreatePen1(th.border, 1.0, UnitPixel, &mut pen) == 0 && !pen.is_null() {
                 GdipDrawPath(gdip_g, pen, border_path);
                 GdipDeletePen(pen);
             }
             GdipDeletePath(border_path);
         }
 
-        draw_window_controls_gdip(gdip_g, w, dpi, ctx.hover_btn);
+        draw_window_controls_gdip(gdip_g, th, w, dpi, ctx.hover_btn);
 
         let logo_sz = scale(42, dpi) as f32;
         draw_brand_mark_gdip(
             gdip_g,
+            th,
             (w as f32 - logo_sz) / 2.0,
             scale(46, dpi) as f32,
             logo_sz,
@@ -530,26 +566,10 @@ unsafe fn paint_surface(
         let bar_y = scale(172, dpi) as f32;
         let bar_r = bar_h / 2.0;
 
-        fill_rounded_rect(
-            gdip_g,
-            bar_x,
-            bar_y,
-            bar_w,
-            bar_h,
-            bar_r,
-            argb(255, 37, 37, 45),
-        );
+        fill_rounded_rect(gdip_g, bar_x, bar_y, bar_w, bar_h, bar_r, th.track);
 
         if snap.failed {
-            fill_rounded_rect(
-                gdip_g,
-                bar_x,
-                bar_y,
-                bar_w,
-                bar_h,
-                bar_r,
-                argb(255, 229, 72, 55),
-            );
+            fill_rounded_rect(gdip_g, bar_x, bar_y, bar_w, bar_h, bar_r, th.signal);
         } else if snap.target_percent.is_some() {
             let pct = ctx.displayed_pct.clamp(0.0, 100.0);
             let fill_w = (bar_w * pct) / 100.0;
@@ -561,7 +581,7 @@ unsafe fn paint_surface(
                     fill_w.max(bar_h),
                     bar_h,
                     bar_r,
-                    argb(255, 242, 242, 245),
+                    th.fill,
                 );
             }
         } else {
@@ -581,7 +601,7 @@ unsafe fn paint_surface(
                     (x1 - x0).max(bar_h),
                     bar_h,
                     bar_r,
-                    argb(255, 242, 242, 245),
+                    th.fill,
                 );
             }
         }
@@ -594,9 +614,9 @@ unsafe fn paint_surface(
     SetTextColor(
         mem_dc,
         if snap.failed {
-            rgb(229, 72, 55)
+            th.signal_text
         } else {
-            rgb(242, 242, 245)
+            th.title_text
         },
     );
     let mut title_rc = RECT {
@@ -620,9 +640,9 @@ unsafe fn paint_surface(
         SetTextColor(
             mem_dc,
             if snap.failed {
-                rgb(235, 130, 118)
+                th.err_sub_text
             } else {
-                rgb(138, 138, 152)
+                th.sub_text
             },
         );
         let mut sub_rc = RECT {
@@ -744,7 +764,13 @@ unsafe fn render_offscreen_bmp(path: &Path, dpi: u32, ctx: &mut WindowCtx) -> Re
     write_res.map_err(|e| e.to_string())
 }
 
-unsafe fn draw_window_controls_gdip(g: *mut GpGraphics, w: i32, dpi: u32, hover: u8) {
+unsafe fn draw_window_controls_gdip(
+    g: *mut GpGraphics,
+    th: SetupTheme,
+    w: i32,
+    dpi: u32,
+    hover: u8,
+) {
     let top = scale(12, dpi) as f32;
     let btn_w = scale(30, dpi) as f32;
     let btn_h = scale(26, dpi) as f32;
@@ -754,17 +780,15 @@ unsafe fn draw_window_controls_gdip(g: *mut GpGraphics, w: i32, dpi: u32, hover:
     let r = scale(6, dpi) as f32;
 
     if hover == 1 {
-        fill_rounded_rect(g, min_x0, top, btn_w, btn_h, r, argb(255, 35, 35, 43));
+        fill_rounded_rect(g, min_x0, top, btn_w, btn_h, r, th.ctrl_hover);
     }
     if hover == 2 {
-        fill_rounded_rect(g, close_x0, top, btn_w, btn_h, r, argb(255, 74, 28, 25));
+        fill_rounded_rect(g, close_x0, top, btn_w, btn_h, r, th.close_hover);
     }
 
     let stroke = (dpi as f32 / 96.0 * 1.4).max(1.2);
     let mut min_pen: *mut GpPen = std::ptr::null_mut();
-    if GdipCreatePen1(argb(255, 168, 168, 179), stroke, UnitPixel, &mut min_pen) == 0
-        && !min_pen.is_null()
-    {
+    if GdipCreatePen1(th.ctrl_ink, stroke, UnitPixel, &mut min_pen) == 0 && !min_pen.is_null() {
         let my = top + btn_h / 2.0;
         let pad = scale(10, dpi) as f32;
         GdipDrawLine(g, min_pen, min_x0 + pad, my, min_x0 + btn_w - pad, my);
@@ -772,9 +796,9 @@ unsafe fn draw_window_controls_gdip(g: *mut GpGraphics, w: i32, dpi: u32, hover:
     }
 
     let close_col = if hover == 2 {
-        argb(255, 242, 242, 245)
+        th.close_hover_ink
     } else {
-        argb(255, 168, 168, 179)
+        th.ctrl_ink
     };
     let mut close_pen: *mut GpPen = std::ptr::null_mut();
     if GdipCreatePen1(close_col, stroke, UnitPixel, &mut close_pen) == 0 && !close_pen.is_null() {

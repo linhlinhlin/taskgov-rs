@@ -1,19 +1,19 @@
-//! Calm desktop application shell & primary `Processes` view for `wtm gui`
+//! Calm desktop application shell (sidebar, top header, button helper) for `wtm gui`
 //! (`#![forbid(unsafe_code)]`).
 //!
-//! Secondary views (`Performance`, `Activity`, `Diagnostics`) live in [`super::views`].
+//! Renders perceptual OKLCH Light/Dark surfaces, bilingual VI/EN copy, precision geometric vector
+//! icons, sliding closed-form spring navigation indicator, and tactile hover highlights.
+//! View bodies live in [`super::processes`], [`super::views`], and [`super::welcome`].
 
-use taskgov_core::{LatencyClass, ProcessSnapshot};
 use taskgov_sys::{DrawOp, FontTier, Rgb};
 
 use super::charts::{draw_brand_mark, push_text, push_text_centered};
-use super::theme::{
-    GuiSort, GuiView, HitRect, HitTarget, BG_CANVAS, BG_ELEVATED, BG_SIDEBAR, BG_SURFACE,
-    BORDER_HAIR, BORDER_STRONG, INK_MUTED, INK_PRIMARY, INK_SECONDARY, PRIMARY_BG, PRIMARY_INK,
-    SIGNAL_RED, SIGNAL_RED_BG, SIGNAL_RED_INK,
-};
+use super::i18n::{strings, view_label};
+use super::icons::{draw_globe_icon, draw_nav_icon, draw_theme_icon};
+use super::palette::blend_rgb;
+use super::theme::{GuiOverlay, GuiView, HitRect, HitTarget};
 use super::{GuiApp, GuiBackend};
-use crate::format::{fmt_mib, fmt_rate, truncate_str};
+use crate::format::truncate_str;
 
 impl GuiApp {
     pub(super) fn build_frame(&self, width: i32, height: i32) -> (Vec<DrawOp>, Vec<HitRect>) {
@@ -22,20 +22,21 @@ impl GuiApp {
         let w = width.max(920);
         let h = height.max(620);
 
-        if self.show_welcome {
-            self.draw_welcome_view(&mut ops, &mut hits, w, h);
+        if let GuiOverlay::Welcome(stage) = self.overlay {
+            self.draw_welcome_view(&mut ops, &mut hits, stage, w, h);
             return (ops, hits);
         }
 
+        let pal = self.palette();
         ops.push(DrawOp::FillRect {
             x: 0,
             y: 0,
             w,
             h,
-            color: BG_CANVAS,
+            color: pal.bg_canvas,
         });
 
-        let sidebar_w = 204;
+        let sidebar_w = 216;
         self.draw_sidebar(&mut ops, &mut hits, sidebar_w, h);
 
         let main_x = sidebar_w;
@@ -66,59 +67,100 @@ impl GuiApp {
     }
 
     fn draw_sidebar(&self, ops: &mut Vec<DrawOp>, hits: &mut Vec<HitRect>, sw: i32, h: i32) {
+        let pal = self.palette();
+        let t = strings(self.prefs.locale);
+
         ops.push(DrawOp::FillRect {
             x: 0,
             y: 0,
             w: sw,
             h,
-            color: BG_SIDEBAR,
+            color: pal.bg_sidebar,
         });
         ops.push(DrawOp::Line {
             x1: sw - 1,
             y1: 0,
             x2: sw - 1,
             y2: h,
-            color: BORDER_HAIR,
+            color: pal.border_hair,
         });
 
-        draw_brand_mark(ops, 20, 20, 22);
+        draw_brand_mark(ops, &pal, 20, 20, 22);
         push_text(
             ops,
             52,
             19,
-            132,
+            138,
             24,
             "TaskGov",
-            INK_PRIMARY,
+            pal.ink_primary,
             true,
             false,
             FontTier::Title,
             false,
         );
 
+        // Sliding closed-form spring pill indicator gliding smoothly across navigation items.
+        let pill_y = self.motion.nav_pill_y.value().round() as i32;
+        ops.push(DrawOp::RoundRect {
+            x: 12,
+            y: pill_y,
+            w: sw - 24,
+            h: 34,
+            radius: 8,
+            fill: Some(pal.bg_elevated),
+            stroke: None,
+        });
+        ops.push(DrawOp::RoundRect {
+            x: 14,
+            y: pill_y + 8,
+            w: 3,
+            h: 18,
+            radius: 1,
+            fill: Some(pal.signal_red),
+            stroke: None,
+        });
+
+        let decisions_len = self.decisions_len();
         let mut ny = 76;
-        let decisions_len = self.decisions().len();
         for view in GuiView::ALL {
             let active = self.active_view == view;
-            if active {
+            let hovered = self.hovered_target == Some(HitTarget::SelectView(view)) && !active;
+            if hovered {
+                let hcol = blend_rgb(
+                    pal.bg_sidebar,
+                    pal.bg_hover,
+                    self.motion.hover_blend.value(),
+                );
                 ops.push(DrawOp::RoundRect {
                     x: 12,
                     y: ny,
                     w: sw - 24,
                     h: 34,
                     radius: 8,
-                    fill: Some(BG_ELEVATED),
+                    fill: Some(hcol),
                     stroke: None,
                 });
             }
+
+            let icon_col = if active || hovered {
+                pal.ink_primary
+            } else {
+                pal.ink_muted
+            };
+            draw_nav_icon(ops, view, 24, ny + 10, icon_col);
             push_text(
                 ops,
-                24,
+                46,
                 ny + 7,
-                sw - 72,
+                sw - 96,
                 20,
-                view.label(),
-                if active { INK_PRIMARY } else { INK_SECONDARY },
+                view_label(view, self.prefs.locale),
+                if active || hovered {
+                    pal.ink_primary
+                } else {
+                    pal.ink_secondary
+                },
                 false,
                 false,
                 FontTier::Body,
@@ -127,12 +169,12 @@ impl GuiApp {
             if view == GuiView::Activity && decisions_len > 0 {
                 push_text(
                     ops,
-                    sw - 58,
+                    sw - 54,
                     ny + 8,
-                    36,
+                    34,
                     18,
                     &decisions_len.to_string(),
-                    INK_MUTED,
+                    pal.ink_muted,
                     false,
                     true,
                     FontTier::Small,
@@ -149,27 +191,36 @@ impl GuiApp {
             ny += 40;
         }
 
-        // Bottom quiet connection indicator + Welcome guide link.
         let link_text = match &self.backend {
             GuiBackend::ServiceClient {
                 connected: true, ..
-            } => "Background service",
+            } => t.conn_service,
             GuiBackend::ServiceClient {
                 connected: false, ..
-            } => "Service disconnected",
-            GuiBackend::Standalone { .. } => "Standalone mode",
+            } => t.conn_disconnected,
+            GuiBackend::Standalone { .. } => t.conn_standalone,
         };
-        let link_col = match &self.backend {
+        let (dot_col, link_col) = match &self.backend {
+            GuiBackend::ServiceClient {
+                connected: true, ..
+            } => (pal.signal_ok, pal.ink_muted),
             GuiBackend::ServiceClient {
                 connected: false, ..
-            } => SIGNAL_RED,
-            _ => INK_MUTED,
+            } => (pal.signal_red, pal.signal_red),
+            GuiBackend::Standalone { .. } => (pal.border_strong, pal.ink_muted),
         };
+        ops.push(DrawOp::Circle {
+            cx: 22,
+            cy: h - 98,
+            r: 3,
+            fill: Some(dot_col),
+            stroke: None,
+        });
         push_text(
             ops,
-            20,
-            h - 68,
-            sw - 40,
+            32,
+            h - 106,
+            sw - 46,
             18,
             link_text,
             link_col,
@@ -178,31 +229,133 @@ impl GuiApp {
             FontTier::Small,
             false,
         );
+
+        let half_w = (sw - 34) / 2;
+        let ctrl_y = h - 78;
+        let theme_hovered = self.hovered_target == Some(HitTarget::ToggleTheme);
+        ops.push(DrawOp::RoundRect {
+            x: 14,
+            y: ctrl_y,
+            w: half_w,
+            h: 28,
+            radius: 7,
+            fill: Some(if theme_hovered {
+                pal.bg_elevated
+            } else {
+                pal.bg_surface
+            }),
+            stroke: Some(pal.border_hair),
+        });
+        draw_theme_icon(ops, pal.is_dark, 24, ctrl_y + 8, pal.ink_primary);
+        push_text(
+            ops,
+            42,
+            ctrl_y + 6,
+            half_w - 32,
+            16,
+            if pal.is_dark {
+                t.theme_light_short
+            } else {
+                t.theme_dark_short
+            },
+            pal.ink_secondary,
+            true,
+            false,
+            FontTier::Small,
+            false,
+        );
+        hits.push(HitRect {
+            x: 14,
+            y: ctrl_y,
+            w: half_w,
+            h: 28,
+            target: HitTarget::ToggleTheme,
+        });
+
+        let lang_x = 14 + half_w + 6;
+        let lang_w = sw - 14 - lang_x;
+        let lang_hovered = self.hovered_target == Some(HitTarget::ToggleLocale);
+        ops.push(DrawOp::RoundRect {
+            x: lang_x,
+            y: ctrl_y,
+            w: lang_w,
+            h: 28,
+            radius: 7,
+            fill: Some(if lang_hovered {
+                pal.bg_elevated
+            } else {
+                pal.bg_surface
+            }),
+            stroke: Some(pal.border_hair),
+        });
+        draw_globe_icon(ops, lang_x + 12, ctrl_y + 8, pal.ink_primary);
+        push_text(
+            ops,
+            lang_x + 30,
+            ctrl_y + 6,
+            lang_w - 36,
+            16,
+            self.prefs.locale.switch_label(),
+            pal.ink_primary,
+            true,
+            false,
+            FontTier::Small,
+            false,
+        );
+        hits.push(HitRect {
+            x: lang_x,
+            y: ctrl_y,
+            w: lang_w,
+            h: 28,
+            target: HitTarget::ToggleLocale,
+        });
+
+        let guide_hovered = self.hovered_target == Some(HitTarget::OpenWelcome);
         draw_button(
             ops,
             hits,
             14,
-            h - 44,
+            h - 42,
             sw - 28,
-            30,
-            "Welcome guide",
-            BG_SIDEBAR,
-            BORDER_HAIR,
-            INK_SECONDARY,
+            28,
+            t.welcome_guide,
+            if guide_hovered {
+                pal.bg_elevated
+            } else {
+                pal.bg_sidebar
+            },
+            pal.border_hair,
+            pal.ink_secondary,
             HitTarget::OpenWelcome,
         );
     }
 
     fn draw_header(&self, ops: &mut Vec<DrawOp>, hits: &mut Vec<HitRect>, x: i32, w: i32) {
+        let pal = self.palette();
+        let t = strings(self.prefs.locale);
         let left_x = x + 28;
+        let right_edge = x + w - 28;
+        let is_enforcing = !self.is_dry_run();
+        let show_restore =
+            is_enforcing || self.active_restraints > 0 || self.enforced_restraints > 0;
+        let prim_w = if is_enforcing { 156 } else { 152 };
+        let prim_x = right_edge - prim_w;
+        let pause_w = 96;
+        let pause_x = prim_x - 10 - pause_w;
+        let rest_w = 158;
+        let rest_x = pause_x - 10 - rest_w;
+        let leftmost_btn_x = if show_restore { rest_x } else { pause_x };
+        // Clamp title & subtitle widths against the leftmost button so zero overlap occurs at 920px.
+        let avail_left_w = (leftmost_btn_x - left_x - 16).max(140);
+
         push_text(
             ops,
             left_x,
             18,
-            220,
+            avail_left_w.min(240),
             28,
-            self.active_view.label(),
-            INK_PRIMARY,
+            view_label(self.active_view, self.prefs.locale),
+            pal.ink_primary,
             true,
             false,
             FontTier::Title,
@@ -219,7 +372,7 @@ impl GuiApp {
         let sub = if !self.toast.is_empty() {
             self.toast.clone()
         } else if let Some(fg) = fg_name {
-            format!("Active window: {fg}")
+            format!("{} {fg}", t.active_window_prefix)
         } else {
             String::new()
         };
@@ -228,10 +381,10 @@ impl GuiApp {
                 ops,
                 left_x,
                 46,
-                420,
+                avail_left_w,
                 18,
                 &sub,
-                INK_MUTED,
+                pal.ink_muted,
                 false,
                 false,
                 FontTier::Small,
@@ -239,11 +392,6 @@ impl GuiApp {
             );
         }
 
-        // Right controls: ONE filled primary button + contextual quiet secondary buttons.
-        let right_edge = x + w - 28;
-        let is_enforcing = !self.is_dry_run();
-        let prim_w = if is_enforcing { 148 } else { 156 };
-        let prim_x = right_edge - prim_w;
         draw_button(
             ops,
             hits,
@@ -252,22 +400,29 @@ impl GuiApp {
             prim_w,
             34,
             if is_enforcing {
-                "Pause protection"
+                t.pause_protection
             } else {
-                "Enable protection"
+                t.enable_protection
             },
-            if is_enforcing { SIGNAL_RED } else { PRIMARY_BG },
-            if is_enforcing { SIGNAL_RED } else { PRIMARY_BG },
             if is_enforcing {
-                SIGNAL_RED_INK
+                pal.signal_btn_bg
             } else {
-                PRIMARY_INK
+                pal.primary_bg
+            },
+            if is_enforcing {
+                pal.signal_btn_bg
+            } else {
+                pal.primary_bg
+            },
+            if is_enforcing {
+                pal.signal_red_ink
+            } else {
+                pal.primary_ink
             },
             HitTarget::ToggleMode,
         );
 
-        let pause_w = 84;
-        let pause_x = prim_x - 10 - pause_w;
+        let pause_hov = self.hovered_target == Some(HitTarget::TogglePause);
         draw_button(
             ops,
             hits,
@@ -275,25 +430,27 @@ impl GuiApp {
             20,
             pause_w,
             34,
-            if self.paused { "Resume" } else { "Pause" },
-            if self.paused { BG_ELEVATED } else { BG_CANVAS },
-            if self.paused {
-                BORDER_STRONG
+            if self.paused { t.resume } else { t.pause },
+            if self.paused || pause_hov {
+                pal.bg_elevated
             } else {
-                BORDER_HAIR
+                pal.bg_canvas
             },
             if self.paused {
-                INK_PRIMARY
+                pal.border_strong
             } else {
-                INK_SECONDARY
+                pal.border_hair
+            },
+            if self.paused {
+                pal.ink_primary
+            } else {
+                pal.ink_secondary
             },
             HitTarget::TogglePause,
         );
 
-        // Show `Restore defaults` ONLY when protection is active or restraints exist.
-        if is_enforcing || self.active_restraints > 0 || self.enforced_restraints > 0 {
-            let rest_w = 138;
-            let rest_x = pause_x - 10 - rest_w;
+        if show_restore {
+            let rest_hov = self.hovered_target == Some(HitTarget::RestoreAll);
             draw_button(
                 ops,
                 hits,
@@ -301,462 +458,17 @@ impl GuiApp {
                 20,
                 rest_w,
                 34,
-                "Restore defaults",
-                BG_CANVAS,
-                BORDER_HAIR,
-                INK_SECONDARY,
+                t.restore_defaults,
+                if rest_hov {
+                    pal.bg_elevated
+                } else {
+                    pal.bg_canvas
+                },
+                pal.border_hair,
+                pal.ink_secondary,
                 HitTarget::RestoreAll,
             );
         }
-    }
-
-    fn draw_processes_view(
-        &self,
-        ops: &mut Vec<DrawOp>,
-        hits: &mut Vec<HitRect>,
-        x: i32,
-        y: i32,
-        w: i32,
-        h: i32,
-    ) {
-        // Compact borderless 4-metric summary strip (zero nested boxes).
-        let s = self.snapshot.sample;
-        let ram_used = s.used_phys_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-        let ram_tot = s.total_phys_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
-        let gpu_txt = s
-            .gpu_percent
-            .map(|p| format!("{p:.1}%"))
-            .unwrap_or_else(|| "Unavailable".into());
-        let (resp_txt, resp_alert) = s
-            .conformal_latency
-            .map(|c| {
-                (
-                    format!("{:.1} ms", c.conformal_upper_ms),
-                    c.conformal_upper_ms > c.budget_ms,
-                )
-            })
-            .unwrap_or_else(|| ("—".into(), false));
-
-        let col_w = w / 4;
-        let metrics = [
-            (
-                "CPU",
-                format!("{:.1}%", s.total_cpu_percent),
-                s.total_cpu_percent >= 80.0,
-            ),
-            (
-                "Memory",
-                format!("{ram_used:.1} / {ram_tot:.1} GB"),
-                s.memory_load_percent >= 85,
-            ),
-            ("GPU", gpu_txt, s.gpu_percent.unwrap_or(0.0) >= 80.0),
-            ("Response time", resp_txt, resp_alert),
-        ];
-        for (i, (lbl, val, alert)) in metrics.iter().enumerate() {
-            let mx = x + (i as i32) * col_w;
-            push_text(
-                ops,
-                mx,
-                y,
-                col_w - 16,
-                18,
-                lbl,
-                INK_MUTED,
-                false,
-                false,
-                FontTier::Small,
-                false,
-            );
-            push_text(
-                ops,
-                mx,
-                y + 20,
-                col_w - 16,
-                30,
-                val,
-                if *alert { SIGNAL_RED } else { INK_PRIMARY },
-                true,
-                true,
-                FontTier::Title,
-                false,
-            );
-        }
-
-        // Dominant element: full-width clickable process table.
-        let tbl_y = y + 66;
-        let drawer_h = if self.selected_pid.is_some() { 84 } else { 0 };
-        let tbl_h = (h - 66 - drawer_h - if drawer_h > 0 { 12 } else { 0 }).max(180);
-
-        let col_chev_w = 22;
-        let col_status_w = 88;
-        let col_disk_w = 96;
-        let col_mem_w = 92;
-        let col_cpu_w = 72;
-        let col_pid_w = 68;
-        let col_chev_x = x + w - col_chev_w;
-        let col_status_x = col_chev_x - 8 - col_status_w;
-        let col_disk_x = col_status_x - 12 - col_disk_w;
-        let col_mem_x = col_disk_x - 12 - col_mem_w;
-        let col_cpu_x = col_mem_x - 12 - col_cpu_w;
-        let col_pid_x = col_cpu_x - 12 - col_pid_w;
-        let col_name_x = x + 12;
-        let col_name_w = (col_pid_x - 14 - col_name_x).max(120);
-
-        // Sortable header buttons (body UI font, subtle underline rule).
-        let hdrs: [(i32, i32, &str, Option<GuiSort>, bool); 6] = [
-            (
-                col_name_x,
-                col_name_w,
-                "Process",
-                Some(GuiSort::Name),
-                false,
-            ),
-            (col_pid_x, col_pid_w, "PID", Some(GuiSort::Pid), true),
-            (col_cpu_x, col_cpu_w, "CPU", Some(GuiSort::Cpu), true),
-            (col_mem_x, col_mem_w, "Memory", Some(GuiSort::Memory), true),
-            (col_disk_x, col_disk_w, "Disk", Some(GuiSort::DiskIo), true),
-            (col_status_x, col_status_w, "Status", None, true),
-        ];
-        for (hx, hw, label, sort_opt, right) in hdrs {
-            let is_sorted = sort_opt == Some(self.sort_by);
-            let txt = if is_sorted {
-                format!("{label} v")
-            } else {
-                label.to_string()
-            };
-            push_text(
-                ops,
-                hx,
-                tbl_y + 4,
-                hw,
-                22,
-                &txt,
-                if is_sorted { INK_PRIMARY } else { INK_MUTED },
-                false,
-                false,
-                FontTier::Small,
-                right,
-            );
-            if let Some(sort) = sort_opt {
-                hits.push(HitRect {
-                    x: hx,
-                    y: tbl_y,
-                    w: hw,
-                    h: 28,
-                    target: HitTarget::SortBy(sort),
-                });
-            }
-        }
-        ops.push(DrawOp::Line {
-            x1: x,
-            y1: tbl_y + 30,
-            x2: x + w,
-            y2: tbl_y + 30,
-            color: BORDER_HAIR,
-        });
-
-        let sorted = self.sorted_processes();
-        let cap = if self.show_all_rows {
-            sorted.len()
-        } else {
-            25.min(sorted.len())
-        };
-        let show_more_h = if !self.show_all_rows && sorted.len() > cap {
-            34
-        } else {
-            0
-        };
-        let row_h = 30;
-        let max_vis = ((tbl_h - 36 - show_more_h) / row_h).max(1) as usize;
-        let start = self.proc_scroll.min(cap.saturating_sub(1));
-
-        for (i, p) in sorted
-            .iter()
-            .take(cap)
-            .skip(start)
-            .take(max_vis)
-            .enumerate()
-        {
-            let abs_idx = start + i;
-            let ry = tbl_y + 36 + (i as i32) * row_h;
-            let selected = self.selected_pid == Some(p.identity.pid);
-            if selected {
-                ops.push(DrawOp::RoundRect {
-                    x,
-                    y: ry,
-                    w,
-                    h: row_h - 2,
-                    radius: 6,
-                    fill: Some(BG_ELEVATED),
-                    stroke: None,
-                });
-            }
-            hits.push(HitRect {
-                x,
-                y: ry,
-                w,
-                h: row_h - 2,
-                target: HitTarget::SelectProcessRow(abs_idx),
-            });
-
-            let is_exc = p.cpu_percent >= 25.0 || p.lavd.class == LatencyClass::BatchHog;
-            let io_bps = p
-                .io_read_bytes_per_sec
-                .saturating_add(p.io_write_bytes_per_sec);
-
-            // Never change font weight on selection (zero layout shift).
-            push_text(
-                ops,
-                col_name_x,
-                ry + 4,
-                col_name_w,
-                20,
-                &truncate_str(&p.name, 34),
-                INK_PRIMARY,
-                false,
-                false,
-                FontTier::Body,
-                false,
-            );
-            push_text(
-                ops,
-                col_pid_x,
-                ry + 4,
-                col_pid_w,
-                20,
-                &p.identity.pid.to_string(),
-                INK_MUTED,
-                false,
-                true,
-                FontTier::Body,
-                true,
-            );
-            push_text(
-                ops,
-                col_cpu_x,
-                ry + 4,
-                col_cpu_w,
-                20,
-                &format!("{:.1}%", p.cpu_percent),
-                if is_exc { SIGNAL_RED } else { INK_PRIMARY },
-                false,
-                true,
-                FontTier::Body,
-                true,
-            );
-            push_text(
-                ops,
-                col_mem_x,
-                ry + 4,
-                col_mem_w,
-                20,
-                &fmt_mib(p.working_set_bytes),
-                INK_SECONDARY,
-                false,
-                true,
-                FontTier::Body,
-                true,
-            );
-            push_text(
-                ops,
-                col_disk_x,
-                ry + 4,
-                col_disk_w,
-                20,
-                &fmt_rate(io_bps),
-                INK_MUTED,
-                false,
-                true,
-                FontTier::Body,
-                true,
-            );
-
-            // Exception-only badges (zero badges for ordinary processes!).
-            if is_exc {
-                ops.push(DrawOp::RoundRect {
-                    x: col_status_x + 12,
-                    y: ry + 4,
-                    w: col_status_w - 12,
-                    h: 20,
-                    radius: 5,
-                    fill: Some(SIGNAL_RED_BG),
-                    stroke: None,
-                });
-                push_text_centered(
-                    ops,
-                    col_status_x + 12,
-                    ry + 4,
-                    col_status_w - 12,
-                    20,
-                    "High load",
-                    SIGNAL_RED,
-                    false,
-                    FontTier::Small,
-                );
-            } else if p.is_foreground {
-                push_text(
-                    ops,
-                    col_status_x,
-                    ry + 5,
-                    col_status_w,
-                    18,
-                    "Active",
-                    INK_SECONDARY,
-                    false,
-                    false,
-                    FontTier::Small,
-                    true,
-                );
-            }
-
-            // Visible pre-hover click cue (`>` chevron).
-            push_text(
-                ops,
-                col_chev_x,
-                ry + 4,
-                col_chev_w - 4,
-                20,
-                ">",
-                if selected { INK_PRIMARY } else { INK_MUTED },
-                false,
-                false,
-                FontTier::Body,
-                true,
-            );
-        }
-
-        if show_more_h > 0 {
-            let more_y = tbl_y + tbl_h - 32;
-            draw_button(
-                ops,
-                hits,
-                x,
-                more_y,
-                168,
-                28,
-                &format!("Show all ({})", sorted.len()),
-                BG_SURFACE,
-                BORDER_HAIR,
-                INK_SECONDARY,
-                HitTarget::ToggleShowMore,
-            );
-        }
-
-        // Non-nested inline inspector drawer when a process row is selected.
-        if let Some(pid) = self.selected_pid {
-            if let Some(p) = self
-                .snapshot
-                .processes
-                .iter()
-                .find(|p| p.identity.pid == pid)
-            {
-                let dy = tbl_y + tbl_h + 12;
-                ops.push(DrawOp::RoundRect {
-                    x,
-                    y: dy,
-                    w,
-                    h: drawer_h,
-                    radius: 10,
-                    fill: Some(BG_SURFACE),
-                    stroke: Some(BORDER_HAIR),
-                });
-                push_text(
-                    ops,
-                    x + 18,
-                    dy + 12,
-                    w - 130,
-                    22,
-                    &format!("{}  (PID {})", p.name, p.identity.pid),
-                    INK_PRIMARY,
-                    true,
-                    false,
-                    FontTier::Body,
-                    false,
-                );
-                let path_str = p
-                    .image_path
-                    .as_deref()
-                    .unwrap_or("Protected or kernel process");
-                push_text(
-                    ops,
-                    x + 18,
-                    dy + 36,
-                    w - 130,
-                    18,
-                    &truncate_str(path_str, 84),
-                    INK_MUTED,
-                    false,
-                    true,
-                    FontTier::Small,
-                    false,
-                );
-                push_text(
-                    ops,
-                    x + 18,
-                    dy + 56,
-                    w - 130,
-                    18,
-                    &format!(
-                        "Threads {}   Handles {}   Page faults {:.0}/s   Private {}",
-                        p.thread_count,
-                        p.handle_count,
-                        p.page_fault_rate_per_sec,
-                        fmt_mib(p.private_bytes)
-                    ),
-                    INK_SECONDARY,
-                    false,
-                    true,
-                    FontTier::Small,
-                    false,
-                );
-                draw_button(
-                    ops,
-                    hits,
-                    x + w - 82,
-                    dy + 12,
-                    66,
-                    28,
-                    "Close",
-                    BG_SURFACE,
-                    BORDER_HAIR,
-                    INK_SECONDARY,
-                    HitTarget::CloseInspector,
-                );
-            }
-        }
-    }
-
-    pub(super) fn sorted_processes(&self) -> Vec<&ProcessSnapshot> {
-        let mut sorted: Vec<&ProcessSnapshot> = self.snapshot.processes.iter().collect();
-        match self.sort_by {
-            GuiSort::Cpu => sorted.sort_by(|a, b| {
-                b.cpu_percent
-                    .total_cmp(&a.cpu_percent)
-                    .then_with(|| b.working_set_bytes.cmp(&a.working_set_bytes))
-            }),
-            GuiSort::Memory => sorted.sort_by(|a, b| {
-                b.working_set_bytes
-                    .cmp(&a.working_set_bytes)
-                    .then_with(|| b.cpu_percent.total_cmp(&a.cpu_percent))
-            }),
-            GuiSort::DiskIo => sorted.sort_by(|a, b| {
-                let da = a
-                    .io_read_bytes_per_sec
-                    .saturating_add(a.io_write_bytes_per_sec);
-                let db = b
-                    .io_read_bytes_per_sec
-                    .saturating_add(b.io_write_bytes_per_sec);
-                db.cmp(&da)
-                    .then_with(|| b.cpu_percent.total_cmp(&a.cpu_percent))
-            }),
-            GuiSort::Pid => sorted.sort_by_key(|p| p.identity.pid),
-            GuiSort::Name => sorted.sort_by(|a, b| {
-                a.name
-                    .to_ascii_lowercase()
-                    .cmp(&b.name.to_ascii_lowercase())
-            }),
-        }
-        sorted
     }
 }
 

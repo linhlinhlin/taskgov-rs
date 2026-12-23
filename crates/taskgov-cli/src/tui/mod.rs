@@ -135,41 +135,51 @@ pub(super) enum TuiBackend {
 
 /// RAII terminal cleanup guard so raw mode and alternate screen are always restored.
 struct TerminalGuard {
-    terminal: Option<Terminal<CrosstermBackend<Stdout>>>,
+    terminal: Terminal<CrosstermBackend<Stdout>>,
+}
+
+struct RawInitRollback {
     alt_screen_entered: bool,
+    armed: bool,
+}
+
+impl Drop for RawInitRollback {
+    fn drop(&mut self) {
+        if self.armed {
+            let _ = disable_raw_mode();
+            if self.alt_screen_entered {
+                let _ = execute!(io::stdout(), LeaveAlternateScreen);
+            }
+        }
+    }
 }
 
 impl TerminalGuard {
     fn init() -> io::Result<Self> {
         enable_raw_mode()?;
-        let mut guard = Self {
-            terminal: None,
+        let mut rollback = RawInitRollback {
             alt_screen_entered: false,
+            armed: true,
         };
         let mut stdout = io::stdout();
         execute!(stdout, EnterAlternateScreen)?;
-        guard.alt_screen_entered = true;
+        rollback.alt_screen_entered = true;
         let backend = CrosstermBackend::new(stdout);
-        guard.terminal = Some(Terminal::new(backend)?);
-        Ok(guard)
+        let terminal = Terminal::new(backend)?;
+        rollback.armed = false;
+        Ok(Self { terminal })
     }
 
     fn terminal_mut(&mut self) -> &mut Terminal<CrosstermBackend<Stdout>> {
-        self.terminal.as_mut().expect("terminal initialized")
+        &mut self.terminal
     }
 }
 
 impl Drop for TerminalGuard {
     fn drop(&mut self) {
         let _ = disable_raw_mode();
-        if let Some(term) = self.terminal.as_mut() {
-            if self.alt_screen_entered {
-                let _ = execute!(term.backend_mut(), LeaveAlternateScreen);
-            }
-            let _ = term.show_cursor();
-        } else if self.alt_screen_entered {
-            let _ = execute!(io::stdout(), LeaveAlternateScreen);
-        }
+        let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
+        let _ = self.terminal.show_cursor();
     }
 }
 

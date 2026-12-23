@@ -350,7 +350,7 @@ fn run_single_pi_run(
     let cpu_samples = pi_guard
         .gov
         .take()
-        .expect("gov handle")
+        .ok_or("missing Suite 2 governor handle")?
         .join()
         .map_err(|_| "Suite 2 governor thread panicked")??;
     if let Some(mut h) = pi_guard.helper.take() {

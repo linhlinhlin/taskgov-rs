@@ -144,7 +144,7 @@ pub fn query_processes_filtered_threads(
         });
     };
 
-    let mut processes = Vec::with_capacity(256);
+    let mut processes = Vec::with_capacity(384);
     let mut offset: usize = 0;
 
     while offset + core::mem::size_of::<SystemProcessInformation>() <= buf_len {

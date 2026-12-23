@@ -1,29 +1,9 @@
-//! Restraint-first matte-obsidian desktop palette, view enums, and hit-test regions for `wtm gui`.
+//! View enums, typed modal overlay state machine, and hit-test regions for `wtm gui`
+//! (`#![forbid(unsafe_code)]`).
 //!
-//! Designed around quiet surfaces, minimal borders, sentence-case clarity, one filled primary
-//! action per view, and color reserved strictly for exceptions and active protection.
-
-use taskgov_sys::Rgb;
-
-pub(super) const BG_CANVAS: Rgb = Rgb(14, 14, 17);
-pub(super) const BG_SIDEBAR: Rgb = Rgb(18, 18, 22);
-pub(super) const BG_SURFACE: Rgb = Rgb(22, 22, 27);
-pub(super) const BG_ELEVATED: Rgb = Rgb(29, 29, 36);
-pub(super) const BORDER_HAIR: Rgb = Rgb(37, 37, 45);
-pub(super) const BORDER_STRONG: Rgb = Rgb(58, 58, 70);
-
-pub(super) const INK_PRIMARY: Rgb = Rgb(242, 242, 245);
-pub(super) const INK_SECONDARY: Rgb = Rgb(168, 168, 179);
-pub(super) const INK_MUTED: Rgb = Rgb(118, 118, 130);
-
-pub(super) const PRIMARY_BG: Rgb = Rgb(242, 242, 245);
-pub(super) const PRIMARY_INK: Rgb = Rgb(14, 14, 17);
-
-pub(super) const SIGNAL_RED: Rgb = Rgb(229, 72, 55);
-pub(super) const SIGNAL_RED_BG: Rgb = Rgb(52, 23, 21);
-pub(super) const SIGNAL_RED_INK: Rgb = Rgb(255, 255, 255);
-pub(super) const SIGNAL_OK: Rgb = Rgb(76, 175, 116);
-pub(super) const SIGNAL_OK_BG: Rgb = Rgb(20, 42, 30);
+//! Enforces `deterministic-codebase` Layer 1 ("Make illegal states unrepresentable") by folding
+//! Welcome onboarding and Process Inspector into a single [`GuiOverlay`] union so overlapping
+//! modals are impossible at compile time.
 
 /// Primary desktop navigation section shown in `wtm gui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,13 +22,20 @@ impl GuiView {
         Self::Diagnostics,
     ];
 
-    pub(super) const fn label(self) -> &'static str {
+    #[inline]
+    pub(super) const fn index(self) -> usize {
         match self {
-            Self::Processes => "Processes",
-            Self::Performance => "Performance",
-            Self::Activity => "Activity",
-            Self::Diagnostics => "Diagnostics",
+            Self::Processes => 0,
+            Self::Performance => 1,
+            Self::Activity => 2,
+            Self::Diagnostics => 3,
         }
+    }
+
+    /// Exact vertical pixel origin of the sidebar navigation pill for spring target tracking.
+    #[inline]
+    pub(super) const fn nav_pill_y(self) -> f64 {
+        76.0 + (self.index() as f64) * 40.0
     }
 }
 
@@ -67,12 +54,46 @@ pub(super) enum WelcomeStage {
     Setup,
 }
 
+/// Exclusive overlay state: Welcome onboarding and Process Inspector can NEVER coexist.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum GuiOverlay {
+    None,
+    Welcome(WelcomeStage),
+    Inspector(u32),
+}
+
+impl GuiOverlay {
+    #[inline]
+    pub(super) const fn is_welcome(self) -> bool {
+        matches!(self, Self::Welcome(_))
+    }
+
+    #[cfg(test)]
+    #[inline]
+    pub(super) const fn welcome_stage(self) -> Option<WelcomeStage> {
+        match self {
+            Self::Welcome(stage) => Some(stage),
+            _ => None,
+        }
+    }
+
+    #[inline]
+    pub(super) const fn inspected_pid(self) -> Option<u32> {
+        match self {
+            Self::Inspector(pid) => Some(pid),
+            _ => None,
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum HitTarget {
     SelectView(GuiView),
     ToggleMode,
     RestoreAll,
     TogglePause,
+    ToggleTheme,
+    ToggleLocale,
     OpenWelcome,
     SortBy(GuiSort),
     SelectProcessRow(usize),
@@ -98,5 +119,26 @@ impl HitRect {
     #[inline]
     pub(super) fn contains(self, px: i32, py: i32) -> bool {
         px >= self.x && px < self.x + self.w && py >= self.y && py < self.y + self.h
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn overlay_union_prevents_overlapping_welcome_and_inspector() {
+        let mut ov = GuiOverlay::Welcome(WelcomeStage::Intro);
+        assert!(ov.is_welcome());
+        assert_eq!(ov.inspected_pid(), None);
+
+        ov = GuiOverlay::Inspector(4242);
+        assert!(!ov.is_welcome());
+        assert_eq!(ov.welcome_stage(), None);
+        assert_eq!(ov.inspected_pid(), Some(4242));
+
+        ov = GuiOverlay::None;
+        assert!(!ov.is_welcome());
+        assert_eq!(ov.inspected_pid(), None);
     }
 }

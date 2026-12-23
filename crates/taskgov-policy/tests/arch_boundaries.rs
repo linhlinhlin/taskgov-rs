@@ -111,9 +111,10 @@ fn workspace_crate_dependency_dag_and_unsafe_isolation_hold() {
         .unwrap()
         .replace("\r\n", "\n");
     assert!(
-        setup_main.contains("#[forbid(unsafe_code)]\nmod installer;")
+        setup_main.contains("#[forbid(unsafe_code)]\nmod i18n;")
+            && setup_main.contains("#[forbid(unsafe_code)]\nmod installer;")
             && setup_main.contains("#[forbid(unsafe_code)]\nmod ps_helpers;"),
-        "taskgov-setup/src/main.rs must enforce #[forbid(unsafe_code)] on installer and ps_helpers"
+        "taskgov-setup/src/main.rs must enforce #[forbid(unsafe_code)] on i18n, installer, and ps_helpers"
     );
 
     // Anti-God-file LOC gate: every `.rs` source file across all crates must remain <= 900 LOC.

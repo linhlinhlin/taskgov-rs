@@ -13,8 +13,9 @@ use std::path::Path;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use windows_sys::Win32::Foundation::{
-    GetLastError, COLORREF, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
+    GetLastError, COLORREF, ERROR_SUCCESS, HINSTANCE, HWND, LPARAM, LRESULT, RECT, WPARAM,
 };
+use windows_sys::Win32::Globalization::GetUserDefaultUILanguage;
 use windows_sys::Win32::Graphics::Dwm::DwmSetWindowAttribute;
 use windows_sys::Win32::Graphics::Gdi::{
     BitBlt, CreateCompatibleBitmap, CreateCompatibleDC, GetDC, SelectObject, ValidateRect,
@@ -22,13 +23,14 @@ use windows_sys::Win32::Graphics::Gdi::{
     VARIABLE_PITCH,
 };
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
 use windows_sys::Win32::System::Threading::{GetCurrentProcess, GetGuiResources, GR_GDIOBJECTS};
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
     GetWindowLongPtrW, LoadCursorW, PeekMessageW, RegisterClassExW, SetWindowLongPtrW, ShowWindow,
     TranslateMessage, UnregisterClassW, CS_HREDRAW, CS_VREDRAW, CW_USEDEFAULT, GWLP_USERDATA,
     IDC_ARROW, MSG, PM_REMOVE, SW_SHOW, WM_CLOSE, WM_ERASEBKGND, WM_KEYDOWN, WM_LBUTTONDOWN,
-    WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
+    WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_PAINT, WM_QUIT, WNDCLASSEXW, WS_OVERLAPPEDWINDOW, WS_VISIBLE,
 };
 
 use self::gdi::{
@@ -70,6 +72,7 @@ pub enum GuiEvent {
     Escape,
     Up,
     Down,
+    Hover { x: i32, y: i32 },
     Click { x: i32, y: i32 },
     Wheel { delta: i16 },
     Repaint,
@@ -177,6 +180,25 @@ unsafe extern "system" fn native_gui_wndproc(
             }
             0
         }
+        WM_MOUSEMOVE => {
+            if !state_ptr.is_null() {
+                let st = &mut *state_ptr;
+                let x = (lparam & 0xFFFF) as i16 as i32;
+                let y = ((lparam >> 16) & 0xFFFF) as i16 as i32;
+                // Coalesce consecutive hover events so rapid mouse movement never floods the queue.
+                if let Some(GuiEvent::Hover {
+                    x: prev_x,
+                    y: prev_y,
+                }) = st.events.last_mut()
+                {
+                    *prev_x = x;
+                    *prev_y = y;
+                } else {
+                    st.events.push(GuiEvent::Hover { x, y });
+                }
+            }
+            0
+        }
         WM_MOUSEWHEEL => {
             if !state_ptr.is_null() {
                 let st = &mut *state_ptr;
@@ -214,6 +236,32 @@ unsafe extern "system" fn native_gui_wndproc(
 /// so soak tests can verify strictly zero GDI resource leaks.
 pub fn current_gdi_object_count() -> u32 {
     unsafe { GetGuiResources(GetCurrentProcess(), GR_GDIOBJECTS) }
+}
+
+/// Returns `true` when Windows 10/11 user app theme preference (`AppsUseLightTheme`) is Light.
+pub fn detect_windows_light_theme() -> bool {
+    let subkey = to_wide_nul(r"Software\Microsoft\Windows\CurrentVersion\Themes\Personalize");
+    let value = to_wide_nul("AppsUseLightTheme");
+    let mut data: u32 = 0;
+    let mut size: u32 = core::mem::size_of::<u32>() as u32;
+    let status = unsafe {
+        RegGetValueW(
+            HKEY_CURRENT_USER,
+            subkey.as_ptr(),
+            value.as_ptr(),
+            RRF_RT_REG_DWORD,
+            ptr::null_mut(),
+            (&mut data as *mut u32).cast(),
+            &mut size,
+        )
+    };
+    status == ERROR_SUCCESS && data == 1
+}
+
+/// Returns `true` when the active Windows user UI language is Vietnamese (`LANG_VIETNAMESE = 0x2A`).
+pub fn detect_windows_ui_vietnamese() -> bool {
+    let lang_id = unsafe { GetUserDefaultUILanguage() };
+    (lang_id & 0x03FF) == 0x002A
 }
 
 /// Owned native Win32 desktop window with double-buffered GDI rendering and deterministic RAII cleanup.
@@ -342,6 +390,40 @@ impl NativeWindow {
             state_ptr,
             fonts,
         })
+    }
+
+    /// Updates Windows 11 DWM immersive dark/light titlebar and caption color dynamically.
+    pub fn set_theme_chrome(&self, dark: bool, caption_rgb: Rgb) {
+        if self.hwnd.is_null() {
+            return;
+        }
+        unsafe {
+            const DWMWA_USE_IMMERSIVE_DARK_MODE: u32 = 20;
+            const DWMWA_CAPTION_COLOR: u32 = 35;
+            let dark_val: i32 = i32::from(dark);
+            let _ = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_USE_IMMERSIVE_DARK_MODE,
+                (&dark_val as *const i32).cast(),
+                core::mem::size_of::<i32>() as u32,
+            );
+            let cap_color: COLORREF = caption_rgb.to_colorref();
+            let _ = DwmSetWindowAttribute(
+                self.hwnd,
+                DWMWA_CAPTION_COLOR,
+                (&cap_color as *const COLORREF).cast(),
+                core::mem::size_of::<COLORREF>() as u32,
+            );
+        }
+    }
+
+    /// Shows the native window after initial DWM chrome and first frame are prepared.
+    pub fn show(&self) {
+        if !self.hwnd.is_null() {
+            unsafe {
+                let _ = ShowWindow(self.hwnd, SW_SHOW);
+            }
+        }
     }
 
     /// Returns the live client area `(width, height)` in pixels.

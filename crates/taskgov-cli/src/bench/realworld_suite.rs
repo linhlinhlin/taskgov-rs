@@ -544,7 +544,7 @@ fn run_single_realworld_run(
     let (jitter_ms, hwnd_ms, dispatch_only_ms, hwnd_timeouts) = guard
         .probe
         .take()
-        .expect("probe handle")
+        .ok_or("missing HWND probe thread handle")?
         .join()
         .map_err(|_| "HWND probe thread panicked")??;
     if let Some(h) = guard.cargo_loop.take() {
@@ -553,7 +553,7 @@ fn run_single_realworld_run(
     let cpu_samples = guard
         .monitor
         .take()
-        .expect("monitor handle")
+        .ok_or("missing Suite 6 monitor handle")?
         .join()
         .map_err(|_| "Suite 6 monitor thread panicked")??;
     let _ = fs::remove_dir_all(&target_dir);

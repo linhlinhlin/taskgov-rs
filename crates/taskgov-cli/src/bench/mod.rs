@@ -577,10 +577,22 @@ fn run_single_saturation_run(
     }
     stop.store(true, Ordering::Release);
 
-    let probe_res = run_guard.probe.take().expect("probe handle").join();
+    let probe_res = run_guard
+        .probe
+        .take()
+        .ok_or("missing foreground probe handle")?
+        .join();
     // Always join monitor BEFORE checking probe panic or closing child HANDLE!
-    let monitor_res = run_guard.monitor.take().expect("monitor handle").join();
-    let status = run_guard.child.take().expect("child handle").wait()?;
+    let monitor_res = run_guard
+        .monitor
+        .take()
+        .ok_or("missing monitor thread handle")?
+        .join();
+    let status = run_guard
+        .child
+        .take()
+        .ok_or("missing stress worker child handle")?
+        .wait()?;
 
     let (jitter_ms, frame_ms) = probe_res.map_err(|_| "foreground probe thread panicked")?;
     let cpu_samples = monitor_res.map_err(|_| "monitor thread panicked")??;

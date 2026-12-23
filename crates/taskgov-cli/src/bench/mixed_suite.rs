@@ -375,12 +375,20 @@ fn run_single_mixed_run(
     let gov_metrics = guard
         .gov
         .take()
-        .expect("gov thread")
+        .ok_or("missing mixed governor thread handle")?
         .join()
         .map_err(|_| "mixed governor thread panicked")??;
 
-    let lc_status = guard.lc_child.take().expect("lc child").wait()?;
-    let hog_status = guard.hog_child.take().expect("hog child").wait()?;
+    let lc_status = guard
+        .lc_child
+        .take()
+        .ok_or("missing lc-worker child handle")?
+        .wait()?;
+    let hog_status = guard
+        .hog_child
+        .take()
+        .ok_or("missing stress-worker child handle")?
+        .wait()?;
     if !lc_status.success() {
         return Err(format!("lc-worker exited with status {lc_status}").into());
     }

@@ -1,27 +1,25 @@
 //! Geometric TaskGov emblem and straight-line + square-mark telemetry charts (`#![forbid(unsafe_code)]`).
 //!
 //! Draws charts using straight segments and square sample marks (always rendering isolated points)
-//! with quiet baselines, direct values, and color reserved strictly for over-threshold peaks.
+//! with quiet baselines, direct values, and OKLCH palette adaptation across Light & Dark themes.
 
 use taskgov_sys::{DrawOp, FontTier, Rgb};
 
-use super::theme::{
-    BG_SURFACE, BORDER_HAIR, BORDER_STRONG, INK_MUTED, INK_PRIMARY, INK_SECONDARY, SIGNAL_RED,
-};
+use super::palette::ThemePalette;
 
 /// Draws the minimal 2x2 TaskGov geometric brand emblem at `(x, y)` with size `sz`.
-pub(super) fn draw_brand_mark(ops: &mut Vec<DrawOp>, x: i32, y: i32, sz: i32) {
+pub(super) fn draw_brand_mark(ops: &mut Vec<DrawOp>, pal: &ThemePalette, x: i32, y: i32, sz: i32) {
     let gap = (sz / 6).max(2);
     let cell = ((sz - gap) / 2).max(4);
     let r = (cell / 4).max(2);
-    // Top-left, bottom-left, bottom-right in crisp neutral ink; top-right active node in vermilion.
+    // Top-left, bottom-left, bottom-right in calibrated neutral ink; top-right active node in persimmon.
     ops.push(DrawOp::RoundRect {
         x,
         y,
         w: cell,
         h: cell,
         radius: r,
-        fill: Some(INK_PRIMARY),
+        fill: Some(pal.ink_primary),
         stroke: None,
     });
     ops.push(DrawOp::RoundRect {
@@ -30,7 +28,7 @@ pub(super) fn draw_brand_mark(ops: &mut Vec<DrawOp>, x: i32, y: i32, sz: i32) {
         w: cell,
         h: cell,
         radius: r,
-        fill: Some(SIGNAL_RED),
+        fill: Some(pal.signal_red),
         stroke: None,
     });
     ops.push(DrawOp::RoundRect {
@@ -39,7 +37,7 @@ pub(super) fn draw_brand_mark(ops: &mut Vec<DrawOp>, x: i32, y: i32, sz: i32) {
         w: cell,
         h: cell,
         radius: r,
-        fill: Some(INK_SECONDARY),
+        fill: Some(pal.ink_secondary),
         stroke: None,
     });
     ops.push(DrawOp::RoundRect {
@@ -48,7 +46,7 @@ pub(super) fn draw_brand_mark(ops: &mut Vec<DrawOp>, x: i32, y: i32, sz: i32) {
         w: cell,
         h: cell,
         radius: r,
-        fill: Some(BORDER_STRONG),
+        fill: Some(pal.border_strong),
         stroke: None,
     });
 }
@@ -57,6 +55,7 @@ pub(super) fn draw_brand_mark(ops: &mut Vec<DrawOp>, x: i32, y: i32, sz: i32) {
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_line_chart(
     ops: &mut Vec<DrawOp>,
+    pal: &ThemePalette,
     x: i32,
     y: i32,
     w: i32,
@@ -78,18 +77,22 @@ pub(super) fn draw_line_chart(
         w,
         h,
         radius: 10,
-        fill: Some(BG_SURFACE),
-        stroke: Some(if is_alert { SIGNAL_RED } else { BORDER_HAIR }),
+        fill: Some(pal.bg_surface),
+        stroke: Some(if is_alert {
+            pal.signal_red
+        } else {
+            pal.border_hair
+        }),
     });
 
     push_text(
         ops,
         x + 18,
         y + 14,
-        160,
+        170,
         20,
         title,
-        INK_SECONDARY,
+        pal.ink_secondary,
         false,
         false,
         FontTier::Body,
@@ -97,12 +100,16 @@ pub(super) fn draw_line_chart(
     );
     push_text(
         ops,
-        x + w - 180,
+        x + w - 184,
         y + 12,
-        162,
+        166,
         24,
         current_label,
-        if is_alert { SIGNAL_RED } else { INK_PRIMARY },
+        if is_alert {
+            pal.signal_red
+        } else {
+            pal.ink_primary
+        },
         true,
         true,
         FontTier::Title,
@@ -116,7 +123,7 @@ pub(super) fn draw_line_chart(
             w - 36,
             18,
             sub_label,
-            INK_MUTED,
+            pal.ink_muted,
             false,
             false,
             FontTier::Small,
@@ -129,13 +136,12 @@ pub(super) fn draw_line_chart(
     let plot_w = (w - 36).max(40);
     let plot_h = (h - 82).max(36);
 
-    // Quiet baseline & ceiling reference lines (fewest lines possible).
     ops.push(DrawOp::Line {
         x1: plot_x,
         y1: plot_y + plot_h,
         x2: plot_x + plot_w,
         y2: plot_y + plot_h,
-        color: BORDER_HAIR,
+        color: pal.border_hair,
     });
     if let Some(th) = alert_threshold {
         let frac = (th / max_val.max(1e-6)).clamp(0.0, 1.0);
@@ -145,7 +151,7 @@ pub(super) fn draw_line_chart(
             y1: ty,
             x2: plot_x + plot_w,
             y2: ty,
-            color: BORDER_STRONG,
+            color: pal.border_strong,
         });
     }
 
@@ -187,7 +193,11 @@ pub(super) fn draw_line_chart(
     if pts.len() >= 2 {
         ops.push(DrawOp::Polyline {
             points: pts.clone(),
-            color: if is_alert { SIGNAL_RED } else { INK_PRIMARY },
+            color: if is_alert {
+                pal.signal_red
+            } else {
+                pal.ink_primary
+            },
             width: 2,
         });
     }
@@ -207,7 +217,7 @@ pub(super) fn draw_line_chart(
             y: py - sq / 2,
             w: sq,
             h: sq,
-            color: if hot { SIGNAL_RED } else { INK_PRIMARY },
+            color: if hot { pal.signal_red } else { pal.ink_primary },
         });
     }
 }
@@ -215,6 +225,7 @@ pub(super) fn draw_line_chart(
 /// Draws a clean horizontal proportional ruler with a single threshold tick (for Diagnostics).
 pub(super) fn draw_budget_ruler(
     ops: &mut Vec<DrawOp>,
+    pal: &ThemePalette,
     x: i32,
     y: i32,
     w: i32,
@@ -232,7 +243,7 @@ pub(super) fn draw_budget_ruler(
         w,
         h: 8,
         radius: 4,
-        fill: Some(BORDER_HAIR),
+        fill: Some(pal.border_hair),
         stroke: None,
     });
     if fill_w > 0 {
@@ -242,7 +253,11 @@ pub(super) fn draw_budget_ruler(
             w: fill_w.max(6).min(w),
             h: 8,
             radius: 4,
-            fill: Some(if over { SIGNAL_RED } else { INK_PRIMARY }),
+            fill: Some(if over {
+                pal.signal_red
+            } else {
+                pal.ink_primary
+            }),
             stroke: None,
         });
     }
@@ -251,7 +266,7 @@ pub(super) fn draw_budget_ruler(
         y1: y,
         x2: budget_x,
         y2: y + 16,
-        color: BORDER_STRONG,
+        color: pal.border_strong,
     });
 }
 

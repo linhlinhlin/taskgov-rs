@@ -2,7 +2,7 @@
 
 use std::path::PathBuf;
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{Args, Parser, Subcommand, ValueEnum};
 use taskgov_policy::ConfigFormat;
 use taskgov_sys::{
     EcoQosState, PowerSchemeGuid, PriorityClass, DEFAULT_FG_RELAY_PIPE_NAME, DEFAULT_PIPE_NAME,
@@ -118,6 +118,18 @@ pub enum CliGuiView {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliTheme {
+    Dark,
+    Light,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
+pub enum CliLocale {
+    Vi,
+    En,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, ValueEnum)]
 pub enum BenchSuite {
     All,
     Saturation,
@@ -217,23 +229,148 @@ pub enum ServiceCommands {
     },
 }
 
+#[derive(Debug, Args)]
+pub struct ListArgs {
+    #[arg(long)]
+    pub tree: bool,
+    #[arg(long)]
+    pub group: bool,
+    #[arg(long, value_enum, default_value_t = SortBy::Cpu)]
+    pub sort: SortBy,
+    #[arg(long, default_value_t = 30)]
+    pub top: usize,
+    #[arg(long, default_value_t = 350)]
+    pub sample_ms: u64,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct GovernArgs {
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    #[arg(long, conflicts_with = "enforce")]
+    pub dry_run: bool,
+    #[arg(long, conflicts_with = "dry_run")]
+    pub enforce: bool,
+    #[arg(long)]
+    pub interval_ms: Option<u64>,
+    #[arg(long, default_value_t = 0)]
+    pub count: usize,
+    #[arg(long)]
+    pub no_gpu: bool,
+    #[arg(long)]
+    pub json: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct TuiCliArgs {
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    #[arg(long)]
+    pub enforce: bool,
+    #[arg(long, default_value_t = 1000)]
+    pub interval_ms: u64,
+    #[arg(long)]
+    pub no_gpu: bool,
+    /// Local Named Pipe endpoint of a running `wtm service` daemon
+    #[arg(long, default_value = DEFAULT_PIPE_NAME)]
+    pub pipe: String,
+    /// Force standalone local telemetry/governor loop instead of attaching to Service IPC
+    #[arg(long)]
+    pub standalone: bool,
+    /// Render N live ticks into an offscreen TestBackend without requiring a TTY (for soak KPI tests)
+    #[arg(long, default_value_t = 0)]
+    pub headless_ticks: usize,
+}
+
+#[derive(Debug, Args)]
+pub struct GuiCliArgs {
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    #[arg(long)]
+    pub enforce: bool,
+    #[arg(long, default_value_t = 1000)]
+    pub interval_ms: u64,
+    #[arg(long)]
+    pub no_gpu: bool,
+    /// Local Named Pipe endpoint of a running `wtm service` daemon
+    #[arg(long, default_value = DEFAULT_PIPE_NAME)]
+    pub pipe: String,
+    /// Force standalone local telemetry/governor loop instead of attaching to Service IPC
+    #[arg(long)]
+    pub standalone: bool,
+    /// Render N live offscreen Win32 GDI frames without showing a window (for automated soak KPI)
+    #[arg(long, default_value_t = 0)]
+    pub headless_ticks: usize,
+    /// Optional path to save a pixel-exact 24-bit BMP snapshot of the rendered Win32 GDI frame
+    #[arg(long)]
+    pub screenshot: Option<PathBuf>,
+    /// Show the 2-step first-run Welcome & Setup onboarding sheet on launch
+    #[arg(long)]
+    pub welcome: bool,
+    /// Initial desktop navigation view (`processes`, `performance`, `activity`, `diagnostics`)
+    #[arg(long, value_enum, default_value_t = CliGuiView::Processes)]
+    pub view: CliGuiView,
+    /// Optional UI theme override (`dark` or `light`; defaults to saved preference or OS theme)
+    #[arg(long, value_enum)]
+    pub theme: Option<CliTheme>,
+    /// Optional UI language override (`vi` or `en`; defaults to saved preference or OS locale)
+    #[arg(long, value_enum)]
+    pub lang: Option<CliLocale>,
+}
+
+#[derive(Debug, Args)]
+pub struct WebCliArgs {
+    /// Loopback bind address (`127.0.0.1:<port>` or `[::1]:<port>` only)
+    #[arg(long, default_value = "127.0.0.1:7842")]
+    pub bind: String,
+    #[arg(long)]
+    pub config: Option<PathBuf>,
+    #[arg(long)]
+    pub enforce: bool,
+    #[arg(long)]
+    pub no_gpu: bool,
+    /// Local Named Pipe endpoint of a running `wtm service` daemon
+    #[arg(long, default_value = DEFAULT_PIPE_NAME)]
+    pub pipe: String,
+    /// Force standalone local telemetry/governor loop instead of attaching to Service IPC
+    #[arg(long)]
+    pub standalone: bool,
+    /// Stop automatically after handling N HTTP requests (0 = run indefinitely; for automated QA)
+    #[arg(long, default_value_t = 0)]
+    pub max_requests: usize,
+    /// Print the first-run Welcome onboarding URL (`/?welcome=1`)
+    #[arg(long)]
+    pub welcome: bool,
+}
+
+#[derive(Debug, Args)]
+pub struct BenchCliArgs {
+    #[arg(long, value_enum, default_value_t = BenchSuite::All)]
+    pub suite: BenchSuite,
+    #[arg(long, default_value_t = 16)]
+    pub threads: usize,
+    #[arg(long, default_value_t = 5)]
+    pub duration_secs: u64,
+    /// Number of AB/BA counterbalanced repeat pairs (1 = 2 runs/strategy, 2 = 4 runs/strategy)
+    #[arg(long, default_value_t = 1)]
+    pub repeats: usize,
+    /// High-resolution dispatch probe interval in milliseconds (default: 5ms)
+    #[arg(long, default_value_t = 5)]
+    pub probe_interval_ms: u64,
+    /// Emit structured JSON benchmark report to stdout
+    #[arg(long)]
+    pub json: bool,
+    /// Optional path to write the full JSON benchmark artifact
+    #[arg(long)]
+    pub out: Option<PathBuf>,
+}
+
 #[derive(Debug, Subcommand)]
 pub enum Commands {
     /// List running processes (flat, parent-child tree, or app-grouped)
-    List {
-        #[arg(long)]
-        tree: bool,
-        #[arg(long)]
-        group: bool,
-        #[arg(long, value_enum, default_value_t = SortBy::Cpu)]
-        sort: SortBy,
-        #[arg(long, default_value_t = 30)]
-        top: usize,
-        #[arg(long, default_value_t = 350)]
-        sample_ms: u64,
-        #[arg(long)]
-        json: bool,
-    },
+    List(Box<ListArgs>),
 
     /// Deep-inspect a single process (threads, handles, wait-chain)
     Inspect {
@@ -293,22 +430,7 @@ pub enum Commands {
     },
 
     /// Run the proactive closed-loop Resource Governor (safe Dry-Run by default; pass --enforce)
-    Govern {
-        #[arg(long)]
-        config: Option<PathBuf>,
-        #[arg(long, conflicts_with = "enforce")]
-        dry_run: bool,
-        #[arg(long, conflicts_with = "dry_run")]
-        enforce: bool,
-        #[arg(long)]
-        interval_ms: Option<u64>,
-        #[arg(long, default_value_t = 0)]
-        count: usize,
-        #[arg(long)]
-        no_gpu: bool,
-        #[arg(long)]
-        json: bool,
-    },
+    Govern(Box<GovernArgs>),
 
     /// Set or query Win32 PriorityClass on a target PID
     Priority {
@@ -343,80 +465,13 @@ pub enum Commands {
     },
 
     /// Launch the interactive 4-tab live TUI dashboard (auto-attaches to Service IPC when running)
-    Tui {
-        #[arg(long)]
-        config: Option<PathBuf>,
-        #[arg(long)]
-        enforce: bool,
-        #[arg(long, default_value_t = 1000)]
-        interval_ms: u64,
-        #[arg(long)]
-        no_gpu: bool,
-        /// Local Named Pipe endpoint of a running `wtm service` daemon
-        #[arg(long, default_value = DEFAULT_PIPE_NAME)]
-        pipe: String,
-        /// Force standalone local telemetry/governor loop instead of attaching to Service IPC
-        #[arg(long)]
-        standalone: bool,
-        /// Render N live ticks into an offscreen TestBackend without requiring a TTY (for soak KPI tests)
-        #[arg(long, default_value_t = 0)]
-        headless_ticks: usize,
-    },
+    Tui(Box<TuiCliArgs>),
 
     /// Launch the ultra-lightweight native Win32 GDI desktop dashboard (5-dim live charts, thin-client IPC)
-    Gui {
-        #[arg(long)]
-        config: Option<PathBuf>,
-        #[arg(long)]
-        enforce: bool,
-        #[arg(long, default_value_t = 1000)]
-        interval_ms: u64,
-        #[arg(long)]
-        no_gpu: bool,
-        /// Local Named Pipe endpoint of a running `wtm service` daemon
-        #[arg(long, default_value = DEFAULT_PIPE_NAME)]
-        pipe: String,
-        /// Force standalone local telemetry/governor loop instead of attaching to Service IPC
-        #[arg(long)]
-        standalone: bool,
-        /// Render N live offscreen Win32 GDI frames without showing a window (for automated soak KPI)
-        #[arg(long, default_value_t = 0)]
-        headless_ticks: usize,
-        /// Optional path to save a pixel-exact 24-bit BMP snapshot of the rendered Win32 GDI frame
-        #[arg(long)]
-        screenshot: Option<PathBuf>,
-        /// Show the 2-step first-run Welcome & Setup onboarding sheet on launch
-        #[arg(long)]
-        welcome: bool,
-        /// Initial desktop navigation view (`processes`, `performance`, `activity`, `diagnostics`)
-        #[arg(long, value_enum, default_value_t = CliGuiView::Processes)]
-        view: CliGuiView,
-    },
+    Gui(Box<GuiCliArgs>),
 
     /// Launch the zero-dependency loopback Web Dashboard (127.0.0.1 only, thin-client IPC or standalone)
-    Web {
-        /// Loopback bind address (`127.0.0.1:<port>` or `[::1]:<port>` only)
-        #[arg(long, default_value = "127.0.0.1:7842")]
-        bind: String,
-        #[arg(long)]
-        config: Option<PathBuf>,
-        #[arg(long)]
-        enforce: bool,
-        #[arg(long)]
-        no_gpu: bool,
-        /// Local Named Pipe endpoint of a running `wtm service` daemon
-        #[arg(long, default_value = DEFAULT_PIPE_NAME)]
-        pipe: String,
-        /// Force standalone local telemetry/governor loop instead of attaching to Service IPC
-        #[arg(long)]
-        standalone: bool,
-        /// Stop automatically after handling N HTTP requests (0 = run indefinitely; for automated QA)
-        #[arg(long, default_value_t = 0)]
-        max_requests: usize,
-        /// Print the first-run Welcome onboarding URL (`/?welcome=1`)
-        #[arg(long)]
-        welcome: bool,
-    },
+    Web(Box<WebCliArgs>),
 
     /// Uninstall TaskGov from the current user profile (removes service task, shortcuts, PATH, and Add/Remove entry)
     Uninstall {
@@ -440,26 +495,7 @@ pub enum Commands {
     },
 
     /// Run AB/BA counterbalanced quantitative benchmarks (saturation, priority-inversion, refault, kpi, mixed)
-    Bench {
-        #[arg(long, value_enum, default_value_t = BenchSuite::All)]
-        suite: BenchSuite,
-        #[arg(long, default_value_t = 16)]
-        threads: usize,
-        #[arg(long, default_value_t = 5)]
-        duration_secs: u64,
-        /// Number of AB/BA counterbalanced repeat pairs (1 = 2 runs/strategy, 2 = 4 runs/strategy)
-        #[arg(long, default_value_t = 1)]
-        repeats: usize,
-        /// High-resolution dispatch probe interval in milliseconds (default: 5ms)
-        #[arg(long, default_value_t = 5)]
-        probe_interval_ms: u64,
-        /// Emit structured JSON benchmark report to stdout
-        #[arg(long)]
-        json: bool,
-        /// Optional path to write the full JSON benchmark artifact
-        #[arg(long)]
-        out: Option<PathBuf>,
-    },
+    Bench(Box<BenchCliArgs>),
 
     #[command(name = "__stress-worker", hide = true)]
     StressWorker {

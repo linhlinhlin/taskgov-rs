@@ -14,6 +14,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+use crate::i18n::{strings, SetupLocale};
 use crate::ps_helpers::{
     atomic_swap_file, derive_checksums_url, lookup_sha256_in_sums, normalize_dir_path,
     quote_win32_arg, run_hidden_ps_env, sha256_file_hex, url_filename, validate_https_url,
@@ -174,6 +175,8 @@ pub struct SetupArgs {
     pub supervise: bool,
     pub launch_gui: bool,
     pub welcome: bool,
+    pub lang_override: Option<SetupLocale>,
+    pub theme_override: Option<bool>,
 }
 
 impl SetupArgs {
@@ -192,6 +195,8 @@ impl SetupArgs {
             supervise: false,
             launch_gui: false,
             welcome: false,
+            lang_override: None,
+            theme_override: None,
         };
         let mut args = std::env::args().skip(1);
         while let Some(arg) = args.next() {
@@ -235,6 +240,20 @@ impl SetupArgs {
                 "--screenshot" => {
                     if let Some(v) = args.next() {
                         out.screenshot = Some(PathBuf::from(v));
+                    }
+                }
+                "--lang" => {
+                    if let Some(v) = args.next() {
+                        out.lang_override = SetupLocale::parse(&v);
+                    }
+                }
+                "--theme" => {
+                    if let Some(v) = args.next() {
+                        out.theme_override = match v.trim().to_ascii_lowercase().as_str() {
+                            "light" => Some(true),
+                            "dark" => Some(false),
+                            _ => None,
+                        };
                     }
                 }
                 _ => {}
@@ -403,9 +422,10 @@ pub(crate) fn update_ui(
     }
 }
 
-fn set_error(state: &Arc<Mutex<UiProgress>>, msg: &str) {
+fn set_error(state: &Arc<Mutex<UiProgress>>, locale: SetupLocale, msg: &str) {
+    let t = strings(locale);
     if let Ok(mut guard) = state.lock() {
-        guard.title = "Installation could not complete".to_string();
+        guard.title = t.error_title.to_string();
         guard.subtitle = msg.to_string();
         guard.target_percent = Some(0);
         guard.failed = true;
@@ -466,57 +486,26 @@ pub(crate) fn build_uninstall_command(
 
 pub fn run_install_pipeline(
     args: SetupArgs,
+    locale: SetupLocale,
     state: Arc<Mutex<UiProgress>>,
     cancel: Arc<AtomicBool>,
 ) {
+    let t = strings(locale);
     if args.preview_error {
-        update_ui(
-            &state,
-            "Starting background service…",
-            "Connecting to local IPC pipe",
-            Some(84),
-        );
+        update_ui(&state, t.starting_title, t.starting_sub, Some(84));
         std::thread::sleep(Duration::from_millis(500));
-        set_error(
-            &state,
-            "Background service did not respond. Check %LOCALAPPDATA%\\TaskGov\\logs\\setup.log.",
-        );
+        set_error(&state, locale, t.error_pipe_sub);
         return;
     }
 
     if args.preview_only {
         let stages: &[(&str, &str, Option<u8>, u64)] = &[
-            (
-                "Preparing TaskGov…",
-                "Zero configuration required",
-                None,
-                900,
-            ),
-            (
-                "Downloading TaskGov…",
-                "Fetching latest Windows release",
-                Some(22),
-                550,
-            ),
-            (
-                "Downloading TaskGov…",
-                "Verifying SHA-256 checksum",
-                Some(52),
-                650,
-            ),
-            (
-                "Installing TaskGov…",
-                "Configuring background service and shortcuts",
-                Some(78),
-                750,
-            ),
-            (
-                "Starting TaskGov…",
-                "Waiting for background service",
-                Some(94),
-                650,
-            ),
-            ("Ready", "Launching TaskGov", Some(100), 900),
+            (t.preparing_title, t.zero_config_sub, None, 900),
+            (t.downloading_title, t.downloading_sub, Some(22), 550),
+            (t.downloading_title, t.verifying_sha_sub, Some(52), 650),
+            (t.installing_title, t.configuring_sub, Some(78), 750),
+            (t.starting_title, t.starting_sub, Some(94), 650),
+            (t.ready_title, t.ready_sub, Some(100), 900),
         ];
         for (title, sub, pct, wait_ms) in stages {
             if cancel.load(Ordering::Relaxed) {
@@ -531,17 +520,17 @@ pub fn run_install_pipeline(
         return;
     }
 
-    if let Err(err) = execute_silent_install(&args, &state, &cancel) {
+    if let Err(err) = execute_silent_install(&args, locale, &state, &cancel) {
         if let Ok(root) = resolve_install_root(args.install_dir.as_ref()) {
             append_setup_log(&root.join("logs"), &format!("INSTALL_ERROR: {err}"));
         }
-        set_error(&state, &err);
+        set_error(&state, locale, &err);
         return;
     }
 
     if let Ok(mut guard) = state.lock() {
-        guard.title = "Ready".to_string();
-        guard.subtitle = "Opening TaskGov".to_string();
+        guard.title = t.ready_title.to_string();
+        guard.subtitle = t.ready_sub.to_string();
         guard.target_percent = Some(100);
         guard.finished = true;
     }
@@ -549,9 +538,11 @@ pub fn run_install_pipeline(
 
 fn execute_silent_install(
     args: &SetupArgs,
+    locale: SetupLocale,
     state: &Arc<Mutex<UiProgress>>,
     cancel: &Arc<AtomicBool>,
 ) -> Result<(), String> {
+    let t = strings(locale);
     validate_local_pipe_name(&args.pipe_name)?;
     let install_root = resolve_install_root(args.install_dir.as_ref())?;
     let bin_dir = install_root.join("bin");
@@ -566,12 +557,7 @@ fn execute_silent_install(
     append_setup_log(&log_dir, "=== TaskGovSetup start ===");
 
     // Step 1: Gracefully ask running service to stop (runs ServiceRestoreGuard!), then clean locks
-    update_ui(
-        state,
-        "Preparing TaskGov…",
-        "Stopping existing background service cleanly",
-        None,
-    );
+    update_ui(state, t.preparing_title, t.stopping_sub, None);
     if send_pipe_stop(&args.pipe_name, 1_500) {
         std::thread::sleep(Duration::from_millis(450));
     }
@@ -593,12 +579,7 @@ fn execute_silent_install(
     let local_source = args.local_bin.clone().or_else(find_adjacent_wtm);
 
     if let Some(src) = local_source {
-        update_ui(
-            state,
-            "Installing TaskGov…",
-            "Verifying local binary",
-            Some(50),
-        );
+        update_ui(state, t.installing_title, t.verifying_local_sub, Some(50));
         fs::copy(&src, &tmp_wtm)
             .map_err(|e| format!("Could not copy binary from {}: {e}", src.display()))?;
         if let Some(ref want) = args.expected_sha256 {
@@ -612,12 +593,7 @@ fn execute_silent_install(
         validate_https_url(&args.download_url)?;
         let expected_hash = resolve_expected_remote_sha256(args, &bin_dir, &log_dir)?;
 
-        update_ui(
-            state,
-            "Downloading TaskGov…",
-            "Fetching latest verified Windows release",
-            Some(14),
-        );
+        update_ui(state, t.downloading_title, t.downloading_sub, Some(14));
         let prog_file = bin_dir.join("setup.progress");
         let _ = fs::remove_file(&prog_file);
 
@@ -625,17 +601,14 @@ fn execute_silent_install(
         let poller_path = prog_file.clone();
         let stop_flag = Arc::new(AtomicBool::new(false));
         let stop_clone = Arc::clone(&stop_flag);
+        let dl_title = t.downloading_title;
+        let dl_sub = t.downloading_sub;
         let poller = std::thread::spawn(move || {
             while !stop_clone.load(Ordering::Relaxed) {
                 if let Ok(raw) = fs::read_to_string(&poller_path) {
                     if let Ok(dl_pct) = raw.trim().parse::<u8>() {
                         let mapped = 14 + (u16::from(dl_pct.min(100)) * 46 / 100) as u8;
-                        update_ui(
-                            &poller_state,
-                            "Downloading TaskGov…",
-                            "Fetching latest verified Windows release",
-                            Some(mapped),
-                        );
+                        update_ui(&poller_state, dl_title, dl_sub, Some(mapped));
                     }
                 }
                 std::thread::sleep(Duration::from_millis(120));
@@ -662,12 +635,7 @@ fn execute_silent_install(
             return Err("Could not download TaskGov. Check your internet connection.".to_string());
         }
 
-        update_ui(
-            state,
-            "Installing TaskGov…",
-            "Verifying SHA-256 digest",
-            Some(64),
-        );
+        update_ui(state, t.installing_title, t.verifying_sha_sub, Some(64));
         let actual_hash = sha256_file_hex(&tmp_wtm)?;
         if actual_hash != expected_hash {
             let _ = fs::remove_file(&tmp_wtm);
@@ -711,12 +679,7 @@ fn execute_silent_install(
     }
 
     // Step 3: Register User PATH, Logon Scheduled Task, Desktop/Start Menu shortcuts & Installed Apps
-    update_ui(
-        state,
-        "Installing TaskGov…",
-        "Configuring background service and shortcuts",
-        Some(78),
-    );
+    update_ui(state, t.installing_title, t.configuring_sub, Some(78));
     let svc_args = build_service_task_arguments(&install_root, &args.pipe_name);
     let gui_args = build_gui_shortcut_arguments(&install_root, &args.pipe_name);
     let uninst_cmd = build_uninstall_command(&dst_wtm, &install_root, &args.pipe_name);
@@ -743,12 +706,7 @@ fn execute_silent_install(
     broadcast_environment_change();
 
     // Step 4: Bounded Win32 OVERLAPPED Named Pipe readiness probe
-    update_ui(
-        state,
-        "Starting TaskGov…",
-        "Waiting for background service",
-        Some(92),
-    );
+    update_ui(state, t.starting_title, t.starting_sub, Some(92));
     let mut ready = false;
     for _ in 0..35 {
         if probe_service_pipe_ping(&args.pipe_name, 500) {
@@ -762,9 +720,7 @@ fn execute_silent_install(
             &log_dir,
             &format!("pipe readiness timed out on {}", args.pipe_name),
         );
-        return Err(
-            "Background service did not answer on local IPC pipe. Check setup.log.".to_string(),
-        );
+        return Err(t.error_pipe_sub.to_string());
     }
 
     append_setup_log(&log_dir, "=== TaskGovSetup complete ===");

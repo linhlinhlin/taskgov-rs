@@ -48,6 +48,9 @@ pub(crate) struct DaemonSharedState {
     pub(crate) history: Vec<SystemTelemetrySample>,
     pub(crate) recent_decisions: Vec<GovernorDecision>,
     pub(crate) decision_capacity: usize,
+    /// Cached serialized `"tui_state"` JSON frame keyed by `(tick_count, dry_run)` so overlapping
+    /// thin-client polls (`wtm gui`, `wtm tui`, `wtm web`) incur zero cloning and zero re-encoding.
+    pub(crate) cached_tui_frame: Option<(u64, bool, Vec<u8>)>,
 }
 
 /// Dispatches `wtm service <run|status|query|relay|install|uninstall>`.
@@ -239,6 +242,7 @@ pub fn run_daemon_loop(
         history: Vec::with_capacity(SERVICE_HISTORY_CAP),
         recent_decisions: Vec::new(),
         decision_capacity: SERVICE_DECISION_CAP,
+        cached_tui_frame: None,
     }));
     let wake_signal = Arc::new((Mutex::new(0u64), Condvar::new()));
 
@@ -297,6 +301,7 @@ pub fn run_daemon_loop(
         if let Ok(mut guard) = gov_shared.lock() {
             guard.latest_snapshot = Some(warmup);
             guard.history = initial_history;
+            guard.cached_tui_frame = None;
         }
         // Construct RAII-guarded GovernorRuntime BEFORE signaling readiness (`M14`, `B7`).
         let mut runtime_guard =
@@ -346,6 +351,7 @@ pub fn run_daemon_loop(
                     runtime.set_dry_run(next_dry);
                     guard.dry_run = next_dry;
                     guard.config.dry_run = next_dry;
+                    guard.cached_tui_frame = None;
                 }
                 if guard.pending_restore_all {
                     guard.pending_restore_all = false;
@@ -405,6 +411,7 @@ pub fn run_daemon_loop(
                     guard.latest_snapshot = Some(snap);
                     guard.history = hist;
                     guard.recent_decisions = recent;
+                    guard.cached_tui_frame = None;
                 }
             }
         }

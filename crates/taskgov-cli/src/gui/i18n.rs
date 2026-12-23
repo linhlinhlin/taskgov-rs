@@ -1,0 +1,476 @@
+//! First-class bilingual Vietnamese / English (`vi` / `en`) localization table for `wtm gui`
+//! (`#![forbid(unsafe_code)]`).
+//!
+//! Uses natural, idiomatic Vietnamese alongside crisp sentence-case English and verifies full
+//! dictionary completeness in unit tests.
+
+use taskgov_policy::{DecisionOutcome, GovernorAction};
+
+use super::theme::GuiView;
+use crate::format::fmt_mib;
+
+/// Supported interface language.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Locale {
+    Vi,
+    En,
+}
+
+impl Locale {
+    pub const fn toggle(self) -> Self {
+        match self {
+            Self::Vi => Self::En,
+            Self::En => Self::Vi,
+        }
+    }
+
+    pub const fn code(self) -> &'static str {
+        match self {
+            Self::Vi => "vi",
+            Self::En => "en",
+        }
+    }
+
+    pub const fn switch_label(self) -> &'static str {
+        match self {
+            Self::Vi => "VI",
+            Self::En => "EN",
+        }
+    }
+
+    pub fn parse(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "vi" | "vn" | "vietnamese" => Some(Self::Vi),
+            "en" | "english" => Some(Self::En),
+            _ => None,
+        }
+    }
+}
+
+/// Complete localized UI copy for `wtm gui`.
+#[derive(Debug, Clone, Copy)]
+pub struct UiStrings {
+    pub nav_processes: &'static str,
+    pub nav_performance: &'static str,
+    pub nav_activity: &'static str,
+    pub nav_diagnostics: &'static str,
+    pub conn_service: &'static str,
+    pub conn_disconnected: &'static str,
+    pub conn_standalone: &'static str,
+    pub welcome_guide: &'static str,
+    pub theme_light_short: &'static str,
+    pub theme_dark_short: &'static str,
+    pub active_window_prefix: &'static str,
+    pub enable_protection: &'static str,
+    pub pause_protection: &'static str,
+    pub pause: &'static str,
+    pub resume: &'static str,
+    pub restore_defaults: &'static str,
+    pub toast_protection_paused: &'static str,
+    pub toast_protection_enabled: &'static str,
+    pub toast_sampling_paused: &'static str,
+    pub toast_restored_defaults: &'static str,
+    pub metric_cpu: &'static str,
+    pub metric_memory: &'static str,
+    pub metric_gpu: &'static str,
+    pub metric_response: &'static str,
+    pub metric_disk: &'static str,
+    pub metric_network: &'static str,
+    pub unavailable: &'static str,
+    pub col_process: &'static str,
+    pub col_pid: &'static str,
+    pub col_cpu: &'static str,
+    pub col_memory: &'static str,
+    pub col_disk: &'static str,
+    pub col_status: &'static str,
+    pub badge_high_load: &'static str,
+    pub badge_active: &'static str,
+    pub show_all_prefix: &'static str,
+    pub protected_process: &'static str,
+    pub close: &'static str,
+    pub no_gpu_counter: &'static str,
+    pub read_lbl: &'static str,
+    pub write_lbl: &'static str,
+    pub download_lbl: &'static str,
+    pub upload_lbl: &'static str,
+    pub activity_empty_title: &'static str,
+    pub activity_empty_desc: &'static str,
+    pub outcome_applied: &'static str,
+    pub outcome_preview: &'static str,
+    pub outcome_failed: &'static str,
+    pub outcome_skipped: &'static str,
+    pub system_lbl: &'static str,
+    pub diag_gate_title: &'static str,
+    pub diag_conn: &'static str,
+    pub diag_conn_ipc: &'static str,
+    pub diag_conn_standalone: &'static str,
+    pub diag_svc_overhead: &'static str,
+    pub diag_gui_footprint: &'static str,
+    pub diag_restrained: &'static str,
+    pub diag_cores: &'static str,
+    pub welcome_title_1: &'static str,
+    pub welcome_desc_1a: &'static str,
+    pub welcome_desc_1b: &'static str,
+    pub fact_processor: &'static str,
+    pub fact_memory: &'static str,
+    pub fact_engine: &'static str,
+    pub fact_svc_connected: &'static str,
+    pub fact_standalone_ready: &'static str,
+    pub welcome_title_2: &'static str,
+    pub welcome_desc_2: &'static str,
+    pub setup_prot_title: &'static str,
+    pub setup_prot_desc: &'static str,
+    pub mode_protect: &'static str,
+    pub mode_observe: &'static str,
+    pub setup_svc_title: &'static str,
+    pub setup_svc_connected: &'static str,
+    pub setup_svc_standalone: &'static str,
+    pub chip_svc_active: &'static str,
+    pub chip_standalone: &'static str,
+    pub skip: &'static str,
+    pub continue_btn: &'static str,
+    pub back_btn: &'static str,
+    pub open_taskgov: &'static str,
+}
+
+const VI: UiStrings = UiStrings {
+    nav_processes: "Tiến trình",
+    nav_performance: "Hiệu năng",
+    nav_activity: "Hoạt động",
+    nav_diagnostics: "Chẩn đoán",
+    conn_service: "Dịch vụ nền đang chạy",
+    conn_disconnected: "Mất kết nối dịch vụ",
+    conn_standalone: "Chế độ độc lập",
+    welcome_guide: "Hướng dẫn nhanh",
+    theme_light_short: "Sáng",
+    theme_dark_short: "Tối",
+    active_window_prefix: "Cửa sổ đang dùng:",
+    enable_protection: "Bật bảo vệ",
+    pause_protection: "Tạm tắt bảo vệ",
+    pause: "Tạm dừng",
+    resume: "Tiếp tục",
+    restore_defaults: "Khôi phục mặc định",
+    toast_protection_paused: "Đã tạm dừng bảo vệ (chỉ quan sát)",
+    toast_protection_enabled: "Đã bật bảo vệ tự động cho ứng dụng đang dùng",
+    toast_sampling_paused: "Đã tạm dừng cập nhật trực tiếp",
+    toast_restored_defaults: "Đã khôi phục ưu tiên mặc định",
+    metric_cpu: "CPU",
+    metric_memory: "Bộ nhớ",
+    metric_gpu: "GPU",
+    metric_response: "Độ trễ phản hồi",
+    metric_disk: "Ổ đĩa",
+    metric_network: "Mạng",
+    unavailable: "Không có",
+    col_process: "Tiến trình",
+    col_pid: "PID",
+    col_cpu: "CPU",
+    col_memory: "Bộ nhớ",
+    col_disk: "Ổ đĩa",
+    col_status: "Trạng thái",
+    badge_high_load: "Tải cao",
+    badge_active: "Đang dùng",
+    show_all_prefix: "Xem tất cả",
+    protected_process: "Tiến trình hệ thống hoặc được bảo vệ",
+    close: "Đóng",
+    no_gpu_counter: "Chưa phát hiện bộ đếm GPU",
+    read_lbl: "Đọc",
+    write_lbl: "Ghi",
+    download_lbl: "Tải xuống",
+    upload_lbl: "Tải lên",
+    activity_empty_title: "Chưa có tác động bảo vệ nào được ghi nhận",
+    activity_empty_desc: "Tải hệ thống đang nằm gọn trong ngưỡng độ trễ mục tiêu.",
+    outcome_applied: "Đã áp dụng",
+    outcome_preview: "Xem trước",
+    outcome_failed: "Thất bại",
+    outcome_skipped: "Bỏ qua",
+    system_lbl: "Hệ thống",
+    diag_gate_title: "Cổng độ trễ Conformal",
+    diag_conn: "Kết nối",
+    diag_conn_ipc: "Client mỏng qua Named Pipe IPC",
+    diag_conn_standalone: "Bộ thu thập cục bộ độc lập",
+    diag_svc_overhead: "Tải dịch vụ nền",
+    diag_gui_footprint: "Tài nguyên giao diện",
+    diag_restrained: "Tiến trình đang điều tiết",
+    diag_cores: "Luồng xử lý",
+    welcome_title_1: "Chào mừng đến với TaskGov",
+    welcome_desc_1a: "Giữ cửa sổ bạn đang làm việc luôn mượt mà khi tác vụ nền như biên dịch,",
+    welcome_desc_1b: "xuất video hay cập nhật chiếm trọn CPU — tự động khôi phục khi thoát.",
+    fact_processor: "Bộ xử lý",
+    fact_memory: "Bộ nhớ",
+    fact_engine: "Động cơ",
+    fact_svc_connected: "Dịch vụ đã kết nối",
+    fact_standalone_ready: "Sẵn sàng (độc lập)",
+    welcome_title_2: "Chọn cách TaskGov hoạt động",
+    welcome_desc_2: "Bạn có thể chuyển chế độ hoặc khôi phục mặc định bất cứ lúc nào.",
+    setup_prot_title: "Bảo vệ tiến trình nền",
+    setup_prot_desc: "Tự động hạ ưu tiên tác vụ nền nặng khi ứng dụng đang mở cần CPU.",
+    mode_protect: "Đang bảo vệ",
+    mode_observe: "Chỉ quan sát",
+    setup_svc_title: "Dịch vụ chạy nền 24/7",
+    setup_svc_connected: "Đã kết nối với dịch vụ nền cục bộ.",
+    setup_svc_standalone: "Đang chạy trực tiếp trong cửa sổ này.",
+    chip_svc_active: "Đang hoạt động",
+    chip_standalone: "Độc lập",
+    skip: "Bỏ qua",
+    continue_btn: "Tiếp tục",
+    back_btn: "Quay lại",
+    open_taskgov: "Mở TaskGov",
+};
+
+const EN: UiStrings = UiStrings {
+    nav_processes: "Processes",
+    nav_performance: "Performance",
+    nav_activity: "Activity",
+    nav_diagnostics: "Diagnostics",
+    conn_service: "Background service",
+    conn_disconnected: "Service disconnected",
+    conn_standalone: "Standalone mode",
+    welcome_guide: "Welcome guide",
+    theme_light_short: "Light",
+    theme_dark_short: "Dark",
+    active_window_prefix: "Active window:",
+    enable_protection: "Enable protection",
+    pause_protection: "Pause protection",
+    pause: "Pause",
+    resume: "Resume",
+    restore_defaults: "Restore defaults",
+    toast_protection_paused: "Protection paused (observe only)",
+    toast_protection_enabled: "Background protection enabled",
+    toast_sampling_paused: "Live sampling paused",
+    toast_restored_defaults: "Restored default priorities",
+    metric_cpu: "CPU",
+    metric_memory: "Memory",
+    metric_gpu: "GPU",
+    metric_response: "Response time",
+    metric_disk: "Disk",
+    metric_network: "Network",
+    unavailable: "Unavailable",
+    col_process: "Process",
+    col_pid: "PID",
+    col_cpu: "CPU",
+    col_memory: "Memory",
+    col_disk: "Disk",
+    col_status: "Status",
+    badge_high_load: "High load",
+    badge_active: "Active",
+    show_all_prefix: "Show all",
+    protected_process: "Protected or kernel process",
+    close: "Close",
+    no_gpu_counter: "No active GPU counter",
+    read_lbl: "Read",
+    write_lbl: "Write",
+    download_lbl: "Download",
+    upload_lbl: "Upload",
+    activity_empty_title: "No protection actions recorded yet",
+    activity_empty_desc: "System load is within your response-time target.",
+    outcome_applied: "Applied",
+    outcome_preview: "Preview",
+    outcome_failed: "Failed",
+    outcome_skipped: "Skipped",
+    system_lbl: "System",
+    diag_gate_title: "Conformal latency gate",
+    diag_conn: "Connection",
+    diag_conn_ipc: "Named Pipe IPC thin client",
+    diag_conn_standalone: "Standalone local collector",
+    diag_svc_overhead: "Service overhead",
+    diag_gui_footprint: "Desktop UI footprint",
+    diag_restrained: "Restrained processes",
+    diag_cores: "Processor cores",
+    welcome_title_1: "Welcome to TaskGov",
+    welcome_desc_1a: "Keeps your active window responsive when background builds, video exports,",
+    welcome_desc_1b: "or updates saturate your CPU — with automatic full restoration on exit.",
+    fact_processor: "Processor",
+    fact_memory: "Memory",
+    fact_engine: "Engine",
+    fact_svc_connected: "Service connected",
+    fact_standalone_ready: "Standalone ready",
+    welcome_title_2: "Choose how TaskGov runs",
+    welcome_desc_2: "You can switch modes or restore default priorities at any time.",
+    setup_prot_title: "Background protection",
+    setup_prot_desc: "Lower heavy background tasks when active apps need CPU.",
+    mode_protect: "Protect active apps",
+    mode_observe: "Observe only",
+    setup_svc_title: "Background service",
+    setup_svc_connected: "Connected to local background service.",
+    setup_svc_standalone: "Running locally in this window.",
+    chip_svc_active: "Service active",
+    chip_standalone: "Standalone",
+    skip: "Skip",
+    continue_btn: "Continue",
+    back_btn: "Back",
+    open_taskgov: "Open TaskGov",
+};
+
+pub const fn strings(locale: Locale) -> &'static UiStrings {
+    match locale {
+        Locale::Vi => &VI,
+        Locale::En => &EN,
+    }
+}
+
+pub const fn view_label(view: GuiView, locale: Locale) -> &'static str {
+    let s = strings(locale);
+    match view {
+        GuiView::Processes => s.nav_processes,
+        GuiView::Performance => s.nav_performance,
+        GuiView::Activity => s.nav_activity,
+        GuiView::Diagnostics => s.nav_diagnostics,
+    }
+}
+
+pub fn outcome_label(outcome: &DecisionOutcome, locale: Locale) -> &'static str {
+    let s = strings(locale);
+    match outcome {
+        DecisionOutcome::Applied => s.outcome_applied,
+        DecisionOutcome::DryRunLogged => s.outcome_preview,
+        DecisionOutcome::Failed(_) => s.outcome_failed,
+        _ => s.outcome_skipped,
+    }
+}
+
+pub fn plain_action(action: &GovernorAction, locale: Locale) -> String {
+    match (locale, action) {
+        (
+            Locale::Vi,
+            GovernorAction::RestrainProcess {
+                priority,
+                core_tier,
+                ..
+            },
+        ) => match core_tier {
+            Some(tier) => format!("Hạ ưu tiên xuống {priority:?} trên cụm lõi {tier:?}"),
+            None => format!("Hạ ưu tiên xuống {priority:?}"),
+        },
+        (Locale::Vi, GovernorAction::RestoreProcess { .. }) => {
+            "Khôi phục ưu tiên và cụm lõi ban đầu".into()
+        }
+        (
+            Locale::Vi,
+            GovernorAction::ApplyStaticRule {
+                core_tier,
+                priority,
+                ..
+            },
+        ) => match (priority, core_tier) {
+            (Some(p), Some(t)) => format!("Áp dụng quy tắc ({p:?}, lõi {t:?})"),
+            (None, Some(t)) => format!("Ghim sang cụm lõi {t:?}"),
+            (Some(p), None) => format!("Đặt ưu tiên {p:?}"),
+            (None, None) => "Áp dụng quy tắc tùy chỉnh".into(),
+        },
+        (Locale::Vi, GovernorAction::TrimWorkingSet { rss_bytes, .. }) => {
+            format!("Thu gọn bộ nhớ nhàn rỗi ({})", fmt_mib(*rss_bytes))
+        }
+        (
+            Locale::Vi,
+            GovernorAction::RefaultBackoff {
+                next_cooldown_secs, ..
+            },
+        ) => format!("Tạm hoãn thu gọn RAM {next_cooldown_secs}s để tránh lỗi trang lặp"),
+        (
+            Locale::Vi,
+            GovernorAction::ReportDeadlockCycle {
+                foreground_pid,
+                involved_pid,
+            },
+        ) => {
+            format!("Phát hiện chu trình chờ khóa giữa PID {foreground_pid} và PID {involved_pid}")
+        }
+        (Locale::Vi, GovernorAction::SwitchPowerPlan { plan_name, .. }) => {
+            format!("Chuyển gói năng lượng sang {plan_name}")
+        }
+        (Locale::Vi, GovernorAction::RestorePowerPlan { .. }) => {
+            "Khôi phục gói năng lượng ban đầu".into()
+        }
+        (
+            Locale::En,
+            GovernorAction::RestrainProcess {
+                priority,
+                core_tier,
+                ..
+            },
+        ) => match core_tier {
+            Some(tier) => format!("Lowered priority to {priority:?} on {tier:?} cores"),
+            None => format!("Lowered priority to {priority:?}"),
+        },
+        (Locale::En, GovernorAction::RestoreProcess { .. }) => {
+            "Restored original priority and cores".into()
+        }
+        (
+            Locale::En,
+            GovernorAction::ApplyStaticRule {
+                core_tier,
+                priority,
+                ..
+            },
+        ) => match (priority, core_tier) {
+            (Some(p), Some(t)) => format!("Applied rule ({p:?}, {t:?} cores)"),
+            (None, Some(t)) => format!("Placed on {t:?} cores"),
+            (Some(p), None) => format!("Set priority to {p:?}"),
+            (None, None) => "Applied custom policy rule".into(),
+        },
+        (Locale::En, GovernorAction::TrimWorkingSet { rss_bytes, .. }) => {
+            format!("Trimmed idle memory ({})", fmt_mib(*rss_bytes))
+        }
+        (
+            Locale::En,
+            GovernorAction::RefaultBackoff {
+                next_cooldown_secs, ..
+            },
+        ) => format!("Paused memory trim for {next_cooldown_secs}s to prevent refaults"),
+        (
+            Locale::En,
+            GovernorAction::ReportDeadlockCycle {
+                foreground_pid,
+                involved_pid,
+            },
+        ) => format!("Detected wait cycle between PID {foreground_pid} and PID {involved_pid}"),
+        (Locale::En, GovernorAction::SwitchPowerPlan { plan_name, .. }) => {
+            format!("Switched power plan to {plan_name}")
+        }
+        (Locale::En, GovernorAction::RestorePowerPlan { .. }) => {
+            "Restored original power plan".into()
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn bilingual_dictionaries_are_complete_and_distinct() {
+        for loc in [Locale::Vi, Locale::En] {
+            let s = strings(loc);
+            let fields = [
+                s.nav_processes,
+                s.nav_performance,
+                s.nav_activity,
+                s.nav_diagnostics,
+                s.conn_service,
+                s.conn_disconnected,
+                s.conn_standalone,
+                s.welcome_guide,
+                s.enable_protection,
+                s.pause_protection,
+                s.restore_defaults,
+                s.welcome_title_1,
+                s.welcome_title_2,
+                s.open_taskgov,
+            ];
+            for f in fields {
+                assert!(!f.trim().is_empty(), "empty i18n field for {loc:?}");
+            }
+            for v in GuiView::ALL {
+                assert!(!view_label(v, loc).is_empty());
+            }
+        }
+        assert_ne!(
+            strings(Locale::Vi).nav_processes,
+            strings(Locale::En).nav_processes
+        );
+        assert_ne!(
+            strings(Locale::Vi).enable_protection,
+            strings(Locale::En).enable_protection
+        );
+    }
+}

@@ -269,16 +269,69 @@ pub(crate) fn handle_ipc_payload(
     serde_json::to_vec(&resp).unwrap_or_default()
 }
 
+/// Zero-clone borrowing view matching [`ServiceTuiState`] wire schema exactly for fast serialization.
+#[derive(Serialize)]
+struct ServiceTuiStateRef<'a> {
+    ok: bool,
+    uptime_secs: u64,
+    tick_count: u64,
+    dry_run: bool,
+    active_restraints: usize,
+    enforced_restraints: usize,
+    topology: &'a CpuTopologySnapshot,
+    config: &'a GovernorConfig,
+    snapshot: &'a SystemSnapshot,
+    history: &'a [SystemTelemetrySample],
+    decisions: &'a [GovernorDecision],
+    decision_capacity: usize,
+}
+
 fn build_bounded_tui_state_frame(shared: &Arc<Mutex<DaemonSharedState>>) -> Vec<u8> {
-    let mut state = match shared.lock() {
+    let budget = MAX_IPC_FRAME_BYTES.saturating_sub(4_096);
+    let mut fallback_state = match shared.lock() {
         Ok(mut st) => {
             st.last_ui_poll_at = Some(Instant::now());
-            let Some(snap) = st.latest_snapshot.clone() else {
+            if let Some((cached_tick, cached_dry, ref bytes)) = st.cached_tui_frame {
+                if cached_tick == st.tick_count && cached_dry == st.dry_run {
+                    return bytes.clone();
+                }
+            }
+            let Some(ref snap) = st.latest_snapshot else {
                 return serde_json::to_vec(
                     &json!({"ok": false, "error": "no snapshot available yet"}),
                 )
                 .unwrap_or_default();
             };
+
+            debug_assert_eq!(
+                st.config.dry_run, st.dry_run,
+                "DaemonSharedState invariant: config.dry_run must mirror dry_run"
+            );
+            // Fast zero-clone serialization path: borrow directly under lock (typically < 0.2 ms)
+            // and cache the resulting bytes for all thin clients polling this tick.
+            let borrowed = ServiceTuiStateRef {
+                ok: true,
+                uptime_secs: st.started_at.elapsed().as_secs(),
+                tick_count: st.tick_count,
+                dry_run: st.dry_run,
+                active_restraints: st.active_restraints,
+                enforced_restraints: st.enforced_restraints,
+                topology: &st.topology,
+                config: &st.config,
+                snapshot: snap,
+                history: &st.history,
+                decisions: &st.recent_decisions,
+                decision_capacity: st.decision_capacity,
+            };
+            if let Ok(bytes) = serde_json::to_vec(&borrowed) {
+                if bytes.len() <= budget {
+                    st.cached_tui_frame = Some((st.tick_count, st.dry_run, bytes.clone()));
+                    return bytes;
+                }
+            }
+
+            // TigerStyle oversized-server fallback: clone only when frame exceeds IPC bound so we
+            // can sort & trim outside the lock without mutating daemon state.
             let mut cfg = st.config.clone();
             cfg.dry_run = st.dry_run;
             ServiceTuiState {
@@ -290,7 +343,7 @@ fn build_bounded_tui_state_frame(shared: &Arc<Mutex<DaemonSharedState>>) -> Vec<
                 enforced_restraints: st.enforced_restraints,
                 topology: st.topology.clone(),
                 config: cfg,
-                snapshot: snap,
+                snapshot: snap.clone(),
                 history: st.history.clone(),
                 decisions: st.recent_decisions.clone(),
                 decision_capacity: st.decision_capacity,
@@ -302,42 +355,50 @@ fn build_bounded_tui_state_frame(shared: &Arc<Mutex<DaemonSharedState>>) -> Vec<
         }
     };
 
-    // TigerStyle frame bound enforcement: guarantee the payload always fits inside
-    // `MAX_IPC_FRAME_BYTES` even on high-process-count servers by trimming gracefully.
-    let budget = MAX_IPC_FRAME_BYTES.saturating_sub(4_096);
-    if let Ok(bytes) = serde_json::to_vec(&state) {
-        if bytes.len() <= budget {
-            return bytes;
-        }
-    }
-
-    state.snapshot.processes.sort_by(|a, b| {
+    fallback_state.snapshot.processes.sort_by(|a, b| {
         b.is_foreground
             .cmp(&a.is_foreground)
             .then_with(|| b.cpu_percent.total_cmp(&a.cpu_percent))
             .then_with(|| b.working_set_bytes.cmp(&a.working_set_bytes))
     });
-    state.snapshot.processes.truncate(350);
-    if state.history.len() > 60 {
-        let drop_n = state.history.len() - 60;
-        state.history.drain(0..drop_n);
+    fallback_state.snapshot.processes.truncate(350);
+    if fallback_state.history.len() > 60 {
+        let drop_n = fallback_state.history.len() - 60;
+        fallback_state.history.drain(0..drop_n);
     }
-    state.decisions.truncate(32);
+    fallback_state.decisions.truncate(32);
 
-    match serde_json::to_vec(&state) {
-        Ok(bytes) if bytes.len() <= budget => bytes,
+    let trimmed = match serde_json::to_vec(&fallback_state) {
+        Ok(bytes) if bytes.len() <= budget => Ok(bytes),
         _ => {
-            state.snapshot.processes.truncate(150);
-            state.history.truncate(30);
-            match serde_json::to_vec(&state) {
-                Ok(bytes) if bytes.len() <= budget => bytes,
-                _ => serde_json::to_vec(&json!({
-                    "ok": false,
-                    "error": "tui_state response exceeded MAX_IPC_FRAME_BYTES bound"
-                }))
-                .unwrap_or_default(),
+            fallback_state.snapshot.processes.truncate(150);
+            if fallback_state.history.len() > 30 {
+                let drop_n = fallback_state.history.len() - 30;
+                fallback_state.history.drain(0..drop_n);
+            }
+            match serde_json::to_vec(&fallback_state) {
+                Ok(bytes) if bytes.len() <= budget => Ok(bytes),
+                _ => Err(()),
             }
         }
+    };
+
+    match trimmed {
+        Ok(bytes) => {
+            if let Ok(mut st) = shared.lock() {
+                if st.tick_count == fallback_state.tick_count
+                    && st.dry_run == fallback_state.dry_run
+                {
+                    st.cached_tui_frame = Some((st.tick_count, st.dry_run, bytes.clone()));
+                }
+            }
+            bytes
+        }
+        Err(()) => serde_json::to_vec(&json!({
+            "ok": false,
+            "error": "tui_state response exceeded MAX_IPC_FRAME_BYTES bound"
+        }))
+        .unwrap_or_default(),
     }
 }
 
@@ -531,5 +592,70 @@ pub fn request_restore_all(pipe_name: &str) -> Result<(), String> {
             .and_then(|v| v.as_str())
             .unwrap_or("restore_all rejected")
             .to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use taskgov_core::{SampleOptions, SystemCollector};
+
+    #[test]
+    fn tui_state_frame_cache_reuses_exact_bytes_and_invalidates_on_tick_or_mode() {
+        let mut collector = SystemCollector::new(8).expect("collector");
+        let snap = collector
+            .sample_with_options(SampleOptions::lightweight(false))
+            .expect("snapshot");
+        let shared = Arc::new(Mutex::new(DaemonSharedState {
+            started_at: Instant::now(),
+            tick_count: 7,
+            dry_run: true,
+            pending_dry_run_change: None,
+            pending_restore_all: false,
+            last_ui_poll_at: None,
+            relayed_foreground: None,
+            active_restraints: 0,
+            enforced_restraints: 0,
+            topology: collector.cpu_topology().clone(),
+            config: GovernorConfig::default_recommended(),
+            latest_snapshot: Some(snap),
+            history: collector.history().iter().copied().collect(),
+            recent_decisions: Vec::new(),
+            decision_capacity: 64,
+            cached_tui_frame: None,
+        }));
+
+        let f1 = build_bounded_tui_state_frame(&shared);
+        let parsed: ServiceTuiState = serde_json::from_slice(&f1).expect("parse cached frame");
+        assert!(parsed.ok);
+        assert_eq!(parsed.tick_count, 7);
+        assert!(parsed.dry_run);
+
+        let f2 = build_bounded_tui_state_frame(&shared);
+        assert_eq!(f1, f2, "second poll on same tick must hit byte-exact cache");
+
+        // Mutate key (`tick_count`) WITHOUT manually clearing `cached_tui_frame` so the cache-key
+        // guard (`cached_tick == st.tick_count && cached_dry == st.dry_run`) is exercised directly.
+        {
+            let mut st = shared.lock().expect("lock");
+            st.tick_count = 8;
+        }
+        let f3 = build_bounded_tui_state_frame(&shared);
+        let parsed3: ServiceTuiState = serde_json::from_slice(&f3).expect("parse tick invalidated");
+        assert_eq!(parsed3.tick_count, 8);
+        assert!(parsed3.dry_run);
+        assert_ne!(f1, f3);
+
+        // Mutate `dry_run` WITHOUT manually clearing `cached_tui_frame` -> must invalidate again.
+        {
+            let mut st = shared.lock().expect("lock");
+            st.dry_run = false;
+            st.config.dry_run = false;
+        }
+        let f4 = build_bounded_tui_state_frame(&shared);
+        let parsed4: ServiceTuiState = serde_json::from_slice(&f4).expect("parse mode invalidated");
+        assert_eq!(parsed4.tick_count, 8);
+        assert!(!parsed4.dry_run);
+        assert_ne!(f3, f4);
     }
 }

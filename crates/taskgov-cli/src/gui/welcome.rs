@@ -1,18 +1,16 @@
 //! Recordly-inspired 2-step calm first-run Welcome & Setup view for `wtm gui`
 //! (`#![forbid(unsafe_code)]`).
 //!
-//! Step 1 introduces TaskGov with real auto-detected hardware facts; Step 2 lets the user choose
-//! protection mode and inspect background service readiness with one primary action per step.
+//! Supports OKLCH Light & Dark modes, bilingual VI/EN copy, spring-animated step indicator rail,
+//! and instant theme/language switches directly inside the onboarding header.
 
 use taskgov_sys::{DrawOp, FontTier};
 
 use super::charts::{draw_brand_mark, push_text, push_text_centered};
 use super::draw::draw_button;
-use super::theme::{
-    HitRect, HitTarget, WelcomeStage, BG_CANVAS, BG_ELEVATED, BG_SURFACE, BORDER_HAIR,
-    BORDER_STRONG, INK_MUTED, INK_PRIMARY, INK_SECONDARY, PRIMARY_BG, PRIMARY_INK, SIGNAL_OK,
-    SIGNAL_OK_BG, SIGNAL_RED, SIGNAL_RED_BG,
-};
+use super::i18n::{strings, Locale};
+use super::icons::{draw_globe_icon, draw_theme_icon};
+use super::theme::{HitRect, HitTarget, WelcomeStage};
 use super::GuiApp;
 
 impl GuiApp {
@@ -20,19 +18,23 @@ impl GuiApp {
         &self,
         ops: &mut Vec<DrawOp>,
         hits: &mut Vec<HitRect>,
+        stage: WelcomeStage,
         w: i32,
         h: i32,
     ) {
+        let pal = self.palette();
+        let t = strings(self.prefs.locale);
+
         ops.push(DrawOp::FillRect {
             x: 0,
             y: 0,
             w,
             h,
-            color: BG_CANVAS,
+            color: pal.bg_canvas,
         });
 
-        let card_w = 640.min(w - 48);
-        let card_h = 460.min(h - 48);
+        let card_w = 668.min(w - 48);
+        let card_h = 468.min(h - 48);
         let cx = (w - card_w) / 2;
         let cy = (h - card_h) / 2;
 
@@ -43,27 +45,86 @@ impl GuiApp {
             w: card_w,
             h: card_h,
             radius: 16,
-            fill: Some(BG_SURFACE),
-            stroke: Some(BORDER_HAIR),
+            fill: Some(pal.bg_surface),
+            stroke: Some(pal.border_hair),
         });
 
-        // Subtle architectural top header band inside sheet.
+        // Subtle architectural top header band inside sheet with quick Theme + VI/EN switches.
         ops.push(DrawOp::RoundRect {
             x: cx + 12,
             y: cy + 12,
             w: card_w - 24,
             h: 112,
             radius: 12,
-            fill: Some(BG_CANVAS),
+            fill: Some(pal.bg_canvas),
             stroke: None,
         });
-        draw_brand_mark(ops, cx + (card_w - 42) / 2, cy + 46, 42);
+        draw_brand_mark(ops, &pal, cx + (card_w - 42) / 2, cy + 46, 42);
+
+        // Quick Theme + Language pills tucked quietly at top-right of banner.
+        let lang_x = cx + card_w - 78;
+        let top_btn_y = cy + 22;
+        ops.push(DrawOp::RoundRect {
+            x: lang_x,
+            y: top_btn_y,
+            w: 56,
+            h: 26,
+            radius: 6,
+            fill: Some(pal.bg_surface),
+            stroke: Some(pal.border_hair),
+        });
+        draw_globe_icon(ops, lang_x + 8, top_btn_y + 7, pal.ink_secondary);
+        push_text(
+            ops,
+            lang_x + 24,
+            top_btn_y + 5,
+            28,
+            16,
+            self.prefs.locale.switch_label(),
+            pal.ink_primary,
+            true,
+            false,
+            FontTier::Small,
+            false,
+        );
+        hits.push(HitRect {
+            x: lang_x,
+            y: top_btn_y,
+            w: 56,
+            h: 26,
+            target: HitTarget::ToggleLocale,
+        });
+
+        let theme_x = lang_x - 36;
+        ops.push(DrawOp::RoundRect {
+            x: theme_x,
+            y: top_btn_y,
+            w: 30,
+            h: 26,
+            radius: 6,
+            fill: Some(pal.bg_surface),
+            stroke: Some(pal.border_hair),
+        });
+        draw_theme_icon(
+            ops,
+            pal.is_dark,
+            theme_x + 9,
+            top_btn_y + 7,
+            pal.ink_primary,
+        );
+        hits.push(HitRect {
+            x: theme_x,
+            y: top_btn_y,
+            w: 30,
+            h: 26,
+            target: HitTarget::ToggleTheme,
+        });
 
         let body_x = cx + 44;
         let body_w = card_w - 88;
         let body_y = cy + 148;
 
-        match self.welcome_stage {
+        match stage {
             WelcomeStage::Intro => {
                 push_text(
                     ops,
@@ -71,8 +132,8 @@ impl GuiApp {
                     body_y,
                     body_w,
                     34,
-                    "Welcome to TaskGov",
-                    INK_PRIMARY,
+                    t.welcome_title_1,
+                    pal.ink_primary,
                     true,
                     false,
                     FontTier::Hero,
@@ -84,8 +145,8 @@ impl GuiApp {
                     body_y + 42,
                     body_w,
                     22,
-                    "Keeps your active window responsive when background builds, video exports,",
-                    INK_SECONDARY,
+                    t.welcome_desc_1a,
+                    pal.ink_secondary,
                     false,
                     false,
                     FontTier::Body,
@@ -97,22 +158,26 @@ impl GuiApp {
                     body_y + 64,
                     body_w,
                     22,
-                    "or updates saturate your CPU — with automatic full restoration on exit.",
-                    INK_SECONDARY,
+                    t.welcome_desc_1b,
+                    pal.ink_secondary,
                     false,
                     false,
                     FontTier::Body,
                     false,
                 );
 
-                // Auto-detected live hardware facts (3 clean columns, no decorative icons).
+                // Auto-detected live hardware facts (3 clean columns).
                 let s = self.snapshot.sample;
                 let ram_tot = s.total_phys_bytes as f64 / (1024.0 * 1024.0 * 1024.0);
                 let cores = self.topology_logical_count();
                 let svc_txt = if self.is_service_client() {
-                    "Service connected"
+                    t.fact_svc_connected
                 } else {
-                    "Standalone ready"
+                    t.fact_standalone_ready
+                };
+                let cores_val = match self.prefs.locale {
+                    Locale::Vi => format!("{cores} luồng xử lý"),
+                    Locale::En => format!("{cores} logical cores"),
                 };
 
                 let row_y = body_y + 114;
@@ -121,13 +186,13 @@ impl GuiApp {
                     y1: row_y - 12,
                     x2: body_x + body_w,
                     y2: row_y - 12,
-                    color: BORDER_HAIR,
+                    color: pal.border_hair,
                 });
                 let col_w = body_w / 3;
                 let items = [
-                    ("Processor", format!("{cores} logical cores")),
-                    ("Memory", format!("{ram_tot:.1} GB RAM")),
-                    ("Engine", svc_txt.to_string()),
+                    (t.fact_processor, cores_val),
+                    (t.fact_memory, format!("{ram_tot:.1} GB RAM")),
+                    (t.fact_engine, svc_txt.to_string()),
                 ];
                 for (i, (lbl, val)) in items.iter().enumerate() {
                     let ix = body_x + (i as i32) * col_w;
@@ -138,7 +203,7 @@ impl GuiApp {
                         col_w - 12,
                         18,
                         lbl,
-                        INK_MUTED,
+                        pal.ink_muted,
                         false,
                         false,
                         FontTier::Small,
@@ -151,7 +216,7 @@ impl GuiApp {
                         col_w - 12,
                         22,
                         val,
-                        INK_PRIMARY,
+                        pal.ink_primary,
                         true,
                         false,
                         FontTier::Body,
@@ -166,8 +231,8 @@ impl GuiApp {
                     body_y,
                     body_w,
                     34,
-                    "Choose how TaskGov runs",
-                    INK_PRIMARY,
+                    t.welcome_title_2,
+                    pal.ink_primary,
                     true,
                     false,
                     FontTier::Hero,
@@ -179,17 +244,16 @@ impl GuiApp {
                     body_y + 40,
                     body_w,
                     22,
-                    "You can switch modes or restore default priorities at any time.",
-                    INK_SECONDARY,
+                    t.welcome_desc_2,
+                    pal.ink_secondary,
                     false,
                     false,
                     FontTier::Body,
                     false,
                 );
 
-                // Row 1: Automatic Protection toggle (Recordly 2-column row cadence).
                 let r1_y = body_y + 84;
-                let left_w = (body_w * 58) / 100;
+                let left_w = (body_w * 68) / 100;
                 let act_x = body_x + left_w + 16;
                 let act_w = body_w - left_w - 16;
 
@@ -199,8 +263,8 @@ impl GuiApp {
                     r1_y,
                     left_w,
                     22,
-                    "Background protection",
-                    INK_PRIMARY,
+                    t.setup_prot_title,
+                    pal.ink_primary,
                     true,
                     false,
                     FontTier::Body,
@@ -212,8 +276,8 @@ impl GuiApp {
                     r1_y + 24,
                     left_w,
                     20,
-                    "Lower heavy background tasks when active apps need CPU.",
-                    INK_MUTED,
+                    t.setup_prot_desc,
+                    pal.ink_muted,
                     false,
                     false,
                     FontTier::Small,
@@ -228,36 +292,35 @@ impl GuiApp {
                     act_w,
                     36,
                     if is_enforcing {
-                        "Protect active apps"
+                        t.mode_protect
                     } else {
-                        "Observe only"
+                        t.mode_observe
                     },
                     if is_enforcing {
-                        SIGNAL_RED_BG
+                        pal.signal_red_bg
                     } else {
-                        BG_ELEVATED
+                        pal.bg_elevated
                     },
                     if is_enforcing {
-                        SIGNAL_RED
+                        pal.signal_red
                     } else {
-                        BORDER_STRONG
+                        pal.border_strong
                     },
                     if is_enforcing {
-                        SIGNAL_RED
+                        pal.signal_red
                     } else {
-                        INK_PRIMARY
+                        pal.ink_primary
                     },
                     HitTarget::WelcomeToggleMode,
                 );
 
-                // Row 2: Background Service status.
                 let r2_y = r1_y + 74;
                 ops.push(DrawOp::Line {
                     x1: body_x,
                     y1: r2_y - 14,
                     x2: body_x + body_w,
                     y2: r2_y - 14,
-                    color: BORDER_HAIR,
+                    color: pal.border_hair,
                 });
                 push_text(
                     ops,
@@ -265,8 +328,8 @@ impl GuiApp {
                     r2_y,
                     left_w,
                     22,
-                    "Background service",
-                    INK_PRIMARY,
+                    t.setup_svc_title,
+                    pal.ink_primary,
                     true,
                     false,
                     FontTier::Body,
@@ -279,11 +342,11 @@ impl GuiApp {
                     left_w,
                     20,
                     if self.is_service_client() {
-                        "Connected to local background service."
+                        t.setup_svc_connected
                     } else {
-                        "Running locally in this window."
+                        t.setup_svc_standalone
                     },
-                    INK_MUTED,
+                    pal.ink_muted,
                     false,
                     false,
                     FontTier::Small,
@@ -296,14 +359,14 @@ impl GuiApp {
                     h: 36,
                     radius: 8,
                     fill: Some(if self.is_service_client() {
-                        SIGNAL_OK_BG
+                        pal.signal_ok_bg
                     } else {
-                        BG_ELEVATED
+                        pal.bg_elevated
                     }),
                     stroke: Some(if self.is_service_client() {
-                        SIGNAL_OK
+                        pal.signal_ok
                     } else {
-                        BORDER_HAIR
+                        pal.border_hair
                     }),
                 });
                 push_text_centered(
@@ -313,14 +376,14 @@ impl GuiApp {
                     act_w - 16,
                     36,
                     if self.is_service_client() {
-                        "Service active"
+                        t.chip_svc_active
                     } else {
-                        "Standalone"
+                        t.chip_standalone
                     },
                     if self.is_service_client() {
-                        SIGNAL_OK
+                        pal.signal_ok
                     } else {
-                        INK_SECONDARY
+                        pal.ink_secondary
                     },
                     true,
                     FontTier::Small,
@@ -328,34 +391,34 @@ impl GuiApp {
             }
         }
 
-        // Footer bar: quiet secondary action on left, 2-dot progress rail center, ONE primary action right.
+        // Footer bar: quiet secondary action left, spring-morphed 2-dot rail center, ONE primary CTA right.
         let foot_y = cy + card_h - 62;
-        match self.welcome_stage {
+        match stage {
             WelcomeStage::Intro => {
                 draw_button(
                     ops,
                     hits,
                     body_x,
                     foot_y,
-                    84,
+                    92,
                     38,
-                    "Skip",
-                    BG_SURFACE,
-                    BORDER_HAIR,
-                    INK_SECONDARY,
+                    t.skip,
+                    pal.bg_surface,
+                    pal.border_hair,
+                    pal.ink_secondary,
                     HitTarget::WelcomeSkip,
                 );
                 draw_button(
                     ops,
                     hits,
-                    body_x + body_w - 132,
+                    body_x + body_w - 138,
                     foot_y,
-                    132,
+                    138,
                     38,
-                    "Continue  >",
-                    PRIMARY_BG,
-                    PRIMARY_BG,
-                    PRIMARY_INK,
+                    t.continue_btn,
+                    pal.primary_bg,
+                    pal.primary_bg,
+                    pal.primary_ink,
                     HitTarget::WelcomeNext,
                 );
             }
@@ -365,12 +428,12 @@ impl GuiApp {
                     hits,
                     body_x,
                     foot_y,
-                    92,
+                    104,
                     38,
-                    "<  Back",
-                    BG_SURFACE,
-                    BORDER_HAIR,
-                    INK_SECONDARY,
+                    t.back_btn,
+                    pal.bg_surface,
+                    pal.border_hair,
+                    pal.ink_secondary,
                     HitTarget::WelcomeBack,
                 );
                 draw_button(
@@ -380,35 +443,47 @@ impl GuiApp {
                     foot_y,
                     148,
                     38,
-                    "Open TaskGov  >",
-                    PRIMARY_BG,
-                    PRIMARY_BG,
-                    PRIMARY_INK,
+                    t.open_taskgov,
+                    pal.primary_bg,
+                    pal.primary_bg,
+                    pal.primary_ink,
                     HitTarget::WelcomeFinish,
                 );
             }
         }
 
-        // Recordly-style minimalist 2-step page indicator dots.
+        // Spring-animated minimalist 2-step indicator rail (`welcome_slide in 0.0..=1.0`).
+        let slide = self.motion.welcome_slide.value().clamp(0.0, 1.0);
         let dot_y = foot_y + 19;
         let dot_cx = cx + card_w / 2;
-        let step0 = self.welcome_stage == WelcomeStage::Intro;
+        let w0 = (16.0 - 10.0 * slide).round() as i32;
+        let w1 = (6.0 + 10.0 * slide).round() as i32;
+        let x0 = dot_cx - (w0 + 6 + w1) / 2;
+        let x1 = x0 + w0 + 6;
         ops.push(DrawOp::RoundRect {
-            x: dot_cx - 16,
+            x: x0,
             y: dot_y - 3,
-            w: if step0 { 16 } else { 6 },
+            w: w0,
             h: 6,
             radius: 3,
-            fill: Some(if step0 { INK_PRIMARY } else { BORDER_STRONG }),
+            fill: Some(if slide < 0.5 {
+                pal.ink_primary
+            } else {
+                pal.border_strong
+            }),
             stroke: None,
         });
         ops.push(DrawOp::RoundRect {
-            x: dot_cx + (if step0 { 6 } else { -4 }),
+            x: x1,
             y: dot_y - 3,
-            w: if step0 { 6 } else { 16 },
+            w: w1,
             h: 6,
             radius: 3,
-            fill: Some(if step0 { BORDER_STRONG } else { INK_PRIMARY }),
+            fill: Some(if slide >= 0.5 {
+                pal.ink_primary
+            } else {
+                pal.border_strong
+            }),
             stroke: None,
         });
     }

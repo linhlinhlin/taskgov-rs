@@ -10,6 +10,8 @@
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
 #[forbid(unsafe_code)]
+mod i18n;
+#[forbid(unsafe_code)]
 mod installer;
 #[forbid(unsafe_code)]
 mod ps_helpers;

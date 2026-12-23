@@ -3,42 +3,86 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="color-scheme" content="dark">
+<meta name="color-scheme" content="light dark">
+<script>
+(() => {
+  try {
+    const m = document.querySelector('meta[name="color-scheme"]');
+    const q = new URLSearchParams(location.search).get('theme');
+    const saved = (q === 'light' || q === 'dark') ? q : localStorage.getItem('color-scheme');
+    if (saved === 'light' || saved === 'dark') m.content = saved;
+    else m.content = 'light dark';
+  } catch (_) {}
+})();
+</script>
 <title>TaskGov</title>
 <style>
 :root {
-  color-scheme: dark;
-  --bg: #0e0e11;
-  --sidebar: #121216;
-  --surface: #16161b;
-  --surface-2: #1d1d24;
-  --hair: #25252d;
-  --hair-strong: #3a3a46;
-  --ink: #f2f2f5;
-  --ink-2: #a8a8b3;
-  --ink-muted: #767682;
-  --primary-bg: #f2f2f5;
-  --primary-ink: #0e0e11;
-  --signal: #e54837;
-  --signal-bg: #341715;
-  --ok: #4caf74;
-  --ok-bg: #142a1e;
-  --radius-sm: 6px;
+  color-scheme: light dark;
+  &:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
+  &:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
+
+  /* Art-directed OKLCH Dual-Polarity System
+     Light: Warm Ceramic Paper & Carbon Ink | Dark: Obsidian Slate & Warm Lacquer */
+  --bg: light-dark(oklch(0.972 0.006 85), oklch(0.155 0.009 262));
+  --sidebar: light-dark(oklch(0.946 0.008 85), oklch(0.180 0.010 262));
+  --surface: light-dark(oklch(0.996 0.002 85), oklch(0.205 0.011 262));
+  --surface-2: light-dark(oklch(0.916 0.010 85), oklch(0.252 0.013 262));
+  --hover: light-dark(oklch(0.935 0.009 85), oklch(0.228 0.012 262));
+  --hair: light-dark(oklch(0.875 0.010 85), oklch(0.295 0.012 262));
+  --hair-soft: light-dark(oklch(0.910 0.008 85), oklch(0.245 0.011 262));
+  --hair-strong: light-dark(oklch(0.745 0.012 85), oklch(0.395 0.014 262));
+
+  --ink: light-dark(oklch(0.195 0.014 262), oklch(0.955 0.006 85));
+  --ink-2: light-dark(oklch(0.390 0.014 262), oklch(0.775 0.008 260));
+  --ink-muted: light-dark(oklch(0.495 0.012 262), oklch(0.655 0.010 260));
+
+  --primary-bg: light-dark(oklch(0.210 0.015 262), oklch(0.955 0.006 85));
+  --primary-hover: light-dark(oklch(0.275 0.015 262), oklch(0.992 0.003 85));
+  --primary-ink: light-dark(oklch(0.988 0.003 85), oklch(0.155 0.009 262));
+
+  --signal: light-dark(oklch(0.515 0.200 27), oklch(0.680 0.190 27));
+  --signal-btn: light-dark(oklch(0.515 0.200 27), oklch(0.545 0.205 27));
+  --signal-btn-hover: light-dark(oklch(0.465 0.200 27), oklch(0.595 0.205 27));
+  --signal-bg: light-dark(oklch(0.938 0.030 27), oklch(0.245 0.062 27));
+  --signal-ink: oklch(0.994 0.002 85);
+
+  --ok: light-dark(oklch(0.455 0.125 158), oklch(0.745 0.138 158));
+  --ok-bg: light-dark(oklch(0.935 0.030 158), oklch(0.235 0.045 158));
+  --focus: light-dark(oklch(0.495 0.165 252), oklch(0.700 0.140 250));
+  --shadow-modal: 0 24px 64px light-dark(oklch(0.18 0.01 262 / 0.18), oklch(0.05 0.01 262 / 0.65));
+  --backdrop: light-dark(oklch(0.18 0.01 262 / 0.36), oklch(0.06 0.01 262 / 0.72));
+
+  --radius-sm: 7px;
   --radius: 10px;
-  --radius-lg: 14px;
-  --font-ui: "Segoe UI", system-ui, -apple-system, sans-serif;
+  --radius-lg: 16px;
+  --font-ui: "Segoe UI Variable", "Segoe UI", system-ui, -apple-system, sans-serif;
   --font-mono: "Cascadia Mono", "Consolas", ui-monospace, monospace;
   accent-color: var(--signal);
-  scrollbar-color: #3a3a46 #121216;
+  scrollbar-color: var(--hair-strong) var(--sidebar);
 }
 
-@supports not (scrollbar-color: auto) {
-  ::-webkit-scrollbar { width: 10px; height: 10px; }
-  ::-webkit-scrollbar-thumb { background: #3a3a46; border-radius: 5px; }
-  ::-webkit-scrollbar-track { background: #121216; }
+@media (forced-colors: active) {
+  :root {
+    --bg: Canvas;
+    --sidebar: Canvas;
+    --surface: Canvas;
+    --surface-2: ButtonFace;
+    --hair: CanvasText;
+    --hair-strong: CanvasText;
+    --ink: CanvasText;
+    --ink-2: CanvasText;
+    --ink-muted: GrayText;
+    --primary-bg: Highlight;
+    --primary-ink: HighlightText;
+    --signal: Mark;
+    --signal-btn: Highlight;
+    --focus: Highlight;
+  }
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
 
 html, body {
   margin: 0;
@@ -63,10 +107,22 @@ html:has(dialog:modal) { overflow: hidden; }
   white-space: nowrap;
 }
 
+.ico {
+  width: 16px;
+  height: 16px;
+  flex-shrink: 0;
+  stroke: currentColor;
+  fill: none;
+  stroke-width: 1.65;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+.ico-sm { width: 14px; height: 14px; }
+
 /* Persistent desktop shell */
 .app-shell {
   display: grid;
-  grid-template-columns: 216px minmax(0, 1fr);
+  grid-template-columns: 224px minmax(0, 1fr);
   min-height: 100dvh;
 }
 
@@ -76,7 +132,7 @@ html:has(dialog:modal) { overflow: hidden; }
   padding: 18px 12px 16px;
   display: flex;
   flex-direction: column;
-  gap: 20px;
+  gap: 18px;
   position: sticky;
   top: 0;
   height: 100dvh;
@@ -93,42 +149,80 @@ html:has(dialog:modal) { overflow: hidden; }
   font-size: 16px;
   font-weight: 600;
   color: var(--ink);
-  letter-spacing: -0.01em;
+  letter-spacing: -0.015em;
 }
 
 .nav-list {
+  position: relative;
   display: flex;
   flex-direction: column;
-  gap: 2px;
+  gap: 3px;
   flex: 1;
 }
 
+/* Closed-form spring sliding active-nav indicator pill */
+.nav-indicator {
+  position: absolute;
+  top: 0;
+  left: 0;
+  border-radius: var(--radius-sm);
+  background: var(--surface-2);
+  pointer-events: none;
+  z-index: 0;
+  opacity: 0;
+  will-change: transform, width, height;
+}
+.nav-indicator::before {
+  content: "";
+  position: absolute;
+  left: 3px;
+  top: 8px;
+  bottom: 8px;
+  width: 3px;
+  border-radius: 2px;
+  background: var(--signal);
+}
+.nav-indicator[data-ready="true"] { opacity: 1; }
+
 .nav-item {
+  position: relative;
+  z-index: 1;
   appearance: none;
   border: none;
   background: transparent;
   color: var(--ink-2);
   font-family: var(--font-ui);
   font-size: 14px;
-  font-weight: 400;
+  font-weight: 450;
   text-align: left;
-  padding: 8px 12px;
+  padding: 8px 12px 8px 14px;
   border-radius: var(--radius-sm);
   cursor: pointer;
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  transition: background 120ms ease, color 120ms ease;
+  transition: background-color 140ms ease, color 140ms ease, transform 140ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-
-.nav-item:hover { background: var(--surface); color: var(--ink); }
-.nav-item[aria-current="page"] { background: var(--surface-2); color: var(--ink); }
-.nav-item:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
+.nav-item-main {
+  display: inline-flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+}
+.nav-item .ico { color: var(--ink-muted); transition: color 140ms ease; }
+.nav-item:hover:not([aria-current="page"]) { background: var(--hover); color: var(--ink); }
+.nav-item:hover .ico,
+.nav-item[aria-current="page"] .ico { color: var(--ink); }
+.nav-item[aria-current="page"] { color: var(--ink); font-weight: 500; }
+.nav-item:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .nav-item:active { transform: scale(0.985); }
+}
 
 .nav-count {
   font-family: var(--font-mono);
-  font-size: 12px;
+  font-size: 11px;
   font-variant-numeric: tabular-nums;
   color: var(--ink-muted);
 }
@@ -136,17 +230,35 @@ html:has(dialog:modal) { overflow: hidden; }
 .sidebar-foot {
   display: flex;
   flex-direction: column;
-  gap: 10px;
+  gap: 9px;
   padding-top: 12px;
   border-top: 1px solid var(--hair);
 }
 
 .conn-status {
-  padding: 0 8px;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  padding: 0 6px;
   font-size: 12px;
   color: var(--ink-muted);
 }
-.conn-status[data-error="true"] { color: var(--signal); }
+.conn-dot {
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--hair-strong);
+  flex-shrink: 0;
+}
+.conn-status[data-state="online"] .conn-dot { background: var(--ok); }
+.conn-status[data-state="error"] { color: var(--signal); }
+.conn-status[data-state="error"] .conn-dot { background: var(--signal); }
+
+.prefs-row {
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+  gap: 6px;
+}
 
 /* Main area */
 .main-pane {
@@ -154,7 +266,7 @@ html:has(dialog:modal) { overflow: hidden; }
   display: flex;
   flex-direction: column;
   padding: 22px clamp(18px, 3vw, 34px) 36px;
-  gap: 22px;
+  gap: 20px;
 }
 
 .top-header {
@@ -176,9 +288,12 @@ html:has(dialog:modal) { overflow: hidden; }
   margin: 0;
   font-size: 20px;
   font-weight: 600;
-  letter-spacing: -0.015em;
+  letter-spacing: -0.02em;
   color: var(--ink);
+  width: fit-content;
+  view-transition-name: page-title;
 }
+.view-title:focus { outline: none; }
 
 .view-sub {
   margin: 0;
@@ -194,7 +309,7 @@ html:has(dialog:modal) { overflow: hidden; }
   gap: 8px;
 }
 
-/* Buttons: strictly ONE filled primary action per view */
+/* Tactile buttons (Emil Kowalski Balloon Rule: 0.97 press feedback, never scale 0) */
 .btn {
   appearance: none;
   border: 1px solid var(--hair);
@@ -208,12 +323,18 @@ html:has(dialog:modal) { overflow: hidden; }
   cursor: pointer;
   line-height: 1.25;
   white-space: nowrap;
-  transition: background 120ms ease, border-color 120ms ease, color 120ms ease;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 7px;
+  transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease,
+              transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-
-.btn:hover { background: var(--surface); border-color: var(--hair-strong); color: var(--ink); }
-.btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; }
-.btn[hidden] { display: none; }
+.btn:hover { background: var(--hover); border-color: var(--hair-strong); color: var(--ink); }
+.btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
+@media (prefers-reduced-motion: no-preference) {
+  .btn:active { transform: scale(0.97); }
+}
 
 .btn-primary {
   background: var(--primary-bg);
@@ -221,30 +342,30 @@ html:has(dialog:modal) { overflow: hidden; }
   color: var(--primary-ink);
   font-weight: 600;
 }
-.btn-primary:hover { background: #ffffff; border-color: #ffffff; color: var(--primary-ink); }
+.btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: var(--primary-ink); }
 
 .btn-primary[data-enforcing="true"] {
-  background: var(--signal);
-  border-color: var(--signal);
-  color: #ffffff;
+  background: var(--signal-btn);
+  border-color: var(--signal-btn);
+  color: var(--signal-ink);
 }
-.btn-primary[data-enforcing="true"]:hover { background: #ef5847; border-color: #ef5847; }
+.btn-primary[data-enforcing="true"]:hover {
+  background: var(--signal-btn-hover);
+  border-color: var(--signal-btn-hover);
+  color: var(--signal-ink);
+}
 
 .btn-quiet {
   width: 100%;
-  text-align: center;
   font-size: 12px;
-  padding: 6px 10px;
+  padding: 6px 9px;
+  background: var(--surface);
 }
-
 .btn-active {
   background: var(--surface-2);
   border-color: var(--hair-strong);
   color: var(--ink);
 }
-
-/* Views */
-.view-panel[hidden] { display: none; }
 
 /* Borderless 4-metric summary strip */
 .summary-strip {
@@ -254,19 +375,13 @@ html:has(dialog:modal) { overflow: hidden; }
   padding-bottom: 18px;
   border-bottom: 1px solid var(--hair);
 }
-
 .summary-cell {
   display: flex;
   flex-direction: column;
   gap: 4px;
   min-width: 0;
 }
-
-.summary-label {
-  font-size: 12px;
-  color: var(--ink-muted);
-}
-
+.summary-label { font-size: 12px; color: var(--ink-muted); }
 .summary-value {
   font-family: var(--font-mono);
   font-size: 20px;
@@ -277,7 +392,7 @@ html:has(dialog:modal) { overflow: hidden; }
 }
 .summary-value[data-alert="true"] { color: var(--signal); }
 
-/* Processes view controls & container-query table */
+/* Processes view & container-query table */
 .proc-section {
   container-type: inline-size;
   display: flex;
@@ -298,10 +413,21 @@ html:has(dialog:modal) { overflow: hidden; }
   align-items: center;
   gap: 8px;
   flex: 1;
-  min-width: 210px;
-  max-width: 360px;
+  min-width: 220px;
+  max-width: 370px;
 }
-
+.search-box {
+  position: relative;
+  flex: 1;
+  display: flex;
+  align-items: center;
+}
+.search-box .ico {
+  position: absolute;
+  left: 10px;
+  color: var(--ink-muted);
+  pointer-events: none;
+}
 .search-input {
   width: 100%;
   background: var(--surface);
@@ -309,24 +435,15 @@ html:has(dialog:modal) { overflow: hidden; }
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: 13px;
-  padding: 7px 11px;
+  padding: 7px 11px 7px 32px;
   border-radius: 8px;
+  transition: border-color 140ms ease;
 }
 .search-input::placeholder { color: var(--ink-muted); }
-.search-input:focus-visible { outline: 2px solid var(--hair-strong); outline-offset: 1px; border-color: var(--hair-strong); }
+.search-input:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; border-color: var(--focus); }
 
-.toolbar-right {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
-
-.reconcile-text {
-  font-size: 12px;
-  color: var(--ink-muted);
-  font-variant-numeric: tabular-nums;
-}
-
+.toolbar-right { display: flex; align-items: center; gap: 12px; }
+.reconcile-text { font-size: 12px; color: var(--ink-muted); font-variant-numeric: tabular-nums; }
 .mobile-sort-wrap { display: none; align-items: center; gap: 6px; font-size: 12px; color: var(--ink-muted); }
 .mobile-sort-select {
   background: var(--surface);
@@ -339,13 +456,7 @@ html:has(dialog:modal) { overflow: hidden; }
 }
 
 .table-wrap { width: 100%; overflow-x: auto; }
-
-.data-table {
-  width: 100%;
-  border-collapse: collapse;
-  table-layout: fixed;
-}
-
+.data-table { width: 100%; border-collapse: collapse; table-layout: fixed; }
 .data-table th {
   font-family: var(--font-ui);
   font-size: 12px;
@@ -356,14 +467,13 @@ html:has(dialog:modal) { overflow: hidden; }
   border-bottom: 1px solid var(--hair);
   white-space: nowrap;
 }
-
 .data-table th:first-child { text-align: left; }
 .data-table th.col-chev { width: 28px; }
 .data-table th.col-pid { width: 82px; }
 .data-table th.col-cpu { width: 84px; }
 .data-table th.col-mem { width: 104px; }
 .data-table th.col-io { width: 112px; }
-.data-table th.col-status { width: 96px; }
+.data-table th.col-status { width: 104px; }
 
 .sort-btn {
   appearance: none;
@@ -378,27 +488,26 @@ html:has(dialog:modal) { overflow: hidden; }
   gap: 4px;
 }
 .sort-btn:hover { color: var(--ink); }
-.sort-btn:focus-visible { outline: 2px solid var(--ink); outline-offset: 2px; border-radius: 3px; }
+.sort-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; border-radius: 3px; }
 th[aria-sort] .sort-btn { color: var(--ink); }
 th[aria-sort="descending"] .sort-btn::after { content: "↓"; font-size: 11px; }
 th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
 
 .data-table tbody tr {
   cursor: pointer;
-  transition: background 100ms ease;
+  transition: background-color 110ms ease;
 }
-.data-table tbody tr:hover { background: var(--surface); }
-.data-table tbody tr:focus-visible { outline: 2px solid var(--ink); outline-offset: -2px; }
+.data-table tbody tr:hover { background: var(--hover); }
+.data-table tbody tr:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 
 .data-table tbody td,
 .data-table tbody th[scope="row"] {
   padding: 9px 10px;
-  border-bottom: 1px solid rgba(37, 37, 45, 0.55);
+  border-bottom: 1px solid var(--hair-soft);
   font-size: 13px;
   font-weight: 400;
   vertical-align: middle;
 }
-
 .data-table tbody th[scope="row"] {
   text-align: left;
   color: var(--ink);
@@ -406,7 +515,6 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
   text-overflow: ellipsis;
   white-space: nowrap;
 }
-
 .cell-num {
   text-align: right;
   font-family: var(--font-mono);
@@ -415,38 +523,29 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
   white-space: nowrap;
 }
 .cell-pid { color: var(--ink-muted); }
-.cell-cpu[data-hot="true"] { color: var(--signal); }
-
+.cell-cpu[data-hot="true"] { color: var(--signal); font-weight: 500; }
 .cell-status { text-align: right; white-space: nowrap; }
 .exc-badge {
   display: inline-block;
-  padding: 2px 7px;
+  padding: 2px 8px;
   border-radius: 5px;
   font-size: 11px;
   font-weight: 500;
   background: var(--signal-bg);
   color: var(--signal);
 }
-.fg-label {
-  font-size: 12px;
-  color: var(--ink-2);
-}
-
-.cell-chev {
-  text-align: right;
-  color: var(--ink-muted);
-  font-size: 15px;
-  line-height: 1;
+.fg-label { font-size: 12px; color: var(--ink-2); }
+.cell-chev { text-align: right; color: var(--ink-muted); line-height: 0; }
+.cell-chev svg {
+  transition: transform 150ms cubic-bezier(0.22, 1, 0.36, 1), color 140ms ease;
 }
 .data-table tbody tr:hover .cell-chev { color: var(--ink); }
-
-.show-more-row {
-  display: flex;
-  justify-content: flex-start;
-  padding-top: 4px;
+@media (prefers-reduced-motion: no-preference) {
+  .data-table tbody tr:hover .cell-chev svg { transform: translateX(2px); }
 }
 
-/* Container-aligned stacked mobile table + mobile sort (exact same 660px breakpoint!) */
+.show-more-row { display: flex; justify-content: flex-start; padding-top: 4px; }
+
 @container (width < 660px) {
   .mobile-sort-wrap { display: inline-flex; }
   .data-table { table-layout: auto; }
@@ -462,10 +561,7 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
     border-radius: var(--radius);
   }
   .data-table tbody td,
-  .data-table tbody th[scope="row"] {
-    padding: 2px 0;
-    border: none;
-  }
+  .data-table tbody th[scope="row"] { padding: 2px 0; border: none; }
   .data-table tbody th[scope="row"] { grid-column: 1; font-weight: 500; }
   .data-table tbody td.cell-chev { grid-column: 2; grid-row: 1; align-self: center; }
   .data-table tbody td::before {
@@ -480,14 +576,14 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
   .data-table tbody td.cell-status { text-align: left; }
 }
 
-/* Performance charts: straight lines + square marks */
+/* Performance charts: straight-line + square-mark with interactive hover crosshair */
 .charts-grid {
   display: grid;
   grid-template-columns: repeat(2, minmax(0, 1fr));
   gap: 14px;
 }
-
 .chart-card {
+  position: relative;
   background: var(--surface);
   border: 1px solid var(--hair);
   border-radius: var(--radius);
@@ -495,18 +591,26 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
   display: flex;
   flex-direction: column;
   gap: 10px;
+  transition: border-color 160ms ease;
 }
 .chart-card[data-alert="true"] { border-color: var(--signal); }
 .chart-card.span-2 { grid-column: 1 / -1; }
-
-.chart-head {
-  display: flex;
-  align-items: baseline;
-  justify-content: space-between;
-  gap: 12px;
-}
-
+.chart-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
 .chart-title { font-size: 14px; font-weight: 500; color: var(--ink-2); }
+.chart-readout {
+  display: inline-flex;
+  align-items: baseline;
+  gap: 10px;
+}
+.chart-hover-tag {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  background: var(--surface-2);
+  padding: 2px 7px;
+  border-radius: 5px;
+  font-variant-numeric: tabular-nums;
+}
 .chart-value {
   font-family: var(--font-mono);
   font-size: 19px;
@@ -515,17 +619,11 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
   color: var(--ink);
 }
 .chart-card[data-alert="true"] .chart-value { color: var(--signal); }
-
 .chart-sub { font-size: 12px; color: var(--ink-muted); margin-top: -6px; }
-.chart-svg { width: 100%; height: 112px; display: block; }
+.chart-svg { width: 100%; height: 114px; display: block; cursor: crosshair; touch-action: pan-y; }
 
-/* Activity list */
-.activity-list {
-  list-style: none;
-  margin: 0;
-  padding: 0;
-}
-
+/* Activity & Ports & Diagnostics */
+.activity-list { list-style: none; margin: 0; padding: 0; }
 .activity-item {
   display: flex;
   align-items: baseline;
@@ -534,7 +632,6 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
   padding: 12px 2px;
   border-bottom: 1px solid var(--hair);
 }
-
 .activity-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .activity-desc { color: var(--ink); font-size: 14px; }
 .activity-pid { font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); }
@@ -543,15 +640,15 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
 .activity-tag[data-kind="failed"] { color: var(--signal); }
 
 .empty-state {
-  padding: 32px 0;
+  padding: 36px 0;
   display: flex;
   flex-direction: column;
-  gap: 6px;
+  align-items: flex-start;
+  gap: 8px;
 }
 .empty-title { font-size: 15px; font-weight: 500; color: var(--ink); }
 .empty-desc { font-size: 13px; color: var(--ink-muted); }
 
-/* Ports view */
 .ports-toolbar {
   display: flex;
   flex-wrap: wrap;
@@ -563,10 +660,15 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
 .ports-actions { display: flex; align-items: center; gap: 8px; }
 .ports-table th { text-align: left; }
 .ports-table th.num, .ports-table td.num { text-align: right; font-family: var(--font-mono); }
-.ports-table td { font-family: var(--font-mono); font-size: 12px; color: var(--ink-2); padding: 8px 10px; border-bottom: 1px solid rgba(37, 37, 45, 0.55); }
+.ports-table td {
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-2);
+  padding: 8px 10px;
+  border-bottom: 1px solid var(--hair-soft);
+}
 .ports-table td.proc-col { font-family: var(--font-ui); font-size: 13px; color: var(--ink); }
 
-/* Diagnostics view */
 .diag-gate {
   background: var(--surface);
   border: 1px solid var(--hair);
@@ -595,7 +697,7 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
 .diag-key { color: var(--ink-muted); font-size: 13px; }
 .diag-val { font-family: var(--font-mono); font-size: 13px; color: var(--ink); }
 
-/* Native <dialog> modals (never nested!) */
+/* Native <dialog> top-layer animation (modern-web-guidance: @starting-style + overlay + allow-discrete) */
 dialog {
   padding: 0;
   border: 1px solid var(--hair-strong);
@@ -603,50 +705,76 @@ dialog {
   background: var(--surface);
   color: var(--ink);
   overscroll-behavior: contain;
-  box-shadow: 0 24px 64px rgba(0, 0, 0, 0.55);
+  box-shadow: var(--shadow-modal);
+  opacity: 0;
+  transition-property: opacity, transform, display, overlay;
+  transition-duration: 0.22s;
+  transition-timing-function: cubic-bezier(0.22, 1, 0.36, 1);
+  transition-behavior: allow-discrete;
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(6px) scale(0.96);
+  }
 }
 dialog::backdrop {
-  background: rgba(6, 6, 9, 0.72);
+  background-color: transparent;
   overscroll-behavior: contain;
+  transition-property: background-color, display, overlay;
+  transition-duration: 0.22s;
+  transition-timing-function: ease-out;
+  transition-behavior: allow-discrete;
+}
+dialog[open]:where(:not([data-closing])) {
+  opacity: 1;
+  @starting-style { opacity: 0; }
+  @media (prefers-reduced-motion: no-preference) {
+    transform: translateY(0) scale(1);
+    @starting-style { transform: translateY(6px) scale(0.96); }
+  }
+  &::backdrop {
+    background-color: var(--backdrop);
+    @starting-style { background-color: transparent; }
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  dialog, dialog::backdrop { transition-duration: 0.08s; }
+  ::view-transition-group(*),
+  ::view-transition-old(*),
+  ::view-transition-new(*) { animation: none !important; }
 }
 
 /* Recordly-inspired 2-step Welcome dialog */
-.welcome-modal { width: min(612px, calc(100vw - 24px)); }
+.welcome-modal { width: min(632px, calc(100vw - 24px)); }
 .welcome-banner {
+  position: relative;
   margin: 12px 12px 0;
-  height: 104px;
-  border-radius: 10px;
+  height: 108px;
+  border-radius: 11px;
   background: var(--bg);
   display: grid;
   place-items: center;
 }
+.welcome-quick-prefs {
+  position: absolute;
+  top: 10px;
+  right: 10px;
+  display: flex;
+  gap: 6px;
+}
+.btn-chip {
+  padding: 5px 9px;
+  font-size: 12px;
+  background: var(--surface);
+}
+
 .welcome-body {
   padding: 26px 36px 24px;
   display: flex;
   flex-direction: column;
   gap: 18px;
 }
-.welcome-body[hidden] { display: none; }
-.welcome-head {
-  text-align: center;
-  display: flex;
-  flex-direction: column;
-  gap: 8px;
-}
-.welcome-head h2 {
-  margin: 0;
-  font-size: 24px;
-  font-weight: 600;
-  letter-spacing: -0.02em;
-}
-.welcome-head p {
-  margin: 0 auto;
-  max-width: 460px;
-  font-size: 14px;
-  color: var(--ink-2);
-  line-height: 1.5;
-}
-
+.welcome-head { text-align: center; display: flex; flex-direction: column; gap: 8px; }
+.welcome-head h2 { margin: 0; font-size: 24px; font-weight: 600; letter-spacing: -0.02em; }
+.welcome-head p { margin: 0 auto; max-width: 480px; font-size: 14px; color: var(--ink-2); line-height: 1.55; }
 .welcome-facts {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
@@ -660,7 +788,7 @@ dialog::backdrop {
 .setup-rows { display: flex; flex-direction: column; }
 .setup-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 176px;
+  grid-template-columns: minmax(0, 1fr) 184px;
   align-items: center;
   gap: 18px;
   padding: 16px 0;
@@ -668,7 +796,6 @@ dialog::backdrop {
 }
 .setup-row-title { font-size: 14px; font-weight: 600; color: var(--ink); }
 .setup-row-desc { font-size: 13px; color: var(--ink-muted); margin-top: 3px; }
-
 .status-chip {
   display: inline-flex;
   align-items: center;
@@ -682,11 +809,7 @@ dialog::backdrop {
   border: 1px solid var(--hair);
   color: var(--ink-2);
 }
-.status-chip[data-ok="true"] {
-  background: var(--ok-bg);
-  border-color: var(--ok);
-  color: var(--ok);
-}
+.status-chip[data-ok="true"] { background: var(--ok-bg); border-color: var(--ok); color: var(--ok); }
 
 .welcome-footer {
   display: grid;
@@ -703,12 +826,12 @@ dialog::backdrop {
   width: 6px;
   border-radius: 3px;
   background: var(--hair-strong);
-  transition: width 160ms ease, background 160ms ease;
+  transition: width 220ms cubic-bezier(0.22, 1, 0.36, 1), background-color 180ms ease;
 }
 .step-dot[data-active="true"] { width: 18px; background: var(--ink); }
 
 /* Process Inspector dialog */
-.inspect-modal { width: min(580px, calc(100vw - 24px)); }
+.inspect-modal { width: min(588px, calc(100vw - 24px)); }
 .inspect-head {
   display: flex;
   align-items: flex-start;
@@ -726,14 +849,9 @@ dialog::backdrop {
   word-break: break-all;
 }
 .inspect-body { padding: 18px 24px 22px; display: flex; flex-direction: column; gap: 18px; }
-.inspect-stats {
-  display: grid;
-  grid-template-columns: repeat(3, minmax(0, 1fr));
-  gap: 12px;
-}
+.inspect-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .inspect-stat-lbl { font-size: 11px; color: var(--ink-muted); }
 .inspect-stat-val { font-family: var(--font-mono); font-size: 14px; font-weight: 600; margin-top: 2px; }
-
 .handles-heading { font-size: 12px; font-weight: 500; color: var(--ink-muted); margin-bottom: 8px; }
 .handles-list { display: flex; flex-direction: column; gap: 7px; }
 .handle-row {
@@ -749,7 +867,6 @@ dialog::backdrop {
 .handle-fill { height: 100%; background: var(--ink-2); border-radius: 3px; }
 .handle-fill[data-top="true"] { background: var(--ink); }
 
-/* Responsive collapse below 840px */
 @media (max-width: 840px) {
   .app-shell { grid-template-columns: 1fr; }
   .sidebar {
@@ -758,20 +875,18 @@ dialog::backdrop {
     border-right: none;
     border-bottom: 1px solid var(--hair);
     padding: 12px 16px;
-    gap: 12px;
+    gap: 10px;
   }
   .nav-list { flex-direction: row; flex-wrap: wrap; gap: 4px; }
-  .sidebar-foot { flex-direction: row; align-items: center; justify-content: space-between; padding-top: 10px; }
+  .nav-indicator::before { left: 10px; right: 10px; top: auto; bottom: 2px; width: auto; height: 2px; }
+  .sidebar-foot { flex-direction: row; flex-wrap: wrap; align-items: center; justify-content: space-between; padding-top: 10px; }
+  .prefs-row { display: flex; gap: 6px; }
   .btn-quiet { width: auto; }
   .summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
   .charts-grid { grid-template-columns: 1fr; }
   .diag-row { grid-template-columns: 1fr; gap: 3px; }
   .setup-row { grid-template-columns: 1fr; gap: 10px; }
   .welcome-facts { grid-template-columns: 1fr; }
-}
-
-@media (prefers-reduced-motion: reduce) {
-  *, *::before, *::after { transition: none !important; animation: none !important; }
 }
 </style>
 </head>
@@ -780,61 +895,106 @@ dialog::backdrop {
   <aside class="sidebar" aria-label="Primary navigation">
     <div class="brand">
       <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="1" y="1" width="10" height="10" rx="2.5" fill="#f2f2f5"/>
-        <rect x="13" y="1" width="10" height="10" rx="2.5" fill="#e54837"/>
-        <rect x="1" y="13" width="10" height="10" rx="2.5" fill="#a8a8b3"/>
-        <rect x="13" y="13" width="10" height="10" rx="2.5" fill="#3a3a46"/>
+        <rect x="1" y="1" width="10" height="10" rx="2.5" fill="var(--ink)"/>
+        <rect x="13" y="1" width="10" height="10" rx="2.5" fill="var(--signal)"/>
+        <rect x="1" y="13" width="10" height="10" rx="2.5" fill="var(--ink-2)"/>
+        <rect x="13" y="13" width="10" height="10" rx="2.5" fill="var(--hair-strong)"/>
       </svg>
       <span class="brand-name">TaskGov</span>
     </div>
 
-    <nav class="nav-list">
-      <button type="button" class="nav-item" data-view="processes" aria-current="page">Processes</button>
-      <button type="button" class="nav-item" data-view="performance">Performance</button>
+    <nav class="nav-list" id="nav-list">
+      <span class="nav-indicator" id="nav-indicator" aria-hidden="true"></span>
+      <button type="button" class="nav-item" data-view="processes" aria-current="page">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="3.5" cy="4.5" r="1" fill="currentColor" stroke="none"/><line x1="7" y1="4.5" x2="15" y2="4.5"/><circle cx="3.5" cy="9" r="1" fill="currentColor" stroke="none"/><line x1="7" y1="9" x2="15" y2="9"/><circle cx="3.5" cy="13.5" r="1" fill="currentColor" stroke="none"/><line x1="7" y1="13.5" x2="15" y2="13.5"/></svg>
+          <span data-i18n="nav_processes">Processes</span>
+        </span>
+      </button>
+      <button type="button" class="nav-item" data-view="performance">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><polyline points="2 10.5 5 10.5 7.2 4.5 10.5 13.5 12.8 8 16 8"/></svg>
+          <span data-i18n="nav_performance">Performance</span>
+        </span>
+      </button>
       <button type="button" class="nav-item" data-view="activity">
-        <span>Activity</span>
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.2 14.5 4.4v4.4c0 3.3-2.3 5.8-5.5 7-3.2-1.2-5.5-3.7-5.5-7V4.4L9 2.2Z"/><polyline points="6.6 9.1 8.3 10.8 11.7 7.3"/></svg>
+          <span data-i18n="nav_activity">Activity</span>
+        </span>
         <span class="nav-count" id="nav-activity-count"></span>
       </button>
-      <button type="button" class="nav-item" data-view="ports">Ports</button>
-      <button type="button" class="nav-item" data-view="diagnostics">Diagnostics</button>
+      <button type="button" class="nav-item" data-view="ports">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="4" r="2"/><circle cx="4" cy="14" r="2"/><circle cx="14" cy="14" r="2"/><line x1="9" y1="6" x2="5.1" y2="12.2"/><line x1="9" y1="6" x2="12.9" y2="12.2"/></svg>
+          <span data-i18n="nav_ports">Ports</span>
+        </span>
+      </button>
+      <button type="button" class="nav-item" data-view="diagnostics">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5"/><circle cx="9" cy="9" r="1.6" fill="currentColor" stroke="none"/><line x1="9" y1="9" x2="13" y2="5.2"/></svg>
+          <span data-i18n="nav_diagnostics">Diagnostics</span>
+        </span>
+      </button>
     </nav>
 
     <div class="sidebar-foot">
-      <div class="conn-status" id="conn-status">Connecting…</div>
-      <button type="button" class="btn btn-quiet" id="btn-open-welcome">Welcome guide</button>
+      <div class="conn-status" id="conn-status" data-state="connecting">
+        <span class="conn-dot" aria-hidden="true"></span>
+        <span id="conn-status-text" data-i18n="conn_connecting">Connecting…</span>
+      </div>
+      <div class="prefs-row">
+        <button type="button" class="btn btn-quiet" id="btn-theme" aria-label="Toggle color theme">
+          <svg class="ico ico-sm" id="ico-theme" viewBox="0 0 18 18" aria-hidden="true"></svg>
+          <span id="lbl-theme">Light</span>
+        </button>
+        <button type="button" class="btn btn-quiet" id="btn-lang" aria-label="Switch language">
+          <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5"/><ellipse cx="9" cy="9" rx="3" ry="6.5"/><line x1="2.5" y1="9" x2="15.5" y2="9"/></svg>
+          <span id="lbl-lang">EN</span>
+        </button>
+      </div>
+      <button type="button" class="btn btn-quiet" id="btn-open-welcome" data-i18n="welcome_guide">Welcome guide</button>
     </div>
   </aside>
 
   <main class="main-pane">
     <header class="top-header">
       <div class="header-titles">
-        <h1 class="view-title" id="view-title">Processes</h1>
+        <h1 class="view-title" id="view-title" tabindex="-1">Processes</h1>
         <p class="view-sub" id="view-sub" role="status" aria-live="polite"></p>
       </div>
       <div class="header-actions">
-        <button type="button" class="btn" id="btn-restore" hidden>Restore defaults</button>
-        <button type="button" class="btn" id="btn-pause">Pause</button>
-        <button type="button" class="btn btn-primary" id="btn-mode" data-enforcing="false">Enable protection</button>
+        <button type="button" class="btn" id="btn-restore" hidden>
+          <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 9a5.5 5.5 0 1 0 1.6-3.9L3.5 6.7"/><polyline points="3.5 3.3 3.5 6.7 6.9 6.7"/></svg>
+          <span data-i18n="restore_defaults">Restore defaults</span>
+        </button>
+        <button type="button" class="btn" id="btn-pause">
+          <svg class="ico ico-sm" id="ico-pause" viewBox="0 0 18 18" aria-hidden="true"></svg>
+          <span id="lbl-pause">Pause</span>
+        </button>
+        <button type="button" class="btn btn-primary" id="btn-mode" data-enforcing="false">
+          <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.2 14.5 4.4v4.4c0 3.3-2.3 5.8-5.5 7-3.2-1.2-5.5-3.7-5.5-7V4.4L9 2.2Z"/></svg>
+          <span id="lbl-mode">Enable protection</span>
+        </button>
       </div>
     </header>
 
-    <!-- Processes view (dominant element: full-width clickable process list) -->
     <section class="view-panel" id="panel-processes">
       <div class="summary-strip" aria-label="System summary">
         <div class="summary-cell">
-          <span class="summary-label">CPU</span>
+          <span class="summary-label" data-i18n="metric_cpu">CPU</span>
           <span class="summary-value" id="sum-cpu">—</span>
         </div>
         <div class="summary-cell">
-          <span class="summary-label">Memory</span>
+          <span class="summary-label" data-i18n="metric_memory">Memory</span>
           <span class="summary-value" id="sum-mem">—</span>
         </div>
         <div class="summary-cell">
-          <span class="summary-label">GPU</span>
+          <span class="summary-label" data-i18n="metric_gpu">GPU</span>
           <span class="summary-value" id="sum-gpu">—</span>
         </div>
-        <div class="summary-cell" title="Upper-bound scheduler dispatch latency against your configured response budget">
-          <span class="summary-label">Response time</span>
+        <div class="summary-cell" id="cell-resp">
+          <span class="summary-label" data-i18n="metric_response">Response time</span>
           <span class="summary-value" id="sum-resp">—</span>
         </div>
       </div>
@@ -842,19 +1002,22 @@ dialog::backdrop {
       <div class="proc-section" style="margin-top: 18px;">
         <div class="proc-toolbar">
           <div class="search-group">
-            <label class="sr-only" for="proc-filter">Filter processes by name or PID</label>
-            <input type="search" id="proc-filter" class="search-input" placeholder="Filter by process name or PID">
-            <button type="button" class="btn" id="btn-clear-filter" hidden>Clear</button>
+            <label class="sr-only" for="proc-filter" data-i18n="filter_placeholder">Filter by process name or PID</label>
+            <div class="search-box">
+              <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="5"/><line x1="12" y1="12" x2="15.5" y2="15.5"/></svg>
+              <input type="search" id="proc-filter" class="search-input" placeholder="Filter by process name or PID">
+            </div>
+            <button type="button" class="btn" id="btn-clear-filter" hidden data-i18n="clear">Clear</button>
           </div>
           <div class="toolbar-right">
             <label class="mobile-sort-wrap">
-              <span>Sort</span>
+              <span data-i18n="sort_lbl">Sort</span>
               <select id="mobile-sort" class="mobile-sort-select" aria-label="Sort processes">
-                <option value="cpu">CPU</option>
-                <option value="rss">Memory</option>
-                <option value="io">Disk</option>
-                <option value="pid">PID</option>
-                <option value="name">Process</option>
+                <option value="cpu" data-i18n="col_cpu">CPU</option>
+                <option value="rss" data-i18n="col_memory">Memory</option>
+                <option value="io" data-i18n="col_disk">Disk</option>
+                <option value="pid" data-i18n="col_pid">PID</option>
+                <option value="name" data-i18n="col_process">Process</option>
               </select>
             </label>
             <span class="reconcile-text" id="reconcile-meta"></span>
@@ -867,22 +1030,22 @@ dialog::backdrop {
             <thead>
               <tr>
                 <th scope="col" data-key="name">
-                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort">Process</button>
+                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort" data-i18n="col_process">Process</button>
                 </th>
                 <th scope="col" class="col-pid" data-key="pid">
-                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort">PID</button>
+                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort" data-i18n="col_pid">PID</button>
                 </th>
                 <th scope="col" class="col-cpu" data-key="cpu" aria-sort="descending">
-                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort">CPU</button>
+                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort" data-i18n="col_cpu">CPU</button>
                 </th>
                 <th scope="col" class="col-mem" data-key="rss">
-                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort">Memory</button>
+                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort" data-i18n="col_memory">Memory</button>
                 </th>
                 <th scope="col" class="col-io" data-key="io">
-                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort">Disk</button>
+                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort" data-i18n="col_disk">Disk</button>
                 </th>
-                <th scope="col" class="col-status">Status</th>
-                <th scope="col" class="col-chev"><span class="sr-only">Inspect</span></th>
+                <th scope="col" class="col-status" data-i18n="col_status">Status</th>
+                <th scope="col" class="col-chev"><span class="sr-only" data-i18n="inspect">Inspect</span></th>
               </tr>
             </thead>
             <tbody id="proc-tbody"></tbody>
@@ -894,80 +1057,96 @@ dialog::backdrop {
       </div>
     </section>
 
-    <!-- Performance view: straight-line + square-mark charts -->
     <section class="view-panel" id="panel-performance" hidden>
       <div class="charts-grid">
         <article class="chart-card" id="card-cpu">
           <div class="chart-head">
-            <span class="chart-title">CPU</span>
-            <span class="chart-value" id="perf-cpu-val">—</span>
+            <span class="chart-title" data-i18n="metric_cpu">CPU</span>
+            <span class="chart-readout">
+              <span class="chart-hover-tag" id="hover-cpu" hidden></span>
+              <span class="chart-value" id="perf-cpu-val">—</span>
+            </span>
           </div>
           <div class="chart-sub" id="perf-cpu-sub"></div>
-          <svg class="chart-svg" id="chart-cpu" viewBox="0 0 420 112" preserveAspectRatio="none" role="img" aria-label="CPU usage history"></svg>
+          <svg class="chart-svg" id="chart-cpu" viewBox="0 0 420 114" preserveAspectRatio="none" role="img" aria-label="CPU usage history"></svg>
         </article>
         <article class="chart-card" id="card-mem">
           <div class="chart-head">
-            <span class="chart-title">Memory</span>
-            <span class="chart-value" id="perf-mem-val">—</span>
+            <span class="chart-title" data-i18n="metric_memory">Memory</span>
+            <span class="chart-readout">
+              <span class="chart-hover-tag" id="hover-mem" hidden></span>
+              <span class="chart-value" id="perf-mem-val">—</span>
+            </span>
           </div>
           <div class="chart-sub" id="perf-mem-sub"></div>
-          <svg class="chart-svg" id="chart-mem" viewBox="0 0 420 112" preserveAspectRatio="none" role="img" aria-label="Memory usage history"></svg>
+          <svg class="chart-svg" id="chart-mem" viewBox="0 0 420 114" preserveAspectRatio="none" role="img" aria-label="Memory usage history"></svg>
         </article>
         <article class="chart-card" id="card-gpu">
           <div class="chart-head">
-            <span class="chart-title">GPU</span>
-            <span class="chart-value" id="perf-gpu-val">—</span>
+            <span class="chart-title" data-i18n="metric_gpu">GPU</span>
+            <span class="chart-readout">
+              <span class="chart-hover-tag" id="hover-gpu" hidden></span>
+              <span class="chart-value" id="perf-gpu-val">—</span>
+            </span>
           </div>
           <div class="chart-sub" id="perf-gpu-sub"></div>
-          <svg class="chart-svg" id="chart-gpu" viewBox="0 0 420 112" preserveAspectRatio="none" role="img" aria-label="GPU usage history"></svg>
+          <svg class="chart-svg" id="chart-gpu" viewBox="0 0 420 114" preserveAspectRatio="none" role="img" aria-label="GPU usage history"></svg>
         </article>
         <article class="chart-card" id="card-disk">
           <div class="chart-head">
-            <span class="chart-title">Disk</span>
-            <span class="chart-value" id="perf-disk-val">—</span>
+            <span class="chart-title" data-i18n="metric_disk">Disk</span>
+            <span class="chart-readout">
+              <span class="chart-hover-tag" id="hover-disk" hidden></span>
+              <span class="chart-value" id="perf-disk-val">—</span>
+            </span>
           </div>
           <div class="chart-sub" id="perf-disk-sub"></div>
-          <svg class="chart-svg" id="chart-disk" viewBox="0 0 420 112" preserveAspectRatio="none" role="img" aria-label="Disk throughput history"></svg>
+          <svg class="chart-svg" id="chart-disk" viewBox="0 0 420 114" preserveAspectRatio="none" role="img" aria-label="Disk throughput history"></svg>
         </article>
         <article class="chart-card span-2" id="card-net">
           <div class="chart-head">
-            <span class="chart-title">Network</span>
-            <span class="chart-value" id="perf-net-val">—</span>
+            <span class="chart-title" data-i18n="metric_network">Network</span>
+            <span class="chart-readout">
+              <span class="chart-hover-tag" id="hover-net" hidden></span>
+              <span class="chart-value" id="perf-net-val">—</span>
+            </span>
           </div>
           <div class="chart-sub" id="perf-net-sub"></div>
-          <svg class="chart-svg" id="chart-net" viewBox="0 0 860 112" preserveAspectRatio="none" role="img" aria-label="Network throughput history"></svg>
+          <svg class="chart-svg" id="chart-net" viewBox="0 0 860 114" preserveAspectRatio="none" role="img" aria-label="Network throughput history"></svg>
         </article>
       </div>
     </section>
 
-    <!-- Activity view -->
     <section class="view-panel" id="panel-activity" hidden>
       <div class="empty-state" id="activity-empty">
-        <div class="empty-title">No protection actions recorded yet</div>
-        <div class="empty-desc">System load is within your response-time target.</div>
+        <svg width="28" height="28" viewBox="0 0 18 18" class="ico" style="color:var(--ink-muted);" aria-hidden="true"><path d="M9 2.2 14.5 4.4v4.4c0 3.3-2.3 5.8-5.5 7-3.2-1.2-5.5-3.7-5.5-7V4.4L9 2.2Z"/><polyline points="6.6 9.1 8.3 10.8 11.7 7.3"/></svg>
+        <div class="empty-title" data-i18n="activity_empty_title">No protection actions recorded yet</div>
+        <div class="empty-desc" data-i18n="activity_empty_desc">System load is within your response-time target.</div>
       </div>
       <ul class="activity-list" id="activity-list" hidden></ul>
     </section>
 
-    <!-- Ports view (lazy loaded) -->
     <section class="view-panel" id="panel-ports" hidden>
       <div class="ports-toolbar">
-        <span class="reconcile-text" id="ports-meta">Loading network endpoints…</span>
+        <span class="reconcile-text" id="ports-meta" data-i18n="ports_loading">Loading network endpoints…</span>
         <div class="ports-actions">
-          <button type="button" class="btn btn-active" id="btn-ports-listen">Listening only</button>
-          <button type="button" class="btn" id="btn-ports-refresh">Refresh</button>
+          <button type="button" class="btn btn-active" id="btn-ports-listen" data-i18n="listening_only">Listening only</button>
+          <button type="button" class="btn" id="btn-ports-refresh">
+            <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><path d="M14.5 9a5.5 5.5 0 1 1-1.6-3.9l1.6 1.6"/><polyline points="14.5 3.3 14.5 6.7 11.1 6.7"/></svg>
+            <span data-i18n="refresh">Refresh</span>
+          </button>
         </div>
       </div>
       <div class="table-wrap">
         <table class="data-table ports-table">
           <thead>
             <tr>
-              <th style="width: 72px;">Protocol</th>
-              <th>Local address</th>
-              <th>Remote address</th>
-              <th style="width: 112px;">State</th>
-              <th class="num" style="width: 78px;">PID</th>
-              <th>Process</th>
+              <th style="width: 72px;" data-i18n="port_proto">Protocol</th>
+              <th data-i18n="port_local">Local address</th>
+              <th data-i18n="port_remote">Remote address</th>
+              <th style="width: 112px;" data-i18n="port_state">State</th>
+              <th class="num" style="width: 78px;" data-i18n="col_pid">PID</th>
+              <th data-i18n="col_process">Process</th>
             </tr>
           </thead>
           <tbody id="ports-tbody"></tbody>
@@ -975,11 +1154,10 @@ dialog::backdrop {
       </div>
     </section>
 
-    <!-- Diagnostics view -->
     <section class="view-panel" id="panel-diagnostics" hidden>
       <div class="diag-gate">
         <div class="diag-gate-head">
-          <span class="diag-gate-title">Conformal latency gate</span>
+          <span class="diag-gate-title" data-i18n="diag_gate_title">Conformal latency gate</span>
           <span class="diag-gate-val" id="diag-qhat">—</span>
         </div>
         <svg class="ruler-svg" id="diag-ruler" viewBox="0 0 600 22" preserveAspectRatio="none" role="img" aria-label="Latency budget ruler"></svg>
@@ -990,55 +1168,63 @@ dialog::backdrop {
   </main>
 </div>
 
-<!-- Recordly-inspired 2-step Welcome & Setup dialog -->
 <dialog id="welcome-dialog" class="welcome-modal" closedby="any" aria-labelledby="welcome-heading">
   <div class="welcome-banner">
+    <div class="welcome-quick-prefs">
+      <button type="button" class="btn btn-chip" id="btn-welcome-theme" aria-label="Toggle color theme">
+        <svg class="ico ico-sm" id="ico-welcome-theme" viewBox="0 0 18 18" aria-hidden="true"></svg>
+      </button>
+      <button type="button" class="btn btn-chip" id="btn-welcome-lang" aria-label="Switch language">
+        <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5"/><ellipse cx="9" cy="9" rx="3" ry="6.5"/><line x1="2.5" y1="9" x2="15.5" y2="9"/></svg>
+        <span id="lbl-welcome-lang">EN</span>
+      </button>
+    </div>
     <svg width="42" height="42" viewBox="0 0 42 42" aria-hidden="true">
-      <rect x="1" y="1" width="18" height="18" rx="4.5" fill="#f2f2f5"/>
-      <rect x="23" y="1" width="18" height="18" rx="4.5" fill="#e54837"/>
-      <rect x="1" y="23" width="18" height="18" rx="4.5" fill="#a8a8b3"/>
-      <rect x="23" y="23" width="18" height="18" rx="4.5" fill="#3a3a46"/>
+      <rect x="1" y="1" width="18" height="18" rx="4.5" fill="var(--ink)"/>
+      <rect x="23" y="1" width="18" height="18" rx="4.5" fill="var(--signal)"/>
+      <rect x="1" y="23" width="18" height="18" rx="4.5" fill="var(--ink-2)"/>
+      <rect x="23" y="23" width="18" height="18" rx="4.5" fill="var(--hair-strong)"/>
     </svg>
   </div>
 
   <div class="welcome-body" id="welcome-step-0">
     <div class="welcome-head">
-      <h2 id="welcome-heading">Welcome to TaskGov</h2>
-      <p>Keeps your active window responsive when background builds, video exports, or updates saturate your CPU — with automatic full restoration on exit.</p>
+      <h2 id="welcome-heading" data-i18n="welcome_title_1">Welcome to TaskGov</h2>
+      <p data-i18n="welcome_desc_1">Keeps your active window responsive when background builds, video exports, or updates saturate your CPU — with automatic full restoration on exit.</p>
     </div>
     <div class="welcome-facts">
       <div>
-        <div class="fact-label">Processor</div>
-        <div class="fact-value" id="fact-cpu">Detecting…</div>
+        <div class="fact-label" data-i18n="fact_processor">Processor</div>
+        <div class="fact-value" id="fact-cpu">—</div>
       </div>
       <div>
-        <div class="fact-label">Memory</div>
-        <div class="fact-value" id="fact-ram">Detecting…</div>
+        <div class="fact-label" data-i18n="fact_memory">Memory</div>
+        <div class="fact-value" id="fact-ram">—</div>
       </div>
       <div>
-        <div class="fact-label">Engine</div>
-        <div class="fact-value" id="fact-engine">Connecting…</div>
+        <div class="fact-label" data-i18n="fact_engine">Engine</div>
+        <div class="fact-value" id="fact-engine">—</div>
       </div>
     </div>
   </div>
 
   <div class="welcome-body" id="welcome-step-1" hidden>
     <div class="welcome-head">
-      <h2>Choose how TaskGov runs</h2>
-      <p>You can switch modes or restore default priorities at any time.</p>
+      <h2 data-i18n="welcome_title_2">Choose how TaskGov runs</h2>
+      <p data-i18n="welcome_desc_2">You can switch modes or restore default priorities at any time.</p>
     </div>
     <div class="setup-rows">
       <div class="setup-row">
         <div>
-          <div class="setup-row-title">Background protection</div>
-          <div class="setup-row-desc">Lower heavy background tasks automatically when active apps need CPU.</div>
+          <div class="setup-row-title" data-i18n="setup_prot_title">Background protection</div>
+          <div class="setup-row-desc" data-i18n="setup_prot_desc">Lower heavy background tasks automatically when active apps need CPU.</div>
         </div>
         <button type="button" class="btn" id="btn-welcome-mode" style="width:100%;">Observe only</button>
       </div>
       <div class="setup-row">
         <div>
-          <div class="setup-row-title">Background service</div>
-          <div class="setup-row-desc" id="welcome-svc-desc">Checking local service connection…</div>
+          <div class="setup-row-title" data-i18n="setup_svc_title">Background service</div>
+          <div class="setup-row-desc" id="welcome-svc-desc" data-i18n="conn_connecting">Checking local service connection…</div>
         </div>
         <span class="status-chip" id="welcome-svc-chip" data-ok="false">Standalone</span>
       </div>
@@ -1059,19 +1245,21 @@ dialog::backdrop {
   </div>
 </dialog>
 
-<!-- Process Inspector dialog (never nested with Welcome) -->
 <dialog id="inspect-dialog" class="inspect-modal" closedby="any" aria-labelledby="inspect-title">
   <div class="inspect-head">
     <div style="min-width: 0;">
       <h2 class="inspect-title" id="inspect-title">Process</h2>
       <p class="inspect-path" id="inspect-path"></p>
     </div>
-    <button type="button" class="btn" id="btn-close-inspect">Close</button>
+    <button type="button" class="btn" id="btn-close-inspect">
+      <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><line x1="4.5" y1="4.5" x2="13.5" y2="13.5"/><line x1="13.5" y1="4.5" x2="4.5" y2="13.5"/></svg>
+      <span data-i18n="close">Close</span>
+    </button>
   </div>
   <div class="inspect-body">
     <div class="inspect-stats" id="inspect-stats"></div>
     <div>
-      <div class="handles-heading">Kernel handle types</div>
+      <div class="handles-heading" data-i18n="kernel_handles">Kernel handle types</div>
       <div class="handles-list" id="inspect-handles"></div>
     </div>
   </div>
@@ -1083,13 +1271,184 @@ dialog::backdrop {
   const SVG_NS = 'http://www.w3.org/2000/svg';
   const VALID_VIEWS = new Set(['processes', 'performance', 'activity', 'ports', 'diagnostics']);
   const VALID_SORTS = new Set(['cpu', 'rss', 'io', 'pid', 'name']);
-  const VIEW_LABELS = {
-    processes: 'Processes',
-    performance: 'Performance',
-    activity: 'Activity',
-    ports: 'Ports',
-    diagnostics: 'Diagnostics',
+
+  const DICT = {
+    vi: {
+      nav_processes: 'Tiến trình', nav_performance: 'Hiệu năng', nav_activity: 'Hoạt động',
+      nav_ports: 'Cổng mạng', nav_diagnostics: 'Chẩn đoán',
+      conn_connecting: 'Đang kết nối…', conn_service: 'Dịch vụ nền đang chạy',
+      conn_disconnected: 'Mất kết nối dịch vụ', conn_standalone: 'Chế độ độc lập',
+      theme_light: 'Sáng', theme_dark: 'Tối', lang_code: 'VI', welcome_guide: 'Hướng dẫn nhanh',
+      restore_defaults: 'Khôi phục mặc định', pause: 'Tạm dừng', resume: 'Tiếp tục',
+      enable_protection: 'Bật bảo vệ', pause_protection: 'Tạm tắt bảo vệ',
+      active_window: 'Cửa sổ đang dùng',
+      metric_cpu: 'CPU', metric_memory: 'Bộ nhớ', metric_gpu: 'GPU', metric_response: 'Độ trễ phản hồi',
+      metric_disk: 'Ổ đĩa', metric_network: 'Mạng', unavailable: 'Không có',
+      resp_tooltip: 'Cận trên độ trễ điều phối nhân Windows so với ngưỡng phản hồi mục tiêu',
+      filter_placeholder: 'Lọc theo tên tiến trình hoặc PID', clear: 'Xóa', sort_lbl: 'Sắp xếp',
+      col_process: 'Tiến trình', col_pid: 'PID', col_cpu: 'CPU', col_memory: 'Bộ nhớ',
+      col_disk: 'Ổ đĩa', col_status: 'Trạng thái', inspect: 'Chi tiết',
+      badge_high_load: 'Tải cao', badge_active: 'Đang dùng',
+      show_fewer: 'Thu gọn', show_more: (n) => `Xem thêm (${n} tiến trình)`,
+      reconcile_match: (a, b) => `${a} khớp / ${b} tiến trình`,
+      reconcile_shown: (a, b) => `Hiển thị ${a} / ${b} tiến trình`,
+      cpu_sub: (p, t) => `${p} tiến trình, ${t} luồng`,
+      ram_sub: (u, t) => `Đang dùng ${u} GB / ${t} GB`,
+      gpu_sub: (m) => `${m} MiB bộ nhớ đồ họa`, no_gpu_counter: 'Chưa phát hiện bộ đếm GPU',
+      disk_sub: (r, w) => `Đọc ${r}   Ghi ${w}`, net_sub: (d, u) => `Tải xuống ${d}   Tải lên ${u}`,
+      activity_empty_title: 'Chưa có tác động bảo vệ nào được ghi nhận',
+      activity_empty_desc: 'Tải hệ thống đang nằm gọn trong ngưỡng độ trễ mục tiêu.',
+      outcome_applied: 'Đã áp dụng', outcome_preview: 'Xem trước', outcome_observed: 'Quan sát',
+      outcome_denied: 'Giới hạn quyền', outcome_exited: 'Đã thoát', outcome_failed: 'Thất bại', outcome_skipped: 'Bỏ qua',
+      system_lbl: 'Hệ thống',
+      listening_only: 'Chỉ cổng đang nghe', all_endpoints: 'Tất cả kết nối', refresh: 'Làm mới',
+      ports_loading: 'Đang tải danh sách cổng mạng…',
+      ports_meta: (a, b) => `Hiển thị ${a} / ${b} cổng mạng`,
+      port_proto: 'Giao thức', port_local: 'Địa chỉ cục bộ', port_remote: 'Địa chỉ đích', port_state: 'Trạng thái',
+      diag_gate_title: 'Cổng độ trễ Conformal',
+      diag_qhat: (q, b) => `q_hat ${q} ms / ngưỡng ${b} ms`,
+      diag_foot: (c, u, d) => `e-CUSUM ${c}   Chặn uPIP ${u}   Khóa chết ${d}`,
+      diag_conn: 'Kết nối', diag_conn_ipc: 'Client mỏng qua Named Pipe IPC', diag_conn_standalone: 'Bộ thu thập cục bộ độc lập',
+      diag_svc_overhead: 'Tải dịch vụ nền', diag_web_footprint: 'Tài nguyên bảng web',
+      diag_restrained: 'Tiến trình điều tiết', diag_topo: 'Cấu trúc lõi CPU',
+      diag_svc_handles: (m, h) => `${m} MiB RSS   ${h} handle dịch vụ`,
+      diag_restraints_val: (e, a) => `${e} đang áp dụng   ${a} đang theo dõi`,
+      diag_cores_val: (n, m) => `${n} luồng logic (${m})`,
+      welcome_title_1: 'Chào mừng đến với TaskGov',
+      welcome_desc_1: 'Giữ cửa sổ bạn đang làm việc luôn mượt mà khi tác vụ nền như biên dịch, xuất video hay cập nhật chiếm trọn CPU — và tự động khôi phục nguyên trạng khi thoát.',
+      fact_processor: 'Bộ xử lý', fact_memory: 'Bộ nhớ', fact_engine: 'Động cơ',
+      fact_cores: (n) => `${n} luồng xử lý`, fact_svc_ok: 'Dịch vụ đã kết nối', fact_standalone: 'Sẵn sàng (độc lập)',
+      welcome_title_2: 'Chọn cách TaskGov hoạt động',
+      welcome_desc_2: 'Bạn có thể chuyển chế độ hoặc khôi phục ưu tiên mặc định bất cứ lúc nào.',
+      setup_prot_title: 'Bảo vệ tiến trình nền',
+      setup_prot_desc: 'Tự động hạ ưu tiên tác vụ nền nặng khi ứng dụng đang mở cần CPU.',
+      mode_protect: 'Đang bảo vệ', mode_observe: 'Chỉ quan sát',
+      setup_svc_title: 'Dịch vụ chạy nền 24/7',
+      setup_svc_ok: 'Đã kết nối với dịch vụ nền cục bộ.',
+      setup_svc_standalone: 'Đang chạy trực tiếp trong phiên này. Cài dịch vụ để chạy tự động 24/7.',
+      chip_svc_active: 'Đang hoạt động', chip_standalone: 'Độc lập',
+      skip: 'Bỏ qua', back: 'Quay lại', continue_btn: 'Tiếp tục', open_taskgov: 'Mở TaskGov',
+      close: 'Đóng', kernel_handles: 'Phân bổ handle nhân hệ điều hành',
+      inspect_loading: 'Đang tải thông tin tiến trình…',
+      inspect_protected: 'Tiến trình hệ thống hoặc được bảo vệ',
+      inspect_exited: 'Tiến trình đã thoát hoặc không thể truy cập.',
+      inspect_no_handles: 'Không có phân bổ handle chi tiết cho tiến trình này.',
+      stat_private: 'Bộ nhớ riêng', stat_threads: 'Luồng', stat_handles: 'Handle', stat_pf: 'Lỗi trang',
+      toast_prot_paused: 'Đã tạm dừng bảo vệ (chỉ quan sát)',
+      toast_prot_enabled: 'Đã bật bảo vệ tự động cho ứng dụng đang dùng',
+      toast_restored: 'Đã khôi phục ưu tiên mặc định',
+      toast_sampling_paused: 'Đã tạm dừng cập nhật trực tiếp',
+      toast_sampling_resumed: 'Đã tiếp tục cập nhật trực tiếp',
+      sorted_by: (col, dir) => `Đã sắp xếp theo ${col} (${dir === 'ascending' ? 'tăng dần' : 'giảm dần'})`,
+    },
+    en: {
+      nav_processes: 'Processes', nav_performance: 'Performance', nav_activity: 'Activity',
+      nav_ports: 'Ports', nav_diagnostics: 'Diagnostics',
+      conn_connecting: 'Connecting…', conn_service: 'Background service',
+      conn_disconnected: 'Service disconnected', conn_standalone: 'Standalone mode',
+      theme_light: 'Light', theme_dark: 'Dark', lang_code: 'EN', welcome_guide: 'Welcome guide',
+      restore_defaults: 'Restore defaults', pause: 'Pause', resume: 'Resume',
+      enable_protection: 'Enable protection', pause_protection: 'Pause protection',
+      active_window: 'Active window',
+      metric_cpu: 'CPU', metric_memory: 'Memory', metric_gpu: 'GPU', metric_response: 'Response time',
+      metric_disk: 'Disk', metric_network: 'Network', unavailable: 'Unavailable',
+      resp_tooltip: 'Upper-bound scheduler dispatch latency against your configured response budget',
+      filter_placeholder: 'Filter by process name or PID', clear: 'Clear', sort_lbl: 'Sort',
+      col_process: 'Process', col_pid: 'PID', col_cpu: 'CPU', col_memory: 'Memory',
+      col_disk: 'Disk', col_status: 'Status', inspect: 'Inspect',
+      badge_high_load: 'High load', badge_active: 'Active',
+      show_fewer: 'Show fewer', show_more: (n) => `Show more (${n} remaining)`,
+      reconcile_match: (a, b) => `${a} matching of ${b} processes`,
+      reconcile_shown: (a, b) => `${a} of ${b} processes`,
+      cpu_sub: (p, t) => `${p} processes, ${t} threads`,
+      ram_sub: (u, t) => `${u} GB used of ${t} GB`,
+      gpu_sub: (m) => `${m} MiB graphics memory`, no_gpu_counter: 'No active GPU counter',
+      disk_sub: (r, w) => `Read ${r}   Write ${w}`, net_sub: (d, u) => `Download ${d}   Upload ${u}`,
+      activity_empty_title: 'No protection actions recorded yet',
+      activity_empty_desc: 'System load is within your response-time target.',
+      outcome_applied: 'Applied', outcome_preview: 'Preview', outcome_observed: 'Observed',
+      outcome_denied: 'Access limited', outcome_exited: 'Process exited', outcome_failed: 'Failed', outcome_skipped: 'Skipped',
+      system_lbl: 'System',
+      listening_only: 'Listening only', all_endpoints: 'All endpoints', refresh: 'Refresh',
+      ports_loading: 'Loading network endpoints…',
+      ports_meta: (a, b) => `${a} shown of ${b} endpoints`,
+      port_proto: 'Protocol', port_local: 'Local address', port_remote: 'Remote address', port_state: 'State',
+      diag_gate_title: 'Conformal latency gate',
+      diag_qhat: (q, b) => `q_hat ${q} ms / budget ${b} ms`,
+      diag_foot: (c, u, d) => `e-CUSUM ${c}   uPIP blockers ${u}   Deadlock cycles ${d}`,
+      diag_conn: 'Connection', diag_conn_ipc: 'Named Pipe IPC thin client', diag_conn_standalone: 'Standalone local collector',
+      diag_svc_overhead: 'Service overhead', diag_web_footprint: 'Web console footprint',
+      diag_restrained: 'Restrained processes', diag_topo: 'CPU topology',
+      diag_svc_handles: (m, h) => `${m} MiB RSS   ${h} service handles`,
+      diag_restraints_val: (e, a) => `${e} enforced   ${a} tracked`,
+      diag_cores_val: (n, m) => `${n} logical cores (${m})`,
+      welcome_title_1: 'Welcome to TaskGov',
+      welcome_desc_1: 'Keeps your active window responsive when background builds, video exports, or updates saturate your CPU — with automatic full restoration on exit.',
+      fact_processor: 'Processor', fact_memory: 'Memory', fact_engine: 'Engine',
+      fact_cores: (n) => `${n} logical cores`, fact_svc_ok: 'Service connected', fact_standalone: 'Standalone ready',
+      welcome_title_2: 'Choose how TaskGov runs',
+      welcome_desc_2: 'You can switch modes or restore default priorities at any time.',
+      setup_prot_title: 'Background protection',
+      setup_prot_desc: 'Lower heavy background tasks automatically when active apps need CPU.',
+      mode_protect: 'Protect active apps', mode_observe: 'Observe only',
+      setup_svc_title: 'Background service',
+      setup_svc_ok: 'Connected to the local TaskGov background service.',
+      setup_svc_standalone: 'Running directly in this session. Install the service for 24/7 logon startup.',
+      chip_svc_active: 'Service active', chip_standalone: 'Standalone',
+      skip: 'Skip', back: 'Back', continue_btn: 'Continue', open_taskgov: 'Open TaskGov',
+      close: 'Close', kernel_handles: 'Kernel handle types',
+      inspect_loading: 'Loading process details…',
+      inspect_protected: 'Protected or kernel process',
+      inspect_exited: 'Process has exited or is no longer accessible.',
+      inspect_no_handles: 'Kernel handle breakdown is unavailable for this process.',
+      stat_private: 'Private memory', stat_threads: 'Threads', stat_handles: 'Handles', stat_pf: 'Page faults',
+      toast_prot_paused: 'Protection paused (observe only)',
+      toast_prot_enabled: 'Background protection enabled',
+      toast_restored: 'Restored default priorities',
+      toast_sampling_paused: 'Live sampling paused',
+      toast_sampling_resumed: 'Live sampling resumed',
+      sorted_by: (col, dir) => `Sorted by ${col}, ${dir}`,
+    },
   };
+
+  // Closed-form damped harmonic oscillator matching Rust `Spring1D` exactly
+  function createSpring(initial, opts) {
+    const response = (opts && opts.response) || 0.24;
+    const zeta = (opts && opts.dampingRatio) || 0.92;
+    const posEps = (opts && opts.posEps) || 0.15;
+    const velEps = (opts && opts.velEps) || 0.8;
+    const w0 = (Math.PI * 2) / Math.max(response, 0.01);
+    return {
+      pos: initial, vel: 0, target: initial,
+      snap(v) { this.pos = v; this.target = v; this.vel = 0; },
+      setTarget(v) { this.target = v; },
+      isSettled() { return Math.abs(this.pos - this.target) <= posEps && Math.abs(this.vel) <= velEps; },
+      step(dt) {
+        if (this.isSettled()) { this.pos = this.target; this.vel = 0; return false; }
+        const t = Math.min(Math.max(dt, 0.001), 0.1);
+        const y0 = this.pos - this.target;
+        const v0 = this.vel;
+        let y, v;
+        if (Math.abs(zeta - 1) < 1e-5) {
+          const e = Math.exp(-w0 * t), c2 = v0 + w0 * y0;
+          y = e * (y0 + c2 * t); v = e * (v0 - w0 * c2 * t);
+        } else if (zeta < 1) {
+          const wd = w0 * Math.sqrt(1 - zeta * zeta), e = Math.exp(-zeta * w0 * t);
+          const s = Math.sin(wd * t), c = Math.cos(wd * t), b = (v0 + zeta * w0 * y0) / wd;
+          y = e * (y0 * c + b * s);
+          v = e * (v0 * c - (zeta * w0 * v0 + w0 * w0 * y0) * s / wd);
+        } else {
+          const g = w0 * Math.sqrt(zeta * zeta - 1), r1 = -zeta * w0 + g, r2 = -zeta * w0 - g;
+          const c1 = (v0 - r2 * y0) / (2 * g), c2 = y0 - c1;
+          const e1 = Math.exp(r1 * t), e2 = Math.exp(r2 * t);
+          y = c1 * e1 + c2 * e2; v = c1 * r1 * e1 + c2 * r2 * e2;
+        }
+        this.pos = this.target + y; this.vel = v;
+        if (this.isSettled()) { this.pos = this.target; this.vel = 0; return false; }
+        return true;
+      },
+    };
+  }
 
   const $ = (id) => document.getElementById(id);
   const procTable = $('proc-table');
@@ -1098,52 +1457,227 @@ dialog::backdrop {
   const clearBtn = $('btn-clear-filter');
   const welcomeDialog = $('welcome-dialog');
   const inspectDialog = $('inspect-dialog');
-  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
+  const navIndicator = $('nav-indicator');
+  const schemeMeta = document.querySelector('meta[name="color-scheme"]');
+  const reducedMotionQuery = window.matchMedia('(prefers-reduced-motion: reduce)');
+  const systemDarkQuery = window.matchMedia('(prefers-color-scheme: dark)');
 
-  // Read initial state from URL so tabs, filters, and sort survive reload
+  function detectInitialLang(params) {
+    const q = params.get('lang');
+    if (q === 'vi' || q === 'en') return q;
+    try {
+      const saved = localStorage.getItem('taskgov.lang');
+      if (saved === 'vi' || saved === 'en') return saved;
+    } catch (_) {}
+    return (navigator.language || '').toLowerCase().startsWith('vi') ? 'vi' : 'en';
+  }
+
+  // Single-source-of-truth deterministic AppStore (mutual exclusion for modals!)
   const params = new URLSearchParams(window.location.search);
-  let activeView = VALID_VIEWS.has(params.get('view')) ? params.get('view') : 'processes';
-  let sortKey = VALID_SORTS.has(params.get('sort')) ? params.get('sort') : 'cpu';
-  let sortDir = params.get('dir') === 'asc' ? 'ascending' : 'descending';
+  const store = {
+    view: VALID_VIEWS.has(params.get('view')) ? params.get('view') : 'processes',
+    sortKey: VALID_SORTS.has(params.get('sort')) ? params.get('sort') : 'cpu',
+    sortDir: params.get('dir') === 'asc' ? 'ascending' : 'descending',
+    lang: detectInitialLang(params),
+    showAllRows: false,
+    paused: false,
+    portsListeningOnly: true,
+    dryRun: true,
+    activeRestraints: 0,
+    enforcedRestraints: 0,
+    modal: { kind: 'none', step: 0, pid: null },
+    lastData: null,
+    latestProcs: [],
+    toast: '',
+    toastUntil: 0,
+  };
   if (params.get('q')) filterInput.value = params.get('q');
 
-  let showAllRows = false;
-  let paused = false;
   let stateInFlight = false;
   let forceRefreshQueued = false;
   let inspectSeq = 0;
   let tabHidden = document.visibilityState === 'hidden';
-  let portsListeningOnly = true;
-  let currentDryRun = true;
-  let welcomeStep = 0;
-  let latestProcs = [];
-  let toastText = '';
-  let toastUntil = 0;
   const rowCache = new Map();
+  const chartDataMap = new Map();
+  const collator = new Intl.Collator(undefined, { numeric: true, sensitivity: 'base' });
 
-  function syncUrl(clearWelcome) {
+  const springs = {
+    navX: createSpring(0, { response: 0.24, dampingRatio: 0.90 }),
+    navY: createSpring(0, { response: 0.24, dampingRatio: 0.90 }),
+    navW: createSpring(0, { response: 0.24, dampingRatio: 0.94 }),
+    navH: createSpring(0, { response: 0.24, dampingRatio: 0.94 }),
+    rulerQ: createSpring(0, { response: 0.32, dampingRatio: 1.0, posEps: 0.005, velEps: 0.02 }),
+    rulerBudget: 2,
+    rafId: 0,
+    lastTs: 0,
+    navInitialized: false,
+  };
+
+  function tr() { return DICT[store.lang] || DICT.en; }
+
+  function svgEl(tag, attrs) {
+    const el = document.createElementNS(SVG_NS, tag);
+    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
+    return el;
+  }
+
+  function resolvedScheme() {
+    const c = schemeMeta.content;
+    if (c === 'light' || c === 'dark') return c;
+    return systemDarkQuery.matches ? 'dark' : 'light';
+  }
+
+  function renderThemeIcon(svg, isDark) {
+    svg.replaceChildren();
+    if (isDark) {
+      svg.appendChild(svgEl('circle', { cx: 9, cy: 9, r: 3.3 }));
+      for (const [x1, y1, x2, y2] of [
+        [9, 2.2, 9, 4], [9, 14, 9, 15.8], [2.2, 9, 4, 9], [14, 9, 15.8, 9],
+        [4.2, 4.2, 5.4, 5.4], [12.6, 12.6, 13.8, 13.8], [13.8, 4.2, 12.6, 5.4], [5.4, 12.6, 4.2, 13.8],
+      ]) svg.appendChild(svgEl('line', { x1, y1, x2, y2 }));
+    } else {
+      svg.appendChild(svgEl('path', { d: 'M14.3 11.4A5.8 5.8 0 0 1 6.6 3.7a5.8 5.8 0 1 0 7.7 7.7Z' }));
+    }
+  }
+
+  function renderPauseIcon(svg, isPaused) {
+    svg.replaceChildren();
+    if (isPaused) {
+      svg.appendChild(svgEl('polygon', { points: '6 4 14 9 6 14 6 4', fill: 'currentColor', stroke: 'none' }));
+    } else {
+      svg.appendChild(svgEl('line', { x1: 6.5, y1: 4.5, x2: 6.5, y2: 13.5 }));
+      svg.appendChild(svgEl('line', { x1: 11.5, y1: 4.5, x2: 11.5, y2: 13.5 }));
+    }
+  }
+
+  function updateThemeUi() {
+    const isDark = resolvedScheme() === 'dark';
+    const d = tr();
+    renderThemeIcon($('ico-theme'), isDark);
+    renderThemeIcon($('ico-welcome-theme'), isDark);
+    $('lbl-theme').textContent = isDark ? d.theme_light : d.theme_dark;
+  }
+
+  function toggleTheme() {
+    const current = resolvedScheme();
+    const target = current === 'dark' ? 'light' : 'dark';
+    const sys = systemDarkQuery.matches ? 'dark' : 'light';
+    try {
+      if (target === sys) localStorage.removeItem('color-scheme');
+      else localStorage.setItem('color-scheme', target);
+    } catch (_) {}
+    schemeMeta.content = target === sys ? 'light dark' : target;
+    updateThemeUi();
+    syncUrl(false, target);
+  }
+
+  function applyLocale() {
+    const d = tr();
+    document.documentElement.lang = store.lang;
+    for (const el of document.querySelectorAll('[data-i18n]')) {
+      const key = el.dataset.i18n;
+      if (typeof d[key] === 'string') el.textContent = d[key];
+    }
+    filterInput.placeholder = d.filter_placeholder;
+    $('cell-resp').title = d.resp_tooltip;
+    $('lbl-lang').textContent = d.lang_code;
+    $('lbl-welcome-lang').textContent = d.lang_code;
+    $('lbl-pause').textContent = store.paused ? d.resume : d.pause;
+    renderPauseIcon($('ico-pause'), store.paused);
+    $('btn-ports-listen').textContent = store.portsListeningOnly ? d.listening_only : d.all_endpoints;
+    $('view-title').textContent = d[`nav_${store.view}`] || d.nav_processes;
+    for (const row of rowCache.values()) {
+      row.children[1].dataset.label = d.col_pid;
+      row.children[2].dataset.label = d.col_cpu;
+      row.children[3].dataset.label = d.col_memory;
+      row.children[4].dataset.label = d.col_disk;
+      row.children[5].dataset.label = d.col_status;
+    }
+    updateThemeUi();
+    updateWelcomeStepUi();
+    syncModeButtons(store.dryRun, store.activeRestraints, store.enforcedRestraints);
+    if (store.lastData) renderDataSnapshot(store.lastData);
+    if (store.view === 'ports') refreshPorts();
+    requestAnimationFrame(() => moveNavIndicator(true));
+  }
+
+  function toggleLang() {
+    store.lang = store.lang === 'vi' ? 'en' : 'vi';
+    try { localStorage.setItem('taskgov.lang', store.lang); } catch (_) {}
+    applyLocale();
+    syncUrl(false);
+  }
+
+  function syncUrl(clearWelcome, explicitTheme) {
     const p = new URLSearchParams(window.location.search);
     if (clearWelcome) p.delete('welcome');
-    if (activeView === 'processes') p.delete('view'); else p.set('view', activeView);
-    if (sortKey === 'cpu' && sortDir === 'descending') { p.delete('sort'); p.delete('dir'); }
-    else { p.set('sort', sortKey); p.set('dir', sortDir === 'ascending' ? 'asc' : 'desc'); }
+    if (store.view === 'processes') p.delete('view'); else p.set('view', store.view);
+    if (store.sortKey === 'cpu' && store.sortDir === 'descending') { p.delete('sort'); p.delete('dir'); }
+    else { p.set('sort', store.sortKey); p.set('dir', store.sortDir === 'ascending' ? 'asc' : 'desc'); }
     const q = filterInput.value.trim();
     if (q) p.set('q', q); else p.delete('q');
+    p.set('lang', store.lang);
+    if (explicitTheme === 'light' || explicitTheme === 'dark') p.set('theme', explicitTheme);
     const qs = p.toString();
     const next = qs ? `${window.location.pathname}?${qs}` : window.location.pathname;
     try { history.replaceState(null, '', next); } catch (_) {}
   }
 
   function setToast(msg) {
-    toastText = msg;
-    toastUntil = Date.now() + 4500;
+    store.toast = msg;
+    store.toastUntil = Date.now() + 4500;
     $('view-sub').textContent = msg;
   }
 
-  function svgEl(tag, attrs) {
-    const el = document.createElementNS(SVG_NS, tag);
-    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-    return el;
+  // Event-driven closed-form spring animation loop (0% idle CPU once settled!)
+  function paintNavIndicator() {
+    navIndicator.style.transform = `translate3d(${springs.navX.pos.toFixed(2)}px, ${springs.navY.pos.toFixed(2)}px, 0)`;
+    navIndicator.style.width = `${springs.navW.pos.toFixed(2)}px`;
+    navIndicator.style.height = `${springs.navH.pos.toFixed(2)}px`;
+  }
+
+  function tickSprings(ts) {
+    const dt = springs.lastTs ? (ts - springs.lastTs) / 1000 : 1 / 60;
+    springs.lastTs = ts;
+    const movingNav = springs.navX.step(dt) | springs.navY.step(dt) | springs.navW.step(dt) | springs.navH.step(dt);
+    paintNavIndicator();
+    const movingRuler = springs.rulerQ.step(dt);
+    if (movingRuler || store.view === 'diagnostics') {
+      drawBudgetRuler($('diag-ruler'), springs.rulerQ.pos, springs.rulerBudget);
+    }
+    if (movingNav || movingRuler) {
+      springs.rafId = requestAnimationFrame(tickSprings);
+    } else {
+      springs.rafId = 0;
+      springs.lastTs = 0;
+    }
+  }
+
+  function ensureSpringLoop() {
+    if (!springs.rafId) {
+      springs.lastTs = 0;
+      springs.rafId = requestAnimationFrame(tickSprings);
+    }
+  }
+
+  function moveNavIndicator(instant) {
+    const active = document.querySelector(`.nav-item[data-view="${store.view}"]`);
+    if (!active) return;
+    const x = active.offsetLeft;
+    const y = active.offsetTop;
+    const w = active.offsetWidth;
+    const h = active.offsetHeight;
+    if (instant || !springs.navInitialized || reducedMotionQuery.matches) {
+      springs.navX.snap(x); springs.navY.snap(y); springs.navW.snap(w); springs.navH.snap(h);
+      springs.navInitialized = true;
+      navIndicator.dataset.ready = 'true';
+      paintNavIndicator();
+      return;
+    }
+    springs.navX.setTarget(x); springs.navY.setTarget(y);
+    springs.navW.setTarget(w); springs.navH.setTarget(h);
+    navIndicator.dataset.ready = 'true';
+    ensureSpringLoop();
   }
 
   function fmtMib(b) { return `${(b / 1048576).toFixed(1)} MiB`; }
@@ -1154,68 +1688,72 @@ dialog::backdrop {
   }
 
   function formatOutcome(o) {
-    if (o === 'applied') return { tag: 'Applied', kind: 'applied' };
-    if (o === 'dry_run_logged') return { tag: 'Preview', kind: 'preview' };
-    if (o === 'diagnostic_only') return { tag: 'Observed', kind: 'other' };
-    if (o === 'access_denied_backoff') return { tag: 'Access limited', kind: 'other' };
-    if (o === 'identity_mismatch_skipped') return { tag: 'Process exited', kind: 'other' };
-    if (o && typeof o === 'object' && 'failed' in o) return { tag: 'Failed', kind: 'failed' };
-    return { tag: 'Skipped', kind: 'other' };
+    const d = tr();
+    if (o === 'applied') return { tag: d.outcome_applied, kind: 'applied' };
+    if (o === 'dry_run_logged') return { tag: d.outcome_preview, kind: 'preview' };
+    if (o === 'diagnostic_only') return { tag: d.outcome_observed, kind: 'other' };
+    if (o === 'access_denied_backoff') return { tag: d.outcome_denied, kind: 'other' };
+    if (o === 'identity_mismatch_skipped') return { tag: d.outcome_exited, kind: 'other' };
+    if (o && typeof o === 'object' && 'failed' in o) return { tag: d.outcome_failed, kind: 'failed' };
+    return { tag: d.outcome_skipped, kind: 'other' };
   }
 
   function formatAction(a) {
-    if (!a || typeof a !== 'object') return 'Recorded policy event';
+    const vi = store.lang === 'vi';
+    if (!a || typeof a !== 'object') return vi ? 'Ghi nhận sự kiện chính sách' : 'Recorded policy event';
     switch (a.kind) {
       case 'restrain_process':
-        return a.core_tier
-          ? `Lowered priority to ${a.priority || 'below normal'} on ${a.core_tier} cores`
-          : `Lowered priority to ${a.priority || 'below normal'}`;
+        if (vi) return a.core_tier ? `Hạ ưu tiên xuống ${a.priority || 'dưới chuẩn'} trên cụm lõi ${a.core_tier}` : `Hạ ưu tiên xuống ${a.priority || 'dưới chuẩn'}`;
+        return a.core_tier ? `Lowered priority to ${a.priority || 'below normal'} on ${a.core_tier} cores` : `Lowered priority to ${a.priority || 'below normal'}`;
       case 'restore_process':
-        return 'Restored original priority and cores';
+        return vi ? 'Khôi phục ưu tiên và cụm lõi ban đầu' : 'Restored original priority and cores';
       case 'apply_static_rule':
-        return 'Applied custom policy rule';
+        return vi ? 'Áp dụng quy tắc tùy chỉnh' : 'Applied custom policy rule';
       case 'trim_working_set':
-        return `Trimmed idle memory (${fmtMib(a.rss_bytes || 0)})`;
+        return vi ? `Thu gọn bộ nhớ nhàn rỗi (${fmtMib(a.rss_bytes || 0)})` : `Trimmed idle memory (${fmtMib(a.rss_bytes || 0)})`;
       case 'refault_backoff':
-        return `Paused memory trim for ${a.next_cooldown_secs || 0}s to prevent refaults`;
+        return vi ? `Tạm hoãn thu gọn RAM ${a.next_cooldown_secs || 0}s để tránh lỗi trang lặp` : `Paused memory trim for ${a.next_cooldown_secs || 0}s to prevent refaults`;
       case 'report_deadlock_cycle':
-        return `Detected wait cycle between PID ${a.foreground_pid} and PID ${a.involved_pid}`;
+        return vi ? `Phát hiện chu trình chờ khóa giữa PID ${a.foreground_pid} và PID ${a.involved_pid}` : `Detected wait cycle between PID ${a.foreground_pid} and PID ${a.involved_pid}`;
       case 'switch_power_plan':
-        return `Switched power plan to ${a.plan_name || 'custom'}`;
+        return vi ? `Chuyển gói năng lượng sang ${a.plan_name || 'tùy chỉnh'}` : `Switched power plan to ${a.plan_name || 'custom'}`;
       case 'restore_power_plan':
-        return 'Restored original power plan';
+        return vi ? 'Khôi phục gói năng lượng ban đầu' : 'Restored original power plan';
       default:
         return String(a.kind || 'event').replace(/_/g, ' ');
     }
   }
 
-  // Straight-line + square-mark chart (always renders isolated points)
-  function drawLineChart(svg, values, maxVal, threshold) {
+  // Straight-line + square-mark chart with interactive hover crosshair & readout
+  function drawLineChart(svg, hoverId, values, maxVal, threshold, fmtHover) {
     svg.replaceChildren();
     const vb = svg.getAttribute('viewBox').split(' ').map(Number);
     const W = vb[2] || 420;
-    const H = vb[3] || 112;
+    const H = vb[3] || 114;
     const padX = 8, padY = 10;
     const plotW = W - padX * 2;
     const plotH = H - padY * 2;
     const denom = Math.max(maxVal, 1e-6);
 
-    // Quiet baseline
     svg.appendChild(svgEl('line', {
       x1: padX, y1: padY + plotH, x2: padX + plotW, y2: padY + plotH,
-      stroke: '#25252d', 'stroke-width': 1
+      stroke: 'var(--hair)', 'stroke-width': 1
     }));
 
-    // Optional threshold guide
     if (typeof threshold === 'number') {
       const ty = padY + plotH - Math.min(1, Math.max(0, threshold / denom)) * plotH;
       svg.appendChild(svgEl('line', {
         x1: padX, y1: ty.toFixed(1), x2: padX + plotW, y2: ty.toFixed(1),
-        stroke: '#3a3a46', 'stroke-width': 1, 'stroke-dasharray': '4 4'
+        stroke: 'var(--hair-strong)', 'stroke-width': 1, 'stroke-dasharray': '4 4'
       }));
     }
 
-    if (!values || !values.length) return;
+    if (!values || !values.length) {
+      chartDataMap.delete(svg.id);
+      const hEl = $(hoverId);
+      if (hEl) hEl.hidden = true;
+      return;
+    }
 
     const maxPts = 32;
     let sampled = values;
@@ -1240,12 +1778,11 @@ dialog::backdrop {
     const isAlert = typeof threshold === 'number' && lastVal >= threshold;
 
     if (pts.length >= 2) {
-      const d = pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
       svg.appendChild(svgEl('polyline', {
-        points: d,
+        points: pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' '),
         fill: 'none',
-        stroke: isAlert ? '#e54837' : '#f2f2f5',
-        'stroke-width': 1.75,
+        stroke: isAlert ? 'var(--signal)' : 'var(--ink)',
+        'stroke-width': 1.8,
         'stroke-linejoin': 'miter'
       }));
     }
@@ -1257,12 +1794,62 @@ dialog::backdrop {
       const hot = typeof threshold === 'number' && v >= threshold;
       const sz = isLast ? 6 : 4;
       svg.appendChild(svgEl('rect', {
-        x: (x - sz / 2).toFixed(1),
-        y: (y - sz / 2).toFixed(1),
-        width: sz,
-        height: sz,
-        fill: hot ? '#e54837' : '#f2f2f5'
+        x: (x - sz / 2).toFixed(1), y: (y - sz / 2).toFixed(1),
+        width: sz, height: sz, fill: hot ? 'var(--signal)' : 'var(--ink)'
       }));
+    });
+
+    const guide = svgEl('line', {
+      x1: 0, y1: padY, x2: 0, y2: padY + plotH,
+      stroke: 'var(--focus)', 'stroke-width': 1, 'stroke-dasharray': '2 2', visibility: 'hidden'
+    });
+    const marker = svgEl('rect', {
+      x: 0, y: 0, width: 7, height: 7, fill: 'var(--focus)', visibility: 'hidden'
+    });
+    svg.append(guide, marker);
+    const prev = chartDataMap.get(svg.id);
+    const hoverRatio = prev ? prev.hoverRatio : null;
+    const meta = { pts, W, guide, marker, hoverEl: $(hoverId), fmtHover, hoverRatio };
+    chartDataMap.set(svg.id, meta);
+    if (hoverRatio !== null) applyChartHover(meta, hoverRatio);
+  }
+
+  function applyChartHover(meta, ratio) {
+    if (!meta || !meta.pts.length) return;
+    const vx = ratio * meta.W;
+    let bestIdx = 0, bestDist = Infinity;
+    for (let i = 0; i < meta.pts.length; i++) {
+      const dist = Math.abs(meta.pts[i][0] - vx);
+      if (dist < bestDist) { bestDist = dist; bestIdx = i; }
+    }
+    const [px, py, val] = meta.pts[bestIdx];
+    meta.guide.setAttribute('x1', px.toFixed(1));
+    meta.guide.setAttribute('x2', px.toFixed(1));
+    meta.guide.setAttribute('visibility', 'visible');
+    meta.marker.setAttribute('x', (px - 3.5).toFixed(1));
+    meta.marker.setAttribute('y', (py - 3.5).toFixed(1));
+    meta.marker.setAttribute('visibility', 'visible');
+    meta.hoverEl.textContent = meta.fmtHover(val);
+    meta.hoverEl.hidden = false;
+  }
+
+  for (const id of ['chart-cpu', 'chart-mem', 'chart-gpu', 'chart-disk', 'chart-net']) {
+    const svg = $(id);
+    svg.addEventListener('pointermove', (e) => {
+      const meta = chartDataMap.get(id);
+      if (!meta || !meta.pts.length) return;
+      const r = svg.getBoundingClientRect();
+      if (r.width <= 0) return;
+      meta.hoverRatio = Math.min(1, Math.max(0, (e.clientX - r.left) / r.width));
+      applyChartHover(meta, meta.hoverRatio);
+    });
+    svg.addEventListener('pointerleave', () => {
+      const meta = chartDataMap.get(id);
+      if (!meta) return;
+      meta.hoverRatio = null;
+      meta.guide.setAttribute('visibility', 'hidden');
+      meta.marker.setAttribute('visibility', 'hidden');
+      meta.hoverEl.hidden = true;
     });
   }
 
@@ -1273,21 +1860,57 @@ dialog::backdrop {
     const fillW = Math.min(1, Math.max(0, qHat / scaleMax)) * W;
     const budgetX = Math.min(1, Math.max(0, budget / scaleMax)) * W;
     const over = qHat > budget;
-    svg.appendChild(svgEl('rect', { x: 0, y: 7, width: W, height: 8, rx: 4, fill: '#25252d' }));
+    svg.appendChild(svgEl('rect', { x: 0, y: 7, width: W, height: 8, rx: 4, fill: 'var(--hair)' }));
     if (fillW > 0) {
       svg.appendChild(svgEl('rect', {
         x: 0, y: 7, width: Math.max(6, fillW).toFixed(1), height: 8, rx: 4,
-        fill: over ? '#e54837' : '#f2f2f5'
+        fill: over ? 'var(--signal)' : 'var(--ink)'
       }));
     }
     svg.appendChild(svgEl('line', {
       x1: budgetX.toFixed(1), y1: 2, x2: budgetX.toFixed(1), y2: 20,
-      stroke: '#767682', 'stroke-width': 1.5
+      stroke: 'var(--ink-muted)', 'stroke-width': 1.5
     }));
   }
 
-  // Light-dismiss fallback for browsers without native <dialog closedby="any">
-  function attachLightDismissFallback(dlg) {
+  // Top-layer exit fallback for browsers without native overlay + discrete display transitions
+  let cachedDisplayTransition;
+  function canTransitionDisplay() {
+    if (cachedDisplayTransition !== undefined) return cachedDisplayTransition;
+    if (!window.CSS?.supports?.('transition-behavior', 'allow-discrete') || !document.body) return false;
+    const probe = document.createElement('div');
+    probe.style.cssText = 'transition: display 1s allow-discrete !important; display: block;';
+    document.body.appendChild(probe);
+    getComputedStyle(probe).display;
+    probe.style.display = 'none';
+    cachedDisplayTransition = getComputedStyle(probe).display === 'block';
+    probe.remove();
+    return cachedDisplayTransition;
+  }
+
+  async function closeDialogSmooth(dlg) {
+    if (!dlg.open) return;
+    const nativeTopExit = window.CSS?.supports?.('overlay', 'auto') && canTransitionDisplay();
+    if (!nativeTopExit && !reducedMotionQuery.matches) {
+      dlg.setAttribute('data-closing', '');
+      const anims = dlg.getAnimations({ subtree: true });
+      if (anims.length) {
+        await Promise.race([
+          Promise.allSettled(anims.map((a) => a.finished)),
+          new Promise((r) => setTimeout(r, 350)),
+        ]);
+      }
+      if (!dlg.hasAttribute('data-closing')) return;
+      dlg.removeAttribute('data-closing');
+    }
+    if (dlg.open) dlg.close();
+  }
+
+  function attachDialogHandlers(dlg) {
+    dlg.addEventListener('cancel', (ev) => {
+      ev.preventDefault();
+      closeDialogSmooth(dlg);
+    });
     if ('closedBy' in HTMLDialogElement.prototype) return;
     const isOutside = (e) => {
       const r = dlg.getBoundingClientRect();
@@ -1296,47 +1919,57 @@ dialog::backdrop {
     let downOut = false;
     dlg.addEventListener('pointerdown', (e) => { downOut = isOutside(e); });
     dlg.addEventListener('pointerup', (e) => {
-      if (downOut && isOutside(e)) dlg.close();
+      if (downOut && isOutside(e)) closeDialogSmooth(dlg);
       downOut = false;
     });
     dlg.addEventListener('pointercancel', () => { downOut = false; });
   }
-  attachLightDismissFallback(welcomeDialog);
-  attachLightDismissFallback(inspectDialog);
+  attachDialogHandlers(welcomeDialog);
+  attachDialogHandlers(inspectDialog);
 
-  function setView(view, skipUrl) {
+  function setView(view, skipUrl, withTransition) {
     if (!VALID_VIEWS.has(view)) view = 'processes';
-    activeView = view;
-    $('view-title').textContent = VIEW_LABELS[view];
-    for (const btn of document.querySelectorAll('.nav-item')) {
-      if (btn.dataset.view === view) btn.setAttribute('aria-current', 'page');
-      else btn.removeAttribute('aria-current');
+    const changed = store.view !== view;
+    store.view = view;
+    const applyDom = () => {
+      $('view-title').textContent = tr()[`nav_${view}`] || view;
+      for (const btn of document.querySelectorAll('.nav-item')) {
+        if (btn.dataset.view === view) btn.setAttribute('aria-current', 'page');
+        else btn.removeAttribute('aria-current');
+      }
+      for (const v of VALID_VIEWS) $(`panel-${v}`).hidden = v !== view;
+    };
+
+    if (withTransition && changed && document.startViewTransition && !reducedMotionQuery.matches) {
+      const vt = document.startViewTransition(applyDom);
+      vt.finished.catch(() => {}).finally(() => { $('view-title').focus({ preventScroll: true }); });
+    } else {
+      applyDom();
+      if (withTransition && changed) $('view-title').focus({ preventScroll: true });
     }
-    for (const v of VALID_VIEWS) {
-      $(`panel-${v}`).hidden = v !== view;
-    }
+    moveNavIndicator(!withTransition);
     if (!skipUrl) syncUrl(false);
     if (view === 'ports') refreshPorts();
   }
 
   function applySortHeaders() {
     for (const th of procTable.tHead.rows[0].cells) {
-      if (th.dataset.key === sortKey) th.setAttribute('aria-sort', sortDir);
+      if (th.dataset.key === store.sortKey) th.setAttribute('aria-sort', store.sortDir);
       else th.removeAttribute('aria-sort');
     }
-    $('mobile-sort').value = sortKey;
+    $('mobile-sort').value = store.sortKey;
   }
 
   function handleSortButton(btn) {
     const th = btn.closest('th');
     if (!th || !th.dataset.key) return;
     const key = th.dataset.key;
-    sortDir = (sortKey === key && sortDir === 'descending') ? 'ascending' : 'descending';
-    sortKey = key;
+    store.sortDir = (store.sortKey === key && store.sortDir === 'descending') ? 'ascending' : 'descending';
+    store.sortKey = key;
     applySortHeaders();
     syncUrl(false);
     renderProcessTable();
-    $('sort-status').textContent = `Sorted by ${btn.textContent.trim()}, ${sortDir}`;
+    $('sort-status').textContent = tr().sorted_by(btn.textContent.trim(), store.sortDir);
   }
 
   procTable.addEventListener('command', (ev) => {
@@ -1360,74 +1993,60 @@ dialog::backdrop {
   }
 
   function getOrCreateRow(pid) {
-    let tr = rowCache.get(pid);
-    if (tr) return tr;
-    tr = document.createElement('tr');
-    tr.tabIndex = 0;
-    tr.dataset.pid = String(pid);
+    let trEl = rowCache.get(pid);
+    if (trEl) return trEl;
+    const d = tr();
+    trEl = document.createElement('tr');
+    trEl.tabIndex = 0;
+    trEl.dataset.pid = String(pid);
 
-    const thName = document.createElement('th');
-    thName.scope = 'row';
-    const tdPid = document.createElement('td');
-    tdPid.className = 'cell-num cell-pid';
-    tdPid.dataset.label = 'PID';
-    const tdCpu = document.createElement('td');
-    tdCpu.className = 'cell-num cell-cpu';
-    tdCpu.dataset.label = 'CPU';
-    const tdMem = document.createElement('td');
-    tdMem.className = 'cell-num';
-    tdMem.dataset.label = 'Memory';
-    const tdIo = document.createElement('td');
-    tdIo.className = 'cell-num';
-    tdIo.dataset.label = 'Disk';
-    const tdStatus = document.createElement('td');
-    tdStatus.className = 'cell-status';
-    tdStatus.dataset.label = 'Status';
-    const tdChev = document.createElement('td');
-    tdChev.className = 'cell-chev';
-    tdChev.setAttribute('aria-hidden', 'true');
-    tdChev.textContent = '›';
+    const thName = document.createElement('th'); thName.scope = 'row';
+    const tdPid = document.createElement('td'); tdPid.className = 'cell-num cell-pid'; tdPid.dataset.label = d.col_pid;
+    const tdCpu = document.createElement('td'); tdCpu.className = 'cell-num cell-cpu'; tdCpu.dataset.label = d.col_cpu;
+    const tdMem = document.createElement('td'); tdMem.className = 'cell-num'; tdMem.dataset.label = d.col_memory;
+    const tdIo = document.createElement('td'); tdIo.className = 'cell-num'; tdIo.dataset.label = d.col_disk;
+    const tdStatus = document.createElement('td'); tdStatus.className = 'cell-status'; tdStatus.dataset.label = d.col_status;
+    const tdChev = document.createElement('td'); tdChev.className = 'cell-chev'; tdChev.setAttribute('aria-hidden', 'true');
+    const chevSvg = svgEl('svg', { width: 14, height: 14, viewBox: '0 0 16 16', class: 'ico ico-sm' });
+    chevSvg.appendChild(svgEl('polyline', { points: '6 4 10 8 6 12' }));
+    tdChev.appendChild(chevSvg);
 
-    tr.addEventListener('click', () => openInspector(pid));
-    tr.addEventListener('keydown', (e) => {
+    trEl.addEventListener('click', () => openInspector(pid));
+    trEl.addEventListener('keydown', (e) => {
       if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openInspector(pid); }
     });
-    tr.append(thName, tdPid, tdCpu, tdMem, tdIo, tdStatus, tdChev);
-    rowCache.set(pid, tr);
-    return tr;
+    trEl.append(thName, tdPid, tdCpu, tdMem, tdIo, tdStatus, tdChev);
+    rowCache.set(pid, trEl);
+    return trEl;
   }
 
   function renderProcessTable() {
+    const d = tr();
     const q = filterInput.value.trim().toLowerCase();
     clearBtn.hidden = !q;
     const filtered = q
-      ? latestProcs.filter((p) => p.name.toLowerCase().includes(q) || String(p.identity.pid).includes(q))
-      : latestProcs.slice();
+      ? store.latestProcs.filter((p) => p.name.toLowerCase().includes(q) || String(p.identity.pid).includes(q))
+      : store.latestProcs.slice();
 
-    const factor = sortDir === 'ascending' ? 1 : -1;
-    const isText = sortKey === 'name';
+    const factor = store.sortDir === 'ascending' ? 1 : -1;
+    const isText = store.sortKey === 'name';
     filtered.sort((a, b) => {
-      const av = metricOf(a, sortKey), bv = metricOf(b, sortKey);
+      const av = metricOf(a, store.sortKey), bv = metricOf(b, store.sortKey);
       const cmp = isText ? collator.compare(av, bv) : (av - bv);
       if (cmp !== 0) return factor * cmp;
       return (b.working_set_bytes || 0) - (a.working_set_bytes || 0);
     });
 
-    const limit = showAllRows ? filtered.length : Math.min(25, filtered.length);
+    const limit = store.showAllRows ? filtered.length : Math.min(25, filtered.length);
     const visible = filtered.slice(0, limit);
-
-    if (q) {
-      $('reconcile-meta').textContent = `${filtered.length} matching of ${latestProcs.length} processes`;
-    } else {
-      $('reconcile-meta').textContent = `${visible.length} of ${latestProcs.length} processes`;
-    }
+    $('reconcile-meta').textContent = q
+      ? d.reconcile_match(filtered.length, store.latestProcs.length)
+      : d.reconcile_shown(visible.length, store.latestProcs.length);
 
     const moreBtn = $('btn-show-more');
     if (filtered.length > 25) {
       moreBtn.hidden = false;
-      moreBtn.textContent = showAllRows
-        ? 'Show fewer'
-        : `Show more (${filtered.length - 25} remaining)`;
+      moreBtn.textContent = store.showAllRows ? d.show_fewer : d.show_more(filtered.length - 25);
     } else {
       moreBtn.hidden = true;
     }
@@ -1440,8 +2059,8 @@ dialog::backdrop {
     const canMove = typeof procTbody.moveBefore === 'function';
     for (const p of visible) {
       const pid = p.identity.pid;
-      const tr = getOrCreateRow(pid);
-      const cells = tr.children;
+      const trEl = getOrCreateRow(pid);
+      const cells = trEl.children;
       const isExc = (p.cpu_percent || 0) >= 25 || (p.lavd && p.lavd.class === 'batch_hog');
 
       cells[0].textContent = p.name;
@@ -1455,21 +2074,22 @@ dialog::backdrop {
       if (isExc) {
         const b = document.createElement('span');
         b.className = 'exc-badge';
-        b.textContent = 'High load';
+        b.textContent = d.badge_high_load;
         cells[5].appendChild(b);
       } else if (p.is_foreground) {
         const s = document.createElement('span');
         s.className = 'fg-label';
-        s.textContent = 'Active';
+        s.textContent = d.badge_active;
         cells[5].appendChild(s);
       }
 
-      if (canMove && tr.parentNode === procTbody) procTbody.moveBefore(tr, null);
-      else procTbody.appendChild(tr);
+      if (canMove && trEl.parentNode === procTbody) procTbody.moveBefore(trEl, null);
+      else procTbody.appendChild(trEl);
     }
   }
 
   function renderActivity(decisions) {
+    const d = tr();
     const empty = $('activity-empty');
     const list = $('activity-list');
     $('nav-activity-count').textContent = decisions.length > 0 ? String(decisions.length) : '';
@@ -1481,30 +2101,24 @@ dialog::backdrop {
     empty.hidden = true;
     list.hidden = false;
     list.replaceChildren();
-    for (const d of decisions.slice(0, 60)) {
-      const li = document.createElement('li');
-      li.className = 'activity-item';
-      const main = document.createElement('div');
-      main.className = 'activity-main';
-      const desc = document.createElement('div');
-      desc.className = 'activity-desc';
-      desc.textContent = `${d.process_name} — ${formatAction(d.action)}`;
-      const pidEl = document.createElement('div');
-      pidEl.className = 'activity-pid';
-      pidEl.textContent = d.pid ? `PID ${d.pid}` : 'System';
+    for (const item of decisions.slice(0, 60)) {
+      const li = document.createElement('li'); li.className = 'activity-item';
+      const main = document.createElement('div'); main.className = 'activity-main';
+      const desc = document.createElement('div'); desc.className = 'activity-desc';
+      desc.textContent = `${item.process_name} — ${formatAction(item.action)}`;
+      const pidEl = document.createElement('div'); pidEl.className = 'activity-pid';
+      pidEl.textContent = item.pid ? `PID ${item.pid}` : d.system_lbl;
       main.append(desc, pidEl);
-
-      const { tag, kind } = formatOutcome(d.outcome);
+      const { tag, kind } = formatOutcome(item.outcome);
       const tagEl = document.createElement('span');
-      tagEl.className = 'activity-tag';
-      tagEl.dataset.kind = kind;
-      tagEl.textContent = tag;
+      tagEl.className = 'activity-tag'; tagEl.dataset.kind = kind; tagEl.textContent = tag;
       li.append(main, tagEl);
       list.appendChild(li);
     }
   }
 
   function renderDiagnostics(data) {
+    const d = tr();
     const s = data.snapshot.sample;
     const conf = s.conformal_latency;
     const qHat = conf ? conf.conformal_upper_ms : 0;
@@ -1513,30 +2127,35 @@ dialog::backdrop {
     const over = qHat > budget;
 
     const qEl = $('diag-qhat');
-    qEl.textContent = `q_hat ${qHat.toFixed(2)} ms / budget ${budget.toFixed(1)} ms`;
+    qEl.textContent = d.diag_qhat(qHat.toFixed(2), budget.toFixed(1));
     qEl.dataset.alert = over ? 'true' : 'false';
-    drawBudgetRuler($('diag-ruler'), qHat, budget);
+    springs.rulerBudget = budget;
+    if (reducedMotionQuery.matches || store.view !== 'diagnostics') {
+      springs.rulerQ.snap(qHat);
+      drawBudgetRuler($('diag-ruler'), qHat, budget);
+    } else {
+      springs.rulerQ.setTarget(qHat);
+      ensureSpringLoop();
+    }
 
     const wct = data.snapshot.wct_dependency || { acyclic_blocker_pids: [], deadlock_cycle_pids: [] };
-    $('diag-gate-foot').textContent =
-      `e-CUSUM ${cusum.toFixed(2)}   uPIP blockers ${wct.acyclic_blocker_pids.length}   Deadlock cycles ${wct.deadlock_cycle_pids.length}`;
+    $('diag-gate-foot').textContent = d.diag_foot(cusum.toFixed(2), wct.acyclic_blocker_pids.length, wct.deadlock_cycle_pids.length);
 
     const svcMib = (s.self_kpi.rss_bytes || 0) / 1048576;
     const webMib = (data.web_rss_bytes || 0) / 1048576;
     const topo = data.topology || {};
     const partMode = topo.partition ? topo.partition.mode : 'Standard';
     const items = [
-      ['Connection', data.mode === 'service_ipc' ? 'Named Pipe IPC thin client' : 'Standalone local collector'],
-      ['Service overhead', `${(s.self_kpi.cpu_percent || 0).toFixed(2)}% CPU   ${svcMib.toFixed(1)} MiB RSS`],
-      ['Web console footprint', `${webMib.toFixed(1)} MiB RSS   ${s.self_kpi.handle_count || 0} service handles`],
-      ['Restrained processes', `${data.enforced_restraints || 0} enforced   ${data.active_restraints || 0} tracked`],
-      ['CPU topology', `${topo.logical_count || '—'} logical cores (${partMode})`],
+      [d.diag_conn, data.mode === 'service_ipc' ? d.diag_conn_ipc : d.diag_conn_standalone],
+      [d.diag_svc_overhead, `${(s.self_kpi.cpu_percent || 0).toFixed(2)}% CPU   ${svcMib.toFixed(1)} MiB RSS`],
+      [d.diag_web_footprint, d.diag_svc_handles(webMib.toFixed(1), s.self_kpi.handle_count || 0)],
+      [d.diag_restrained, d.diag_restraints_val(data.enforced_restraints || 0, data.active_restraints || 0)],
+      [d.diag_topo, d.diag_cores_val(topo.logical_count || '—', partMode)],
     ];
     const rows = $('diag-rows');
     rows.replaceChildren();
     for (const [k, v] of items) {
-      const row = document.createElement('div');
-      row.className = 'diag-row';
+      const row = document.createElement('div'); row.className = 'diag-row';
       const dk = document.createElement('div'); dk.className = 'diag-key'; dk.textContent = k;
       const dv = document.createElement('div'); dv.className = 'diag-val'; dv.textContent = v;
       row.append(dk, dv);
@@ -1545,32 +2164,39 @@ dialog::backdrop {
   }
 
   function updateWelcomeStepUi() {
-    $('welcome-step-0').hidden = welcomeStep !== 0;
-    $('welcome-step-1').hidden = welcomeStep !== 1;
-    $('dot-0').dataset.active = welcomeStep === 0 ? 'true' : 'false';
-    $('dot-1').dataset.active = welcomeStep === 1 ? 'true' : 'false';
-    $('btn-welcome-left').textContent = welcomeStep === 0 ? 'Skip' : 'Back';
-    $('btn-welcome-right').textContent = welcomeStep === 0 ? 'Continue' : 'Open TaskGov';
+    const d = tr();
+    const step = store.modal.kind === 'welcome' ? store.modal.step : 0;
+    $('welcome-step-0').hidden = step !== 0;
+    $('welcome-step-1').hidden = step !== 1;
+    $('dot-0').dataset.active = step === 0 ? 'true' : 'false';
+    $('dot-1').dataset.active = step === 1 ? 'true' : 'false';
+    $('btn-welcome-left').textContent = step === 0 ? d.skip : d.back;
+    $('btn-welcome-right').textContent = step === 0 ? d.continue_btn : d.open_taskgov;
   }
 
   function openWelcome() {
     if (inspectDialog.open) inspectDialog.close();
-    welcomeStep = 0;
+    welcomeDialog.removeAttribute('data-closing');
+    store.modal = { kind: 'welcome', step: 0, pid: null };
     updateWelcomeStepUi();
     if (!welcomeDialog.open) welcomeDialog.showModal();
   }
 
   function finishWelcome() {
     try { localStorage.setItem('taskgov.welcomed', '1'); } catch (_) {}
+    store.modal = { kind: 'none', step: 0, pid: null };
     syncUrl(true);
-    if (welcomeDialog.open) welcomeDialog.close();
+    closeDialogSmooth(welcomeDialog);
   }
 
   async function openInspector(pid) {
+    const d = tr();
     if (welcomeDialog.open) welcomeDialog.close();
+    inspectDialog.removeAttribute('data-closing');
+    store.modal = { kind: 'inspect', step: 0, pid };
     const seq = ++inspectSeq;
     $('inspect-title').textContent = `PID ${pid}`;
-    $('inspect-path').textContent = 'Loading process details…';
+    $('inspect-path').textContent = d.inspect_loading;
     $('inspect-stats').replaceChildren();
     $('inspect-handles').replaceChildren();
     if (!inspectDialog.open) inspectDialog.showModal();
@@ -1578,17 +2204,18 @@ dialog::backdrop {
       const res = await fetch(`/api/inspect?pid=${encodeURIComponent(pid)}`);
       const data = await res.json();
       if (seq !== inspectSeq) return;
+      const curD = tr();
       const p = data.process;
       if (p) {
         $('inspect-title').textContent = `${p.name} (PID ${pid})`;
-        $('inspect-path').textContent = p.image_path || 'Protected or kernel process';
+        $('inspect-path').textContent = p.image_path || curD.inspect_protected;
         const stats = [
-          ['CPU', `${(p.cpu_percent || 0).toFixed(1)}%`],
-          ['Memory', fmtMib(p.working_set_bytes || 0)],
-          ['Private memory', fmtMib(p.private_bytes || 0)],
-          ['Threads', String(p.thread_count || 0)],
-          ['Handles', String(p.handle_count || 0)],
-          ['Page faults', `${Math.round(p.page_fault_rate_per_sec || 0)}/s`],
+          [curD.metric_cpu, `${(p.cpu_percent || 0).toFixed(1)}%`],
+          [curD.metric_memory, fmtMib(p.working_set_bytes || 0)],
+          [curD.stat_private, fmtMib(p.private_bytes || 0)],
+          [curD.stat_threads, String(p.thread_count || 0)],
+          [curD.stat_handles, String(p.handle_count || 0)],
+          [curD.stat_pf, `${Math.round(p.page_fault_rate_per_sec || 0)}/s`],
         ];
         const grid = $('inspect-stats');
         for (const [k, v] of stats) {
@@ -1600,7 +2227,7 @@ dialog::backdrop {
         }
       } else {
         $('inspect-title').textContent = `PID ${pid}`;
-        $('inspect-path').textContent = 'Process has exited or is no longer accessible.';
+        $('inspect-path').textContent = curD.inspect_exited;
       }
       const hList = $('inspect-handles');
       if (data.handles && data.handles.by_type && data.handles.by_type.length) {
@@ -1620,34 +2247,31 @@ dialog::backdrop {
       } else {
         const note = document.createElement('div');
         note.className = 'inspect-path';
-        note.textContent = 'Kernel handle breakdown is unavailable for this process.';
+        note.textContent = curD.inspect_no_handles;
         hList.appendChild(note);
       }
     } catch (err) {
-      if (seq === inspectSeq) $('inspect-path').textContent = `Could not inspect process: ${err}`;
+      if (seq === inspectSeq) $('inspect-path').textContent = `${err}`;
     }
   }
 
   function syncModeButtons(dryRun, activeRestraints, enforcedRestraints) {
-    currentDryRun = Boolean(dryRun);
-    const isEnforcing = !currentDryRun;
-    const modeBtn = $('btn-mode');
-    modeBtn.dataset.enforcing = isEnforcing ? 'true' : 'false';
-    modeBtn.textContent = isEnforcing ? 'Pause protection' : 'Enable protection';
+    const d = tr();
+    store.dryRun = Boolean(dryRun);
+    if (typeof activeRestraints === 'number') store.activeRestraints = activeRestraints;
+    if (typeof enforcedRestraints === 'number') store.enforcedRestraints = enforcedRestraints;
+    const isEnforcing = !store.dryRun;
+    $('btn-mode').dataset.enforcing = isEnforcing ? 'true' : 'false';
+    $('lbl-mode').textContent = isEnforcing ? d.pause_protection : d.enable_protection;
 
     const wModeBtn = $('btn-welcome-mode');
-    wModeBtn.textContent = isEnforcing ? 'Protect active apps' : 'Observe only';
+    wModeBtn.textContent = isEnforcing ? d.mode_protect : d.mode_observe;
     wModeBtn.classList.toggle('btn-active', isEnforcing);
-
-    if (typeof activeRestraints === 'number' && typeof enforcedRestraints === 'number') {
-      $('btn-restore').hidden = !(isEnforcing || activeRestraints > 0 || enforcedRestraints > 0);
-    } else if (isEnforcing) {
-      $('btn-restore').hidden = false;
-    }
+    $('btn-restore').hidden = !(isEnforcing || store.activeRestraints > 0 || store.enforcedRestraints > 0);
   }
 
   async function toggleProtectionMode() {
-    const nextDry = !currentDryRun;
+    const nextDry = !store.dryRun;
     try {
       const res = await fetch('/api/dry-run', {
         method: 'POST',
@@ -1657,18 +2281,103 @@ dialog::backdrop {
       const out = await res.json();
       if (out.ok) {
         syncModeButtons(nextDry);
-        setToast(nextDry ? 'Protection paused (observe only)' : 'Background protection enabled');
+        setToast(nextDry ? tr().toast_prot_paused : tr().toast_prot_enabled);
         refreshState(true);
       } else {
-        setToast(`Could not switch mode: ${out.error}`);
+        setToast(`${out.error}`);
       }
     } catch (err) {
-      setToast(`Mode switch failed: ${err}`);
+      setToast(`${err}`);
     }
   }
 
+  function renderDataSnapshot(data) {
+    const d = tr();
+    const isSvc = data.mode === 'service_ipc';
+    $('conn-status').dataset.state = isSvc ? 'online' : 'standalone';
+    $('conn-status-text').textContent = isSvc ? d.conn_service : d.conn_standalone;
+    syncModeButtons(data.dry_run, data.active_restraints || 0, data.enforced_restraints || 0);
+
+    const s = data.snapshot.sample;
+    const hist = data.history || [];
+    const ramUsed = (s.used_phys_bytes || 0) / 1073741824;
+    const ramTot = (s.total_phys_bytes || 0) / 1073741824;
+
+    const topo = data.topology || {};
+    $('fact-cpu').textContent = topo.logical_count ? d.fact_cores(topo.logical_count) : '—';
+    $('fact-ram').textContent = `${ramTot.toFixed(1)} GB RAM`;
+    $('fact-engine').textContent = isSvc ? d.fact_svc_ok : d.fact_standalone;
+    $('welcome-svc-chip').textContent = isSvc ? d.chip_svc_active : d.chip_standalone;
+    $('welcome-svc-chip').dataset.ok = isSvc ? 'true' : 'false';
+    $('welcome-svc-desc').textContent = isSvc ? d.setup_svc_ok : d.setup_svc_standalone;
+
+    if (Date.now() > store.toastUntil) {
+      const fg = (data.snapshot.processes || []).find((p) => p.identity.pid === s.foreground_pid);
+      $('view-sub').textContent = fg ? `${d.active_window}: ${fg.name}` : '';
+    }
+
+    $('sum-cpu').textContent = `${(s.total_cpu_percent || 0).toFixed(1)}%`;
+    $('sum-cpu').dataset.alert = (s.total_cpu_percent || 0) >= 80 ? 'true' : 'false';
+    $('sum-mem').textContent = `${ramUsed.toFixed(1)} / ${ramTot.toFixed(1)} GB`;
+    $('sum-mem').dataset.alert = (s.memory_load_percent || 0) >= 85 ? 'true' : 'false';
+    $('sum-gpu').textContent = s.gpu_percent !== null && s.gpu_percent !== undefined
+      ? `${s.gpu_percent.toFixed(1)}%` : d.unavailable;
+    $('sum-gpu').dataset.alert = (s.gpu_percent || 0) >= 80 ? 'true' : 'false';
+
+    const conf = s.conformal_latency;
+    if (conf) {
+      $('sum-resp').textContent = `${conf.conformal_upper_ms.toFixed(1)} ms`;
+      $('sum-resp').dataset.alert = conf.conformal_upper_ms > conf.budget_ms ? 'true' : 'false';
+    } else {
+      $('sum-resp').textContent = '—';
+      $('sum-resp').dataset.alert = 'false';
+    }
+
+    const cpuSeries = hist.map((x) => x.total_cpu_percent || 0);
+    const memSeries = hist.map((x) => x.memory_load_percent || 0);
+    const gpuSeries = hist.map((x) => x.gpu_percent || 0);
+    const diskSeries = hist.map((x) => ((x.total_io_read_bps || 0) + (x.total_io_write_bps || 0)) / 1024);
+    const netSeries = hist.map((x) => ((x.net_rx_bps || 0) + (x.net_tx_bps || 0)) / 1024);
+
+    $('card-cpu').dataset.alert = (s.total_cpu_percent || 0) >= 80 ? 'true' : 'false';
+    $('perf-cpu-val').textContent = `${(s.total_cpu_percent || 0).toFixed(1)}%`;
+    $('perf-cpu-sub').textContent = d.cpu_sub(s.process_count || 0, s.thread_count || 0);
+    drawLineChart($('chart-cpu'), 'hover-cpu', cpuSeries, 100, 80, (v) => `${v.toFixed(1)}%`);
+
+    $('card-mem').dataset.alert = (s.memory_load_percent || 0) >= 85 ? 'true' : 'false';
+    $('perf-mem-val').textContent = `${s.memory_load_percent || 0}%`;
+    $('perf-mem-sub').textContent = d.ram_sub(ramUsed.toFixed(1), ramTot.toFixed(1));
+    drawLineChart($('chart-mem'), 'hover-mem', memSeries, 100, 85, (v) => `${v.toFixed(0)}%`);
+
+    const hasGpu = s.gpu_percent !== null && s.gpu_percent !== undefined;
+    $('card-gpu').dataset.alert = hasGpu && s.gpu_percent >= 80 ? 'true' : 'false';
+    $('perf-gpu-val').textContent = hasGpu ? `${s.gpu_percent.toFixed(1)}%` : '—';
+    if (hasGpu) {
+      const vram = Math.max(s.gpu_dedicated_used_bytes || 0, s.gpu_shared_used_bytes || 0) / 1048576;
+      $('perf-gpu-sub').textContent = d.gpu_sub(Math.round(vram));
+    } else {
+      $('perf-gpu-sub').textContent = d.no_gpu_counter;
+    }
+    drawLineChart($('chart-gpu'), 'hover-gpu', hasGpu ? gpuSeries : [], 100, 80, (v) => `${v.toFixed(1)}%`);
+
+    const totalDisk = (s.total_io_read_bps || 0) + (s.total_io_write_bps || 0);
+    $('perf-disk-val').textContent = fmtRate(totalDisk);
+    $('perf-disk-sub').textContent = d.disk_sub(fmtRate(s.total_io_read_bps || 0), fmtRate(s.total_io_write_bps || 0));
+    drawLineChart($('chart-disk'), 'hover-disk', diskSeries, Math.max(64, ...diskSeries), null, (v) => fmtRate(v * 1024));
+
+    const totalNet = (s.net_rx_bps || 0) + (s.net_tx_bps || 0);
+    $('perf-net-val').textContent = fmtRate(totalNet);
+    $('perf-net-sub').textContent = d.net_sub(fmtRate(s.net_rx_bps || 0), fmtRate(s.net_tx_bps || 0));
+    drawLineChart($('chart-net'), 'hover-net', netSeries, Math.max(32, ...netSeries), null, (v) => fmtRate(v * 1024));
+
+    store.latestProcs = data.snapshot.processes || [];
+    renderProcessTable();
+    renderActivity(data.decisions || []);
+    renderDiagnostics(data);
+  }
+
   async function refreshState(force = false) {
-    if (!force && (paused || tabHidden)) return;
+    if (!force && (store.paused || tabHidden)) return;
     if (stateInFlight) {
       if (force) forceRefreshQueued = true;
       return;
@@ -1678,103 +2387,17 @@ dialog::backdrop {
       const res = await fetch('/api/state');
       const data = await res.json();
       if (!data.ok) {
-        $('conn-status').textContent = 'Service disconnected';
-        $('conn-status').dataset.error = 'true';
-        setToast(data.error || 'Telemetry unavailable');
+        $('conn-status').dataset.state = 'error';
+        $('conn-status-text').textContent = tr().conn_disconnected;
+        setToast(data.error || tr().conn_disconnected);
         return;
       }
-
-      const isSvc = data.mode === 'service_ipc';
-      $('conn-status').textContent = isSvc ? 'Background service' : 'Standalone mode';
-      $('conn-status').dataset.error = 'false';
-      syncModeButtons(data.dry_run, data.active_restraints || 0, data.enforced_restraints || 0);
-
-      const s = data.snapshot.sample;
-      const hist = data.history || [];
-      const ramUsed = (s.used_phys_bytes || 0) / 1073741824;
-      const ramTot = (s.total_phys_bytes || 0) / 1073741824;
-
-      // Welcome live hardware facts
-      const topo = data.topology || {};
-      $('fact-cpu').textContent = topo.logical_count ? `${topo.logical_count} logical cores` : 'Ready';
-      $('fact-ram').textContent = `${ramTot.toFixed(1)} GB RAM`;
-      $('fact-engine').textContent = isSvc ? 'Service connected' : 'Standalone ready';
-      $('welcome-svc-chip').textContent = isSvc ? 'Service active' : 'Standalone';
-      $('welcome-svc-chip').dataset.ok = isSvc ? 'true' : 'false';
-      $('welcome-svc-desc').textContent = isSvc
-        ? 'Connected to the local TaskGov background service.'
-        : 'Running directly in this session. Install the service for 24/7 logon startup.';
-
-      // Calm header subtitle
-      if (Date.now() > toastUntil) {
-        const fg = (data.snapshot.processes || []).find((p) => p.identity.pid === s.foreground_pid);
-        $('view-sub').textContent = fg ? `Active window: ${fg.name}` : '';
-      }
-
-      // Processes borderless summary strip
-      $('sum-cpu').textContent = `${(s.total_cpu_percent || 0).toFixed(1)}%`;
-      $('sum-cpu').dataset.alert = (s.total_cpu_percent || 0) >= 80 ? 'true' : 'false';
-      $('sum-mem').textContent = `${ramUsed.toFixed(1)} / ${ramTot.toFixed(1)} GB`;
-      $('sum-mem').dataset.alert = (s.memory_load_percent || 0) >= 85 ? 'true' : 'false';
-      $('sum-gpu').textContent = s.gpu_percent !== null && s.gpu_percent !== undefined
-        ? `${s.gpu_percent.toFixed(1)}%` : 'Unavailable';
-      $('sum-gpu').dataset.alert = (s.gpu_percent || 0) >= 80 ? 'true' : 'false';
-
-      const conf = s.conformal_latency;
-      if (conf) {
-        $('sum-resp').textContent = `${conf.conformal_upper_ms.toFixed(1)} ms`;
-        $('sum-resp').dataset.alert = conf.conformal_upper_ms > conf.budget_ms ? 'true' : 'false';
-      } else {
-        $('sum-resp').textContent = '—';
-        $('sum-resp').dataset.alert = 'false';
-      }
-
-      // Performance charts
-      const cpuSeries = hist.map((x) => x.total_cpu_percent || 0);
-      const memSeries = hist.map((x) => x.memory_load_percent || 0);
-      const gpuSeries = hist.map((x) => x.gpu_percent || 0);
-      const diskSeries = hist.map((x) => ((x.total_io_read_bps || 0) + (x.total_io_write_bps || 0)) / 1024);
-      const netSeries = hist.map((x) => ((x.net_rx_bps || 0) + (x.net_tx_bps || 0)) / 1024);
-
-      $('card-cpu').dataset.alert = (s.total_cpu_percent || 0) >= 80 ? 'true' : 'false';
-      $('perf-cpu-val').textContent = `${(s.total_cpu_percent || 0).toFixed(1)}%`;
-      $('perf-cpu-sub').textContent = `${s.process_count || 0} processes, ${s.thread_count || 0} threads`;
-      drawLineChart($('chart-cpu'), cpuSeries, 100, 80);
-
-      $('card-mem').dataset.alert = (s.memory_load_percent || 0) >= 85 ? 'true' : 'false';
-      $('perf-mem-val').textContent = `${s.memory_load_percent || 0}%`;
-      $('perf-mem-sub').textContent = `${ramUsed.toFixed(1)} GB used of ${ramTot.toFixed(1)} GB`;
-      drawLineChart($('chart-mem'), memSeries, 100, 85);
-
-      const hasGpu = s.gpu_percent !== null && s.gpu_percent !== undefined;
-      $('card-gpu').dataset.alert = hasGpu && s.gpu_percent >= 80 ? 'true' : 'false';
-      $('perf-gpu-val').textContent = hasGpu ? `${s.gpu_percent.toFixed(1)}%` : '—';
-      if (hasGpu) {
-        const vram = Math.max(s.gpu_dedicated_used_bytes || 0, s.gpu_shared_used_bytes || 0) / 1048576;
-        $('perf-gpu-sub').textContent = `${Math.round(vram)} MiB graphics memory`;
-      } else {
-        $('perf-gpu-sub').textContent = 'No active GPU counter';
-      }
-      drawLineChart($('chart-gpu'), hasGpu ? gpuSeries : [], 100, 80);
-
-      const totalDisk = (s.total_io_read_bps || 0) + (s.total_io_write_bps || 0);
-      $('perf-disk-val').textContent = fmtRate(totalDisk);
-      $('perf-disk-sub').textContent = `Read ${fmtRate(s.total_io_read_bps || 0)}   Write ${fmtRate(s.total_io_write_bps || 0)}`;
-      drawLineChart($('chart-disk'), diskSeries, Math.max(64, ...diskSeries), null);
-
-      const totalNet = (s.net_rx_bps || 0) + (s.net_tx_bps || 0);
-      $('perf-net-val').textContent = fmtRate(totalNet);
-      $('perf-net-sub').textContent = `Download ${fmtRate(s.net_rx_bps || 0)}   Upload ${fmtRate(s.net_tx_bps || 0)}`;
-      drawLineChart($('chart-net'), netSeries, Math.max(32, ...netSeries), null);
-
-      latestProcs = data.snapshot.processes || [];
-      renderProcessTable();
-      renderActivity(data.decisions || []);
-      renderDiagnostics(data);
+      store.lastData = data;
+      renderDataSnapshot(data);
     } catch (err) {
-      $('conn-status').textContent = 'Service disconnected';
-      $('conn-status').dataset.error = 'true';
-      setToast(`Polling error: ${err}`);
+      $('conn-status').dataset.state = 'error';
+      $('conn-status-text').textContent = tr().conn_disconnected;
+      setToast(`${err}`);
     } finally {
       stateInFlight = false;
       if (forceRefreshQueued) {
@@ -1790,14 +2413,14 @@ dialog::backdrop {
       const data = await res.json();
       if (!data.ok) return;
       const raw = data.ports || [];
-      const shown = portsListeningOnly
+      const shown = store.portsListeningOnly
         ? raw.filter((p) => !p.protocol.startsWith('TCP') || p.state === 'LISTEN')
         : raw;
-      $('ports-meta').textContent = `${shown.length} shown of ${raw.length} endpoints`;
+      $('ports-meta').textContent = tr().ports_meta(shown.length, raw.length);
       const tbody = $('ports-tbody');
       tbody.replaceChildren();
       for (const p of shown.slice(0, 120)) {
-        const tr = document.createElement('tr');
+        const trEl = document.createElement('tr');
         const cols = [
           [p.protocol, ''],
           [`${p.local_addr}:${p.local_port}`, ''],
@@ -1810,47 +2433,51 @@ dialog::backdrop {
           const td = document.createElement('td');
           if (cls) td.className = cls;
           td.textContent = val;
-          tr.appendChild(td);
+          trEl.appendChild(td);
         }
-        tbody.appendChild(tr);
+        tbody.appendChild(trEl);
       }
     } catch (_) {}
   }
 
-  // Wire navigation & controls
+  // Wire controls & synchronized cross-tab preference listeners
   for (const btn of document.querySelectorAll('.nav-item')) {
-    btn.addEventListener('click', () => setView(btn.dataset.view, false));
+    btn.addEventListener('click', () => setView(btn.dataset.view, false, true));
   }
-  $('btn-mode').addEventListener('click', () => toggleProtectionMode());
-  $('btn-welcome-mode').addEventListener('click', () => toggleProtectionMode());
+  $('btn-theme').addEventListener('click', toggleTheme);
+  $('btn-welcome-theme').addEventListener('click', toggleTheme);
+  $('btn-lang').addEventListener('click', toggleLang);
+  $('btn-welcome-lang').addEventListener('click', toggleLang);
+  $('btn-mode').addEventListener('click', toggleProtectionMode);
+  $('btn-welcome-mode').addEventListener('click', toggleProtectionMode);
+
   $('btn-restore').addEventListener('click', async () => {
     try {
       const res = await fetch('/api/restore-all', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: '{}',
+        method: 'POST', headers: { 'Content-Type': 'application/json' }, body: '{}',
       });
       const out = await res.json();
-      setToast(out.ok ? 'Restored default priorities' : `Restore failed: ${out.error}`);
+      setToast(out.ok ? tr().toast_restored : `${out.error}`);
       refreshState(true);
-    } catch (err) {
-      setToast(`Restore failed: ${err}`);
-    }
+    } catch (err) { setToast(`${err}`); }
   });
+
   $('btn-pause').addEventListener('click', () => {
-    paused = !paused;
-    $('btn-pause').classList.toggle('btn-active', paused);
-    $('btn-pause').textContent = paused ? 'Resume' : 'Pause';
-    setToast(paused ? 'Live sampling paused' : 'Live sampling resumed');
-    if (!paused) refreshState();
+    store.paused = !store.paused;
+    $('btn-pause').classList.toggle('btn-active', store.paused);
+    $('lbl-pause').textContent = store.paused ? tr().resume : tr().pause;
+    renderPauseIcon($('ico-pause'), store.paused);
+    setToast(store.paused ? tr().toast_sampling_paused : tr().toast_sampling_resumed);
+    if (!store.paused) refreshState();
   });
+
   $('btn-show-more').addEventListener('click', () => {
-    showAllRows = !showAllRows;
+    store.showAllRows = !store.showAllRows;
     renderProcessTable();
   });
   $('mobile-sort').addEventListener('change', (ev) => {
-    sortKey = ev.target.value;
-    sortDir = (sortKey === 'name' || sortKey === 'pid') ? 'ascending' : 'descending';
+    store.sortKey = ev.target.value;
+    store.sortDir = (store.sortKey === 'name' || store.sortKey === 'pid') ? 'ascending' : 'descending';
     applySortHeaders();
     syncUrl(false);
     renderProcessTable();
@@ -1863,43 +2490,59 @@ dialog::backdrop {
     filterInput.focus();
   });
   $('btn-ports-listen').addEventListener('click', () => {
-    portsListeningOnly = !portsListeningOnly;
-    $('btn-ports-listen').classList.toggle('btn-active', portsListeningOnly);
-    $('btn-ports-listen').textContent = portsListeningOnly ? 'Listening only' : 'All endpoints';
+    store.portsListeningOnly = !store.portsListeningOnly;
+    $('btn-ports-listen').classList.toggle('btn-active', store.portsListeningOnly);
+    $('btn-ports-listen').textContent = store.portsListeningOnly ? tr().listening_only : tr().all_endpoints;
     refreshPorts();
   });
-  $('btn-ports-refresh').addEventListener('click', () => refreshPorts());
-  $('btn-open-welcome').addEventListener('click', () => openWelcome());
-  $('btn-close-inspect').addEventListener('click', () => inspectDialog.close());
+  $('btn-ports-refresh').addEventListener('click', refreshPorts);
+  $('btn-open-welcome').addEventListener('click', openWelcome);
+  $('btn-close-inspect').addEventListener('click', () => closeDialogSmooth(inspectDialog));
 
   $('btn-welcome-left').addEventListener('click', () => {
-    if (welcomeStep === 0) finishWelcome();
-    else { welcomeStep = 0; updateWelcomeStepUi(); }
+    if (store.modal.step === 0) finishWelcome();
+    else { store.modal.step = 0; updateWelcomeStepUi(); }
   });
   $('btn-welcome-right').addEventListener('click', () => {
-    if (welcomeStep === 0) { welcomeStep = 1; updateWelcomeStepUi(); }
+    if (store.modal.step === 0) { store.modal.step = 1; updateWelcomeStepUi(); }
     else finishWelcome();
   });
   welcomeDialog.addEventListener('close', () => {
     try { localStorage.setItem('taskgov.welcomed', '1'); } catch (_) {}
+    if (store.modal.kind === 'welcome') store.modal = { kind: 'none', step: 0, pid: null };
     syncUrl(true);
   });
+  inspectDialog.addEventListener('close', () => {
+    if (store.modal.kind === 'inspect') store.modal = { kind: 'none', step: 0, pid: null };
+  });
 
+  window.addEventListener('storage', (ev) => {
+    if (ev.key === 'color-scheme') {
+      schemeMeta.content = (ev.newValue === 'light' || ev.newValue === 'dark') ? ev.newValue : 'light dark';
+      updateThemeUi();
+    } else if (ev.key === 'taskgov.lang' && (ev.newValue === 'vi' || ev.newValue === 'en')) {
+      store.lang = ev.newValue;
+      applyLocale();
+    }
+  });
+  systemDarkQuery.addEventListener('change', updateThemeUi);
+  window.addEventListener('resize', () => moveNavIndicator(true));
   document.addEventListener('visibilitychange', () => {
     tabHidden = document.visibilityState === 'hidden';
-    if (!tabHidden && !paused) refreshState();
+    if (!tabHidden && !store.paused) refreshState();
   });
 
   applySortHeaders();
-  setView(activeView, true);
+  applyLocale();
+  setView(store.view, true, false);
   refreshState();
 
   const wantsWelcome = params.get('welcome') === '1'
     || (() => { try { return !localStorage.getItem('taskgov.welcomed'); } catch (_) { return false; } })();
   if (wantsWelcome) openWelcome();
 
-  setInterval(() => { if (!paused && !tabHidden) refreshState(); }, 1000);
-  setInterval(() => { if (!paused && !tabHidden && activeView === 'ports') refreshPorts(); }, 5000);
+  setInterval(() => { if (!store.paused && !tabHidden) refreshState(); }, 1000);
+  setInterval(() => { if (!store.paused && !tabHidden && store.view === 'ports') refreshPorts(); }, 5000);
 })();
 </script>
 </body>

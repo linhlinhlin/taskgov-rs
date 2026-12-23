@@ -24,14 +24,17 @@ jobs:
       - name: Cargo Cache
         uses: Swatinem/rust-cache@v2
 
+      - name: Format Check (rustfmt)
+        run: cargo fmt --all -- --check
+
       - name: Clippy (-D warnings, all targets)
         run: cargo clippy --workspace --all-targets -- -D warnings
 
       - name: Workspace Tests (Unit + Arch DAG/LOC + Formal BFS + 5000-tick DST + Contracts + Live Win32)
         run: cargo test --workspace -- --nocapture
 
-      - name: Build release-fast binary
-        run: cargo build --profile release-fast --bin wtm
+      - name: Build release-fast binaries (wtm + TaskGovSetup)
+        run: cargo build --profile release-fast --bin wtm --bin TaskGovSetup
 
       - name: Smoke Test CLI
         run: |

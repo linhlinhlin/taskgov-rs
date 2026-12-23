@@ -12,21 +12,21 @@ use taskgov_policy::{ConfigFormat, GovernorConfig};
 use taskgov_sys::trim_process_working_set;
 
 use crate::bench::{self, BenchOptions};
-use crate::cli_args::{CliGuiView, Commands, ConfigCommands, SortBy};
+use crate::cli_args::{CliGuiView, CliLocale, CliTheme, Commands, ConfigCommands, SortBy};
 use crate::commands_govern::{cmd_eco, cmd_govern, cmd_place, cmd_power, cmd_priority};
 use crate::format::{fmt_mib, fmt_rate, print_tree_node, truncate_str};
 use crate::{gui, mcp, service_host, tui, uninstall, web};
 
 pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
     match command {
-        Commands::List {
-            tree,
-            group,
-            sort,
-            top,
-            sample_ms,
-            json,
-        } => cmd_list(tree, group, sort, top, sample_ms, json),
+        Commands::List(args) => cmd_list(
+            args.tree,
+            args.group,
+            args.sort,
+            args.top,
+            args.sample_ms,
+            args.json,
+        ),
         Commands::Inspect {
             pid,
             handles,
@@ -50,15 +50,15 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
         } => cmd_watch(interval_ms, count, ring_capacity, no_gpu, json),
         Commands::Config { action } => cmd_config(action),
         Commands::Service { action } => service_host::dispatch_service(action),
-        Commands::Govern {
-            config,
-            dry_run,
-            enforce,
-            interval_ms,
-            count,
-            no_gpu,
-            json,
-        } => cmd_govern(config, dry_run, enforce, interval_ms, count, no_gpu, json),
+        Commands::Govern(args) => cmd_govern(
+            args.config,
+            args.dry_run,
+            args.enforce,
+            args.interval_ms,
+            args.count,
+            args.no_gpu,
+            args.json,
+        ),
         Commands::Priority { pid, class } => cmd_priority(pid, class),
         Commands::Place {
             pid,
@@ -72,72 +72,54 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         }
         Commands::Power { set } => cmd_power(set),
-        Commands::Tui {
-            config,
-            enforce,
-            interval_ms,
-            no_gpu,
-            pipe,
-            standalone,
-            headless_ticks,
-        } => tui::run_tui(tui::TuiOptions {
-            config,
-            enforce,
-            interval_ms,
-            no_gpu,
-            pipe,
-            standalone,
-            headless_ticks,
+        Commands::Tui(args) => tui::run_tui(tui::TuiOptions {
+            config: args.config,
+            enforce: args.enforce,
+            interval_ms: args.interval_ms,
+            no_gpu: args.no_gpu,
+            pipe: args.pipe,
+            standalone: args.standalone,
+            headless_ticks: args.headless_ticks,
         }),
-        Commands::Gui {
-            config,
-            enforce,
-            interval_ms,
-            no_gpu,
-            pipe,
-            standalone,
-            headless_ticks,
-            screenshot,
-            welcome,
-            view,
-        } => {
-            let initial_view = match view {
+        Commands::Gui(args) => {
+            let initial_view = match args.view {
                 CliGuiView::Processes => gui::GuiView::Processes,
                 CliGuiView::Performance => gui::GuiView::Performance,
                 CliGuiView::Activity => gui::GuiView::Activity,
                 CliGuiView::Diagnostics => gui::GuiView::Diagnostics,
             };
+            let theme_override = args.theme.map(|t| match t {
+                CliTheme::Dark => gui::ThemeMode::Dark,
+                CliTheme::Light => gui::ThemeMode::Light,
+            });
+            let lang_override = args.lang.map(|l| match l {
+                CliLocale::Vi => gui::Locale::Vi,
+                CliLocale::En => gui::Locale::En,
+            });
             gui::run_gui(gui::GuiOptions {
-                config,
-                enforce,
-                interval_ms,
-                no_gpu,
-                pipe,
-                standalone,
-                headless_ticks,
-                screenshot,
-                welcome,
+                config: args.config,
+                enforce: args.enforce,
+                interval_ms: args.interval_ms,
+                no_gpu: args.no_gpu,
+                pipe: args.pipe,
+                standalone: args.standalone,
+                headless_ticks: args.headless_ticks,
+                screenshot: args.screenshot,
+                welcome: args.welcome,
                 initial_view,
+                theme_override,
+                lang_override,
             })
         }
-        Commands::Web {
-            bind,
-            config,
-            enforce,
-            no_gpu,
-            pipe,
-            standalone,
-            max_requests,
-            welcome,
-        } => web::run_web(web::WebOptions {
-            bind,
-            pipe,
-            config,
-            enforce,
-            no_gpu,
-            standalone,
-            max_requests,
-            welcome,
+        Commands::Web(args) => web::run_web(web::WebOptions {
+            bind: args.bind,
+            pipe: args.pipe,
+            config: args.config,
+            enforce: args.enforce,
+            no_gpu: args.no_gpu,
+            standalone: args.standalone,
+            max_requests: args.max_requests,
+            welcome: args.welcome,
         }),
         Commands::Uninstall {
             keep_config,
@@ -148,22 +130,14 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             config,
             allow_control,
         } => mcp::run_mcp_server(config, allow_control),
-        Commands::Bench {
-            suite,
-            threads,
-            duration_secs,
-            repeats,
-            probe_interval_ms,
-            json,
-            out,
-        } => bench::run_benchmark(BenchOptions {
-            suite,
-            threads,
-            duration_secs,
-            repeats,
-            probe_interval_ms,
-            json,
-            out,
+        Commands::Bench(args) => bench::run_benchmark(BenchOptions {
+            suite: args.suite,
+            threads: args.threads,
+            duration_secs: args.duration_secs,
+            repeats: args.repeats,
+            probe_interval_ms: args.probe_interval_ms,
+            json: args.json,
+            out: args.out,
         }),
         Commands::StressWorker {
             threads,
