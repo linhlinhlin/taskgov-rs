@@ -105,26 +105,36 @@ pub fn classify_process_lavd(
         };
     }
 
-    // Voluntary-wait-gated `WinLAVD` formula:
+    // Voluntary-wait-gated + CPU-saturation-bounded `WinLAVD v3` formula:
     // - Pure batch compute hogs have `wait_signal ~ 0.00..0.08` even when involuntarily preempted
     //   at >5,000 Hz -> below the 0.12 voluntary floor -> `voluntary_factor = 0.0` (`BatchHog`).
-    // - Busy event-driven LC services (20-35% CPU audio DSP, RPC/LSP, timers, IPC) keep
-    //   `wait_signal ~ 0.35..0.85` with short bursts (`<= 1.8 ms`) -> `voluntary_factor ~ 0.85..1.0`
+    // - Oversized thread-pool batch encoders (e.g. real `ffmpeg.exe` libx264 with 33 threads where
+    //   ~20 pool/lookahead threads park on condvars -> `sync_wait_ratio ~ 0.60`, YET the active
+    //   workers burn >50% of the entire host CPU!) are attenuated to 0.0 by `hog_attenuation`
+    //   so no background process consuming >= half the machine can evade ProBalance.
+    // - Busy event-driven LC services (5-35% CPU audio DSP, RPC/LSP, timers, IPC) keep
+    //   `hog_attenuation = 1.0`, `wait_signal ~ 0.35..0.85`, short bursts (`<= 1.8 ms`)
     //   -> score 55..100 (`LatencyCritical`).
     let wait_signal = (0.70 * sync_wait_ratio as f64 + 0.30 * waiting_ratio as f64).clamp(0.0, 1.0);
     let voluntary_factor = ((wait_signal - 0.12) / 0.28).clamp(0.0, 1.0);
+    let hog_attenuation = ((50.0 - cpu_percent as f64) / 15.0).clamp(0.0, 1.0);
     let comm_factor = (1.0 + cs_rate.min(100_000.0)).log2();
     let slice_factor = 1.0 / (1.0 + (avg_slice_us / 1_000.0));
-    let score = (comm_factor * slice_factor * voluntary_factor * 13.0).clamp(0.0, 100.0) as f32;
+    let score = (comm_factor * slice_factor * voluntary_factor * hog_attenuation * 13.0)
+        .clamp(0.0, 100.0) as f32;
 
-    let class =
-        if score >= 45.0 && avg_slice_us <= 1_800.0 && cs_rate >= 40.0 && wait_signal >= 0.25 {
-            LatencyClass::LatencyCritical
-        } else if avg_slice_us >= 3_000.0 || wait_signal < 0.15 || score < 20.0 {
-            LatencyClass::BatchHog
-        } else {
-            LatencyClass::Mixed
-        };
+    let class = if score >= 45.0
+        && cpu_percent <= 40.0
+        && avg_slice_us <= 1_800.0
+        && cs_rate >= 40.0
+        && wait_signal >= 0.25
+    {
+        LatencyClass::LatencyCritical
+    } else if avg_slice_us >= 3_000.0 || wait_signal < 0.15 || score < 20.0 || cpu_percent >= 45.0 {
+        LatencyClass::BatchHog
+    } else {
+        LatencyClass::Mixed
+    };
 
     LavdTelemetry {
         context_switch_rate_hz: cs_rate,
@@ -199,5 +209,20 @@ mod tests {
         let unbroken = classify_process_lavd(50.0, 5_000_000, 0, 1.0, 1, 0, 0);
         assert_eq!(unbroken.class, LatencyClass::BatchHog);
         assert!(unbroken.avg_slice_us >= 499_000.0);
+    }
+
+    #[test]
+    fn winlavd_v3_catches_thread_pool_video_encoder_burning_over_half_cpu() {
+        // Exact measured Windows 11 kernel trace from real `ffmpeg.exe -c:v libx264 -threads 8`:
+        // 52.73% host CPU across 33 threads (29 waiting, 20 on pthread condvar sync waits,
+        // 2,420 switches/s, 1,729 us avg slice). WinLAVD v3 MUST classify this as BatchHog so
+        // real multi-threaded video encoders cannot evade ProBalance via parked pool threads!
+        let ffmpeg = classify_process_lavd(52.73, 41_840_000, 2_420, 1.0, 33, 29, 20);
+        assert_eq!(ffmpeg.class, LatencyClass::BatchHog);
+        assert!(
+            ffmpeg.latency_criticality_score < 5.0,
+            "real ffmpeg 52.7% CPU encoder must not spoof LatencyCritical, got {}",
+            ffmpeg.latency_criticality_score
+        );
     }
 }

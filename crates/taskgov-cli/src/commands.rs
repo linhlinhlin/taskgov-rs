@@ -15,7 +15,7 @@ use crate::bench::{self, BenchOptions};
 use crate::cli_args::{Commands, ConfigCommands, SortBy};
 use crate::commands_govern::{cmd_eco, cmd_govern, cmd_place, cmd_power, cmd_priority};
 use crate::format::{fmt_mib, fmt_rate, print_tree_node, truncate_str};
-use crate::{mcp, service_host, tui};
+use crate::{gui, mcp, service_host, tui};
 
 pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
     match command {
@@ -77,11 +77,34 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             enforce,
             interval_ms,
             no_gpu,
+            pipe,
+            standalone,
+            headless_ticks,
         } => tui::run_tui(tui::TuiOptions {
             config,
             enforce,
             interval_ms,
             no_gpu,
+            pipe,
+            standalone,
+            headless_ticks,
+        }),
+        Commands::Gui {
+            config,
+            enforce,
+            interval_ms,
+            no_gpu,
+            pipe,
+            standalone,
+            headless_ticks,
+        } => gui::run_gui(gui::GuiOptions {
+            config,
+            enforce,
+            interval_ms,
+            no_gpu,
+            pipe,
+            standalone,
+            headless_ticks,
         }),
         Commands::Mcp {
             config,

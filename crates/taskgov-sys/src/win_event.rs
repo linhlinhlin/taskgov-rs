@@ -238,6 +238,9 @@ mod tests {
 
     #[test]
     fn foreground_event_watcher_starts_waits_and_stops_cleanly() {
+        let _lock = crate::GDI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let watcher = ForegroundEventWatcher::start().expect("start ForegroundEventWatcher");
         let seq0 = watcher.sequence();
         let (_seq1, _changed) = watcher.wait_for_change(seq0, Duration::from_millis(30));
@@ -247,6 +250,9 @@ mod tests {
 
     #[test]
     fn b04_watcher_exits_boundedly_via_stop_flag_without_wm_quit() {
+        let _lock = crate::GDI_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|p| p.into_inner());
         let mut watcher = ForegroundEventWatcher::start().expect("start watcher");
         // Simulate PostThreadMessageW failure by zeroing thread_id before Drop;
         // stop_flag + 200ms MsgWaitForMultipleObjectsEx must STILL exit cleanly and quickly!

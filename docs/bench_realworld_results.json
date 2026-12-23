@@ -1,0 +1,219 @@
+{
+  "timestamp_unix_ms": 1797996222062,
+  "version": "0.3.0",
+  "build_profile": "debug-assertions-off",
+  "debug_assertions": false,
+  "high_res_timer_active": true,
+  "stutter_threshold_ms": 16.67,
+  "topology": {
+    "logical_count": 8,
+    "is_hybrid": false,
+    "performance_core_count": 0,
+    "efficiency_core_count": 0,
+    "partition": {
+      "mode": "UniformSmtReserve",
+      "physical_core_count": 4,
+      "interactive_core_ids": [
+        262,
+        263
+      ],
+      "background_pool_ids": [
+        256,
+        257,
+        258,
+        259,
+        260,
+        261
+      ]
+    },
+    "cores": [
+      {
+        "cpu_set_id": 256,
+        "group": 0,
+        "logical_index": 0,
+        "core_index": 0,
+        "numa_node": 0,
+        "efficiency_class": 0,
+        "parked": false,
+        "tier": "Uniform"
+      },
+      {
+        "cpu_set_id": 257,
+        "group": 0,
+        "logical_index": 1,
+        "core_index": 0,
+        "numa_node": 0,
+        "efficiency_class": 0,
+        "parked": false,
+        "tier": "Uniform"
+      },
+      {
+        "cpu_set_id": 258,
+        "group": 0,
+        "logical_index": 2,
+        "core_index": 2,
+        "numa_node": 0,
+        "efficiency_class": 0,
+        "parked": false,
+        "tier": "Uniform"
+      },
+      {
+        "cpu_set_id": 259,
+        "group": 0,
+        "logical_index": 3,
+        "core_index": 2,
+        "numa_node": 0,
+        "efficiency_class": 0,
+        "parked": false,
+        "tier": "Uniform"
+      },
+      {
+        "cpu_set_id": 260,
+        "group": 0,
+        "logical_index": 4,
+        "core_index": 4,
+        "numa_node": 0,
+        "efficiency_class": 0,
+        "parked": false,
+        "tier": "Uniform"
+      },
+      {
+        "cpu_set_id": 261,
+        "group": 0,
+        "logical_index": 5,
+        "core_index": 4,
+        "numa_node": 0,
+        "efficiency_class": 0,
+        "parked": false,
+        "tier": "Uniform"
+      },
+      {
+        "cpu_set_id": 262,
+        "group": 0,
+        "logical_index": 6,
+        "core_index": 6,
+        "numa_node": 0,
+        "efficiency_class": 0,
+        "parked": false,
+        "tier": "Uniform"
+      },
+      {
+        "cpu_set_id": 263,
+        "group": 0,
+        "logical_index": 7,
+        "core_index": 6,
+        "numa_node": 0,
+        "efficiency_class": 0,
+        "parked": false,
+        "tier": "Uniform"
+      }
+    ]
+  },
+  "threads": 16,
+  "duration_secs": 12,
+  "repeats": 2,
+  "probe_interval_ms": 8,
+  "saturation": null,
+  "priority_inversion": null,
+  "refault": null,
+  "kpi": null,
+  "mixed_lc": null,
+  "real_world": [
+    {
+      "strategy": "1. Baseline (No Governor)",
+      "runs": 4,
+      "duration_secs_per_run": 12,
+      "cargo_path": "C:\\Users\\Admin\\.cargo\\bin\\cargo.exe",
+      "ffmpeg_path": "C:\\Users\\Admin\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-9.1-full_build\\bin\\ffmpeg.exe",
+      "per_run_p99_ms": [
+        15.597100000000001,
+        14.559300000000002,
+        9.2981,
+        15.1557
+      ],
+      "wakeup_jitter": {
+        "samples": 3317,
+        "p50_ms": 3.765,
+        "p95_ms": 6.935199999999999,
+        "p99_ms": 7.966200000000001,
+        "p999_ms": 11.503699999999997,
+        "max_ms": 13.8631,
+        "avg_ms": 3.7617101899306573,
+        "stutters_gt_16ms": 0
+      },
+      "hwnd_roundtrip": {
+        "samples": 3317,
+        "p50_ms": 4.813700000000001,
+        "p95_ms": 9.776899999999998,
+        "p99_ms": 14.315000000000001,
+        "p999_ms": 18.985,
+        "max_ms": 33.3579,
+        "avg_ms": 5.094612209828162,
+        "stutters_gt_16ms": 10
+      },
+      "hwnd_dispatch_only": {
+        "samples": 3317,
+        "p50_ms": 0.7196999999999999,
+        "p95_ms": 5.2432,
+        "p99_ms": 8.062100000000001,
+        "p999_ms": 10.1526,
+        "max_ms": 30.5536,
+        "avg_ms": 1.3329020198974997,
+        "stutters_gt_16ms": 2
+      },
+      "hwnd_timeouts": 0,
+      "cargo_builds_completed": 4,
+      "peak_governed_descendants": 11,
+      "avg_system_cpu_percent": 99.2353,
+      "governor_enforced_actions": 0
+    },
+    {
+      "strategy": "2. TaskGov-RS v0.3 Closed-Loop (Enforce)",
+      "runs": 4,
+      "duration_secs_per_run": 12,
+      "cargo_path": "C:\\Users\\Admin\\.cargo\\bin\\cargo.exe",
+      "ffmpeg_path": "C:\\Users\\Admin\\AppData\\Local\\Microsoft\\WinGet\\Packages\\Gyan.FFmpeg_Microsoft.Winget.Source_8wekyb3d8bbwe\\ffmpeg-9.1-full_build\\bin\\ffmpeg.exe",
+      "per_run_p99_ms": [
+        9.219800000000001,
+        6.0142,
+        6.6637,
+        9.152
+      ],
+      "wakeup_jitter": {
+        "samples": 4382,
+        "p50_ms": 0.366,
+        "p95_ms": 4.395400000000001,
+        "p99_ms": 6.093400000000002,
+        "p999_ms": 8.5175,
+        "max_ms": 38.656299999999995,
+        "avg_ms": 1.0807211775445003,
+        "stutters_gt_16ms": 1
+      },
+      "hwnd_roundtrip": {
+        "samples": 4382,
+        "p50_ms": 1.1015000000000015,
+        "p95_ms": 5.530899999999999,
+        "p99_ms": 8.2265,
+        "p999_ms": 11.7468,
+        "max_ms": 39.309999999999995,
+        "avg_ms": 1.9174478092195308,
+        "stutters_gt_16ms": 1
+      },
+      "hwnd_dispatch_only": {
+        "samples": 4382,
+        "p50_ms": 0.7121000000000001,
+        "p95_ms": 1.3582,
+        "p99_ms": 4.0024,
+        "p999_ms": 6.4182,
+        "max_ms": 8.3783,
+        "avg_ms": 0.8367266316750349,
+        "stutters_gt_16ms": 0
+      },
+      "hwnd_timeouts": 0,
+      "cargo_builds_completed": 4,
+      "peak_governed_descendants": 11,
+      "avg_system_cpu_percent": 99.18156,
+      "governor_enforced_actions": 442
+    }
+  ]
+}

@@ -7,8 +7,10 @@ mod cli_args;
 mod commands;
 mod commands_govern;
 mod format;
+mod gui;
 mod mcp;
 mod service_host;
+mod service_ipc;
 mod tui;
 
 use clap::Parser;

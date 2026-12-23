@@ -405,10 +405,102 @@ fn service_console_daemon_serves_live_named_pipe_ipc_and_stops_cleanly() {
     let fg_deny_stop = send_fg_ipc(json!({"cmd": "stop"})).expect("fg deny stop");
     assert_eq!(fg_deny_stop["ok"], false, "B05: -fg pipe MUST reject stop");
 
+    for forbidden_cmd in ["tui_state", "ports", "inspect_handles", "restore_all"] {
+        let resp = send_fg_ipc(json!({"cmd": forbidden_cmd})).expect("fg deny admin cmd");
+        assert_eq!(
+            resp["ok"], false,
+            "B05: -fg pipe MUST reject `{forbidden_cmd}`"
+        );
+    }
+
     // Exercise set_dry_run toggle round-trip on the admin pipe (keep safe: true) (`m13`).
     let toggle_req = send_ipc(json!({"cmd": "set_dry_run", "dry_run": true})).expect("set_dry_run");
     assert_eq!(toggle_req["ok"], true);
     assert_eq!(toggle_req["dry_run_requested"], true);
+
+    // Thin-client IPC endpoints (`tui_state`, `ports`, `inspect_handles`, `restore_all`) + live
+    // headless `wtm tui --pipe <pipe>` proving zero-duplication UI+Service architecture!
+    let tui_st = send_ipc(json!({"cmd": "tui_state"})).expect("tui_state ipc");
+    assert_eq!(tui_st["ok"], true);
+    assert!(tui_st["history"].is_array());
+    assert!(
+        !tui_st["history"].as_array().unwrap().is_empty(),
+        "tui_state must return ring-buffer history samples"
+    );
+    assert!(tui_st["snapshot"]["processes"].is_array());
+    assert!(tui_st["config"]["dry_run"].is_boolean());
+
+    let ports_ipc = send_ipc(json!({"cmd": "ports"})).expect("ports ipc");
+    assert_eq!(ports_ipc["ok"], true);
+    assert!(ports_ipc["ports"].is_array());
+
+    let handles_ipc = send_ipc(json!({
+        "cmd": "inspect_handles",
+        "pid": my_pid,
+        "sample_limit": 5,
+    }))
+    .expect("inspect_handles ipc");
+    assert_eq!(handles_ipc["ok"], true);
+    assert!(
+        handles_ipc["handles"]["total_handles"]
+            .as_u64()
+            .unwrap_or(0)
+            > 0
+    );
+
+    let restore_ipc = send_ipc(json!({"cmd": "restore_all"})).expect("restore_all ipc");
+    assert_eq!(restore_ipc["ok"], true);
+    assert_eq!(restore_ipc["restore_requested"], true);
+
+    // Spawn real `wtm tui` in headless mode pointing at this live service pipe -> must attach as
+    // `service_ipc` thin client and render 2 live ticks cleanly!
+    let tui_out = Command::new(wtm_bin())
+        .args([
+            "tui",
+            "--pipe",
+            &pipe,
+            "--interval-ms",
+            "150",
+            "--headless-ticks",
+            "2",
+        ])
+        .output()
+        .expect("run headless wtm tui thin client");
+    assert!(
+        tui_out.status.success(),
+        "headless TUI thin client failed: {}",
+        String::from_utf8_lossy(&tui_out.stderr)
+    );
+    let tui_stdout = String::from_utf8_lossy(&tui_out.stdout);
+    assert!(
+        tui_stdout.contains("TUI_HEADLESS_OK mode=service_ipc"),
+        "expected TUI to auto-attach as service_ipc thin client, got: {tui_stdout}"
+    );
+
+    // Spawn real `wtm gui` (native Win32 GDI desktop window) in headless offscreen mode -> must
+    // auto-attach as `service_ipc` thin client, render live GDI frames, and leak 0 GDI objects!
+    let gui_out = Command::new(wtm_bin())
+        .args([
+            "gui",
+            "--pipe",
+            &pipe,
+            "--interval-ms",
+            "150",
+            "--headless-ticks",
+            "2",
+        ])
+        .output()
+        .expect("run headless wtm gui thin client");
+    assert!(
+        gui_out.status.success(),
+        "headless GUI thin client failed: {}",
+        String::from_utf8_lossy(&gui_out.stderr)
+    );
+    let gui_stdout = String::from_utf8_lossy(&gui_out.stdout);
+    assert!(
+        gui_stdout.contains("GUI_HEADLESS_OK mode=service_ipc"),
+        "expected GUI to auto-attach as service_ipc thin client, got: {gui_stdout}"
+    );
 
     // Stop daemon cleanly via console IPC stop command.
     let stop_resp = send_ipc(json!({"cmd": "stop"})).expect("stop ipc");

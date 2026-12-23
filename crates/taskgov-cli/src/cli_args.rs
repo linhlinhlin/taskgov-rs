@@ -117,6 +117,7 @@ pub enum BenchSuite {
     Refault,
     Kpi,
     Mixed,
+    RealWorld,
 }
 
 #[derive(Debug, Subcommand)]
@@ -333,7 +334,7 @@ pub enum Commands {
         set: Option<CliPowerPlan>,
     },
 
-    /// Launch the interactive 4-tab live TUI dashboard (ratatui)
+    /// Launch the interactive 4-tab live TUI dashboard (auto-attaches to Service IPC when running)
     Tui {
         #[arg(long)]
         config: Option<PathBuf>,
@@ -343,6 +344,36 @@ pub enum Commands {
         interval_ms: u64,
         #[arg(long)]
         no_gpu: bool,
+        /// Local Named Pipe endpoint of a running `wtm service` daemon
+        #[arg(long, default_value = DEFAULT_PIPE_NAME)]
+        pipe: String,
+        /// Force standalone local telemetry/governor loop instead of attaching to Service IPC
+        #[arg(long)]
+        standalone: bool,
+        /// Render N live ticks into an offscreen TestBackend without requiring a TTY (for soak KPI tests)
+        #[arg(long, default_value_t = 0)]
+        headless_ticks: usize,
+    },
+
+    /// Launch the ultra-lightweight native Win32 GDI desktop dashboard (5-dim live charts, thin-client IPC)
+    Gui {
+        #[arg(long)]
+        config: Option<PathBuf>,
+        #[arg(long)]
+        enforce: bool,
+        #[arg(long, default_value_t = 1000)]
+        interval_ms: u64,
+        #[arg(long)]
+        no_gpu: bool,
+        /// Local Named Pipe endpoint of a running `wtm service` daemon
+        #[arg(long, default_value = DEFAULT_PIPE_NAME)]
+        pipe: String,
+        /// Force standalone local telemetry/governor loop instead of attaching to Service IPC
+        #[arg(long)]
+        standalone: bool,
+        /// Render N live offscreen Win32 GDI frames without showing a window (for automated soak KPI)
+        #[arg(long, default_value_t = 0)]
+        headless_ticks: usize,
     },
 
     /// Run the Local MCP Server over stdio (JSON-RPC 2.0) for AI coding agents

@@ -9,8 +9,10 @@ pub mod actuator;
 pub mod gpu;
 pub mod handle;
 pub mod handles_api;
+pub mod hwnd_probe;
 pub mod ipc;
 pub mod memory;
+pub mod native_gui;
 pub mod network;
 mod nt_types;
 pub mod power_plan;
@@ -49,6 +51,9 @@ impl ResourceRestoreMask {
 
 #[cfg(test)]
 pub(crate) static SELF_QOS_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
+#[cfg(test)]
+pub(crate) static GDI_TEST_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// Errors originating from Win32 or NT system calls.
 #[derive(Debug, Error)]
@@ -128,6 +133,7 @@ pub use process_qos::{IoPriorityHint, MemoryPriorityLevel, PowerThrottlingRaw};
 pub use gpu::{GpuMonitor, GpuTelemetryRaw};
 pub use handle::{enable_debug_privilege, OwnedHandle};
 pub use handles_api::{enumerate_handles, query_object_type_names, RawHandleEntry};
+pub use hwnd_probe::HwndLatencyProbe;
 pub use ipc::{
     foreground_relay_pipe_for, pipe_request, read_frame, write_frame, NamedPipeServer,
     DEFAULT_FG_RELAY_PIPE_NAME, DEFAULT_PIPE_NAME, MAX_IPC_FRAME_BYTES, SDDL_FG_RELAY_PIPE,
@@ -136,6 +142,7 @@ pub use memory::{
     query_self_metrics, query_system_memory, query_system_times, SelfProcessMetrics,
     SystemMemoryRaw, SystemTimesRaw,
 };
+pub use native_gui::{current_gdi_object_count, DrawOp, GuiEvent, NativeWindow, Rgb};
 pub use network::{
     enumerate_network_ports, query_network_counters, NetworkCountersRaw, PortProtocol,
     RawPortEntry, TcpState,

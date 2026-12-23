@@ -175,7 +175,7 @@ fn run_single_pi_run(
     // terminates & waits on already-spawned children, and ALWAYS joins `gov` before closing handles!
     struct PiRunGuard {
         stop: Arc<AtomicBool>,
-        gov: Option<thread::JoinHandle<Vec<f32>>>,
+        gov: Option<thread::JoinHandle<Result<Vec<f32>, String>>>,
         helper: Option<std::process::Child>,
         stress: Option<std::process::Child>,
     }
@@ -251,12 +251,11 @@ fn run_single_pi_run(
     let gov_stop = Arc::clone(&stop);
     let gov_wct = Arc::clone(&wct_hits);
     let gov_upip = Arc::clone(&upip_hits);
-    pi_guard.gov = Some(thread::spawn(move || -> Vec<f32> {
+    pi_guard.gov = Some(thread::spawn(move || -> Result<Vec<f32>, String> {
         let _ = set_current_thread_above_normal();
         let mut cpu_samples = Vec::new();
-        let Ok(mut collector) = SystemCollector::new(32) else {
-            return cpu_samples;
-        };
+        let mut collector = SystemCollector::new(32)
+            .map_err(|e| format!("Suite 2 SystemCollector::new failed: {e}"))?;
         let topo = collector.cpu_topology().clone();
         let mut opts = SampleOptions::governor_with_restraints(false, true);
         opts.foreground_pid_override = Some(parent_pid);
@@ -313,7 +312,7 @@ fn run_single_pi_run(
             }
         }
         let _ = runtime.restore_all(unix_now_ms());
-        cpu_samples
+        Ok(cpu_samples)
     }));
 
     // Foreground client thread measuring Win32 NamedMutex acquisition latency via QPC.
@@ -353,7 +352,7 @@ fn run_single_pi_run(
         .take()
         .expect("gov handle")
         .join()
-        .unwrap_or_default();
+        .map_err(|_| "Suite 2 governor thread panicked")??;
     if let Some(mut h) = pi_guard.helper.take() {
         let _ = h.kill();
         let _ = h.wait();

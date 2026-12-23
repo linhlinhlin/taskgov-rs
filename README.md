@@ -1,18 +1,20 @@
 # TaskGov-RS v0.3 — Deterministic Windows Process Manager & Proactive Resource Governor
 
-Workspace Rust hoàn chỉnh cho **Project 14: TaskGov-RS** — Trình quản lý tiến trình Windows, bộ điều phối tài nguyên chủ động khép kín vòng lặp (`WinLAVD`, Bounded Conformal PID + Anytime-Valid Betting e-CUSUM, Multi-Resource QoS theo từng tài nguyên độc lập, Adaptive `uPIP-WCT`, Event-Driven `SetWinEventHook` + Least-Privilege Session-1→0 Relay), 24/7 Windows Service + Named Pipe IPC, TUI (`ratatui`), và Local MCP JSON-RPC 2.0.
+Workspace Rust hoàn chỉnh cho **Project 14: TaskGov-RS** — Trình quản lý tiến trình Windows, bộ điều phối tài nguyên chủ động khép kín vòng lặp (`WinLAVD v3`, Bounded Conformal PID + Anytime-Valid Betting e-CUSUM, Multi-Resource QoS theo từng tài nguyên độc lập, Adaptive `uPIP-WCT`, Event-Driven `SetWinEventHook` + Least-Privilege Session-1→0 Relay), 24/7 Windows Service + Thin-Client Named Pipe IPC, giao diện kép **Desktop GUI Win32 GDI (`wtm gui`) + TUI 5 chiều (`wtm tui`)**, và Local MCP JSON-RPC 2.0.
 
 ![TaskGov-RS v0.3 Hardware Benchmark Summary](docs/taskgov_benchmark_summary.png)
+![TaskGov-RS v0.3 Real-World Cargo+FFmpeg & Combined UI+Service GPU-ON Soak](docs/taskgov_realworld_and_soak.png)
 
 ## Kiến trúc 4 Crate & 5 Đột phá Kỹ thuật v0.3
 
 - **`crates/taskgov-sys`** (biên `unsafe` cô lập duy nhất, RAII 100% trên mọi `HANDLE` / `SC_HANDLE` / `HWCT` / `PDH_HQUERY` / `HWINEVENTHOOK` / `SECURITY_DESCRIPTOR`):
   - **Independent Multi-Resource Ownership & Faithful Restoration (`actuator.rs`, `process_qos.rs`)**: Đọc/ghi/khôi phục nguyên trạng 6 thuộc tính OS qua `VerifiedProcessHandle` chống PID-reuse TOCTOU: `PriorityClass`, `SetProcessDefaultCpuSets` (theo đúng hợp đồng `ERROR_INSUFFICIENT_BUFFER`), `SetProcessAffinityMask`, `ProcessPowerThrottling` (giữ nguyên EcoQoS/HighQoS/Default gốc cho các bit được hỗ trợ), `ProcessMemoryPriority`, và `ProcessIoPriority` (`NtQuery/SetInformationProcess(0x21)` — từ chối rõ ràng giá trị kernel không xác định thay vì ép về `Normal`). Khôi phục chọn lọc theo mặt nạ độc lập `ResourceRestoreMask` (`priority`, `cores`, `power_throttling`, `memory_priority`, `io_priority`) để mọi quy tắc (kể cả `eco_qos = "default"`) chỉ hoàn nguyên đúng tài nguyên đã chạm mà không ghi đè thay đổi của ứng dụng trên các tài nguyên khác.
   - **Bounded Event-Driven Foreground Hook (`win_event.rs`)**: `ForegroundEventWatcher` dùng `SetWinEventHook(EVENT_SYSTEM_FOREGROUND)` chế độ `WINEVENT_OUTOFCONTEXT` với vòng lặp `MsgWaitForMultipleObjectsEx(200 ms)` + cờ hủy độc lập `stop_flag` bảo đảm thoát hữu hạn khi khởi động quá hạn (`<= 3.2 s`) hoặc `Drop` (`~215 ms` cộng jitter lịch chạy ngay cả khi `PostThreadMessageW(WM_QUIT)` thất bại); `query_verified_foreground()` tái xác thực live `(pid, Option<creation_time_100ns>)` (không dùng sentinel `0`) và xóa tường minh khi không còn cửa sổ foreground.
-  - **Least-Privilege Dual Named Pipe IPC (`ipc.rs`, `service.rs`)**: Tách biệt pipe quản trị (`\\.\pipe\taskgov-rs-v1`, ACL mặc định LocalSystem/Admin) khỏi pipe relay foreground chuyên biệt (`\\.\pipe\taskgov-rs-v1-fg`, SDDL `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)` chỉ cho phép `ping` và `set_foreground_pid`, từ chối tuyệt đối `set_dry_run` và `stop`).
+  - **Least-Privilege Dual Named Pipe IPC & Anti-Squatting (`ipc.rs`, `service.rs`)**: Tách biệt pipe quản trị (`\\.\pipe\taskgov-rs-v1`, ACL mặc định LocalSystem/Admin + `FILE_FLAG_FIRST_PIPE_INSTANCE` chống chiếm chỗ pipe) khỏi pipe relay foreground chuyên biệt (`\\.\pipe\taskgov-rs-v1-fg`, SDDL `D:(A;;GA;;;SY)(A;;GA;;;BA)(A;;GRGW;;;AU)` chỉ cho phép `ping` và `set_foreground_pid`, từ chối tuyệt đối `set_dry_run` và `stop`).
+  - **Zero-Leak Native Win32 GDI Canvas (`native_gui.rs`), Real `HWND` Probe (`hwnd_probe.rs`), & Thread-Safe WCT (`wait_chain.rs`)**: Toàn bộ `HWND`/`HDC`/`HBITMAP`/`HFONT`/`HBRUSH`/`HPEN` và trạng thái `SelectObject` được bọc RAII bảo đảm 0 rò GDI (`GetGuiResources(GR_GDIOBJECTS)` delta = `0`); khóa `WCT_API_LOCK` tuần tự hóa toàn bộ `OpenThreadWaitChainSession` / `GetThreadWaitChain` / `CloseThreadWaitChainSession`, ngăn chặn triệt để lỗi `STATUS_ACCESS_VIOLATION (0xc0000005)` từ bảng toàn cục không khóa của `advapi32.dll`.
   - **Unified Topology Partitioner (`HybridPE` + `UniformSmtReserve`)**, **Power Plan (`power_plan.rs`)**, **High-Res Sensing (`HighResTimer`, `QpcClock`, `NamedMutex`)**, và **Zero-Syscall Thread Aggregate Counters** (`process.rs`: đọc `read_unaligned` trong đúng giới hạn `valid_len`/`entry_end` của buffer `NtQuerySystemInformation` hiện hữu).
 - **`crates/taskgov-core`** (`#![forbid(unsafe_code)]`):
-  - **Zero-Syscall Voluntary-Wait-Gated `WinLAVD` (`lavd.rs`)**: Lấy cảm hứng từ `scx_lavd` (Changwoo Min, Linux `sched_ext` 2024–2026), giải quyết vấn đề đặc thù Windows 11 userspace nơi `ContextSwitches` gộp cả đổi ngữ cảnh tự nguyện và cưỡng chế (involuntary preemption). Gating bằng `wait_signal = 0.70 * sync_wait_ratio + 0.30 * waiting_ratio` với dốc bão hòa `((wait_signal - 0.12)/0.28).clamp(0,1)` cùng ngưỡng slice và tần suất chuyển đổi để phân tách dịch vụ nền nhạy độ trễ khỏi tiến trình tính toán lô trùng tên binary với **0 syscall phụ**.
+  - **Zero-Syscall CPU-Bounded Voluntary-Wait `WinLAVD v3` (`lavd.rs`)**: Lấy cảm hứng từ `scx_lavd` (Changwoo Min, Linux `sched_ext` 2024–2026), giải quyết hai bài toán thực tế trên Windows 11 userspace: (1) *involuntary preemption thrashing* qua `wait_signal = 0.70 * sync_wait_ratio + 0.30 * waiting_ratio` với dốc bão hòa `((wait_signal - 0.12)/0.28).clamp(0,1)`, và (2) *oversized thread-pool condvar spoofing* phát hiện từ đo trực tiếp `ffmpeg.exe` (`libx264` 33–51 luồng đốt 52–99% CPU nhưng ~60% luồng pool đỗ trên condvar) qua hệ số suy giảm bão hòa `hog_attenuation = ((50.0 - cpu_percent)/15.0).clamp(0,1)` cùng trần `cpu_percent <= 40.0` cho nhóm `LatencyCritical` — giữ **0 syscall phụ**.
   - **Bounded Conformal PID Heuristic + Anytime-Valid Betting e-CUSUM (`conformal.rs`)**:
     - *Bounded Conformal PID Heuristic* (lấy cảm hứng từ Angelopoulos, Candès & Tibshirani, NeurIPS'23/24): kết hợp bộ dự báo xu hướng `D`, bù phân vị giới hạn `P`, và tích phân tiếp tuyến bão hòa chuẩn hóa theo dung lượng cửa sổ `I` (`W=32`) cùng đường bao cực đại với phân vị thực nghiệm — là heuristic điều khiển hữu hạn nhằm phản hồi trơn không windup (không tuyên bố định lý bao phủ tiệm cận không giới hạn của bài báo gốc).
     - *Betting e-CUSUM e-detector* (Shin, Ramdas & Rinaldo, NEJSDS'24; Waudby-Smith & Ramdas, JRSS-B'24): dùng e-value có điều kiện dự báo được $e_t = 1 + \lambda(X_t - \mu_0) > 0$ thỏa $\mathbb{E}[e_t \mid \mathcal{F}_{t-1}] \le 1$ dưới giả thuyết biên $\mathbb{E}[X_t \mid \mathcal{F}_{t-1}] \le \mu_0$ (khớp chính xác $\mu_0 = \text{budget} / B_{\max}$ với mọi `budget >= 0.4 ms`), với thống kê $M_t = \min(10^4, \max(1, M_{t-1}) \cdot e_t) \ge 0$ bảo đảm chặn dưới Average Run Length không tiệm cận $\mathbb{E}_\infty[N^*] \ge 100$ tick yên tĩnh (kiểm chứng Monte-Carlo 600 luồng giả thuyết biên đạt `emp_arl >= 100.0`).
@@ -24,7 +26,8 @@ Workspace Rust hoàn chỉnh cho **Project 14: TaskGov-RS** — Trình quản l�
     - **Bounded-Depth Composition BFS (`formal_composition_model_check/`, `depth <= 8`)**: Duyệt trực tiếp trên `GovernorEngine` thật qua **`246` trạng thái / `4,577` chuyển tiếp** trên 3 hồ sơ (`StaticThrottle+ProBalance`, `ProBalance+WinLAVD+ExternalRealtime`, `StaticEcoDefaultOnly`), mô hình hóa độc lập cả 5 tài nguyên OS và áp `RestoreProcess` theo đúng `restore_mask` (`C1`–`C6`, `partial_rollback=41`, `composed=21`, `lavd=92`, `rt_release=92`, `eco_default=8`, **0 phản ví dụ** trong không gian mô hình và độ sâu đã duyệt).
     - **5,000-Tick Bit-Exact Virtual-Clock DST (`dst_governor_sim.rs`, digest `0x6c9f7aff5c8b6f36`)**: `1,242` quyết định, `524` enforced, `42` uPIP, `10` deadlocks, `13` refault backoffs, `17/17` power switches/restores.
 - **`crates/taskgov-cli`** (`#![forbid(unsafe_code)]`, binary `wtm`):
-  - CLI mô-đun (`commands.rs`, `commands_govern.rs`), **Session-1→Session-0 Foreground Relay (`wtm service relay`)** kết nối mặc định vào pipe đặc quyền tối thiểu `\\.\pipe\taskgov-rs-v1-fg`, tái xác thực `(pid, Option<creation_time_100ns>)` trên mỗi sự kiện & heartbeat `4 s`, neo `creation_time_100ns` live ngay tại dịch vụ đặc quyền khi relay người dùng chuẩn gặp cửa sổ Administrator, hỗ trợ xóa tường minh `pid: null`, và chỉ ghi nhận gửi thành công khi nhận `ok == true`; TUI 4 tab (`wtm tui`), **Local MCP JSON-RPC 2.0**, và **bộ benchmark phần cứng 5 suite AB/BA** (`wtm bench --suite all`).
+  - **Thin-Client UI + 24/7 Service IPC Architecture (`service_host.rs`, `service_ipc.rs`)**: Cả **`wtm tui`** (4 tab `ratatui` + 5 biểu đồ sparkline lịch sử trực tiếp `CPU / RAM / GPU / Disk I/O / Network`) và **`wtm gui`** (cửa sổ desktop gốc Win32 GDI double-buffer vẽ 5 đồ thị đường thời gian thực + bảng tiến trình + nhật ký kiểm toán, ~10.8 MiB RSS) tự động gắn vào `wtm service` qua Named Pipe (`tui_state`, `ports`, `inspect_handles`, `set_dry_run`, `restore_all`) không nhân đôi polling và tự dự phòng `--standalone` khi chưa có dịch vụ. Dịch vụ tự bật thu thập NIC cho thin-client khi tải `< 85%` và chủ động cắt tải `GetIfTable2` ở mức bão hòa `>= 85%` để vòng điều khiển không bao giờ bị nghẽn NSI.
+  - CLI mô-đun (`commands.rs`, `commands_govern.rs`), **Session-1→Session-0 Foreground Relay (`wtm service relay`)** kết nối mặc định vào pipe đặc quyền tối thiểu `\\.\pipe\taskgov-rs-v1-fg`, **Local MCP JSON-RPC 2.0**, và **bộ benchmark phần cứng 6 suite AB/BA** (`wtm bench --suite all` gồm cả Suite 6 thực tế `cargo build + ffmpeg + Win32 HWND`).
 
 ## Kết quả Thực nghiệm Phần cứng (Intel Core i5-10300H 4C/8T Uniform, Windows 11 Build 26300, `release-fast`, `docs/bench_final_results.json`)
 
@@ -81,31 +84,61 @@ Hai tiến trình nền chạy đồng thời với **cùng tên tệp thực th
 | **3. SmartTrim (280 MiB, 8s)** | `Blind Periodic (2s)` vs `SmartTrim v2` | `4` trims, `286,888` PF (`281.0 MiB` RSS) | **`2` trims, `2` backoffs, `143,448` PF** (`281.0 MiB` RSS) | **`-50.0%` page faults (cùng mức RSS)** |
 | **4. Steady-State KPI (15 ticks @ 1s)** | `< 1.0%` CPU, `< 35 MiB` RSS, `0` leak | `1.0%` / `35 MiB` / `0` | **`0.141%` Avg CPU (max `0.56%`), `9.82 MiB` Peak RSS, `98 -> 98 (+0)`** | **PASS 3/3 KPI** *(Dry-Run, tắt GPU PDH)* |
 
+### Suite 6 — Real-World Parallel `cargo build --release -j 8` + `ffmpeg` 1080p60 x264 (`docs/bench_realworld_results.json`)
+
+Thử nghiệm thực tế đúng đề bài Project 14: biên dịch song song workspace Rust 8 crate (`cargo +1.97.1 build --release -j 8`) **đồng thời** mã hóa video `ffmpeg -c:v libx264 -preset slow -threads 16` (`1920x1080@60`, `SYS_CPU = 99.2%`), đo độ mượt khung hình của cửa sổ Win32 `HWND` đơn luồng thật (`NativeWindow` `800x480` double-buffered GDI `BitBlt` + `PeekMessageW` ở `CurrentPriority = 8`, không dùng boost giả `SendMessageTimeoutW` chéo luồng) qua 4 lượt AB/BA (`12 s/lượt`), chỉ kìm hãm đúng cây con `cargo`/`rustc`/`ffmpeg`.
+
+| Chiến lược | Khung vẽ `N` | Frame `p50` (ms) | Frame `p95` (ms) | Frame `p99` (ms) | GDI Paint `p95` (ms) | GDI Paint `MAX` (ms) | Jank `>16.67ms` | Cargo Builds | Hành động |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| `1. Baseline (No Governor)` | 3,317 | 4.81 | 9.78 | 14.32 | 5.24 | 30.55 | 10 | 4 | 0 |
+| `2. TaskGov-RS v0.3 Closed-Loop (Enforce)` | **4,382** (`+32.1%`) | **1.10** (`-77.1%`) | **5.53** (`-43.4%`) | **8.23** (`-42.5%`) | **1.36** (`-74.1%`) | **8.38** (`-72.6%`) | **1** (`-90.0%`) | **4** *(cửa sổ 12s)* | 442 |
+
+- `per_run_p99_ms`: Baseline `[15.60, 14.56, 9.30, 15.16] ms` vs TaskGov-RS **`[9.22, 6.01, 6.66, 9.15] ms`** (thắng **4/4** lượt).
+- **Lưu ý trung thực**: Suite 6 đặt `cpu_threshold_percent = 6.0` và `sustain_ticks = 1` (so với mặc định `20%` / `2` tick) để bắt kịp 8 tiến trình `rustc.exe` chia nhau CPU song song; số bản build hoàn tất `4 -> 4` là chỉ số đếm nguyên thô trên cửa sổ 12 s nên không phân giải được sai khác thời gian biên dịch nhỏ bên trong một lượt; và đỉnh đơn lẻ `MAX` khung tổng ở nhánh Governor có 1 mẫu `39.31 ms` (so với `33.36 ms` Baseline, còn phần `GDI Paint MAX` thuần giảm từ `30.55 -> 8.38 ms`, `0` khung rơi) xảy ra ở nhịp spawn loạt 8 `rustc.exe` mới trước khi chu kỳ polling `400 ms` kịp phát hiện PID mới — phản ánh đúng trần vật lý của bộ điều phối userspace rời rạc so với bộ lập lịch trong kernel.
+
+### Combined `UI + Service` GPU-ON Multi-Minute Soak KPI (`docs/soak_ui_service_results.json`)
+
+Đo ngoài tiến trình bằng Windows Kernel `Get-Process` + bảng kernel handle `wtm inspect --handles` trên **2 pha × 120 giây** bật đầy đủ **GPU PDH ON** chu kỳ `1 s`, kèm 1 cú nổ tải 16 luồng giữa phiên (`tools/verify_soak_ui_service.ps1`):
+
+| Cấu hình chạy đồng thời (120 s, GPU PDH ON) | Chế độ gắn UI | CPU kết hợp (`Svc + UI`) | Peak RSS kết hợp (`Svc + UI`) | App Handle Leak (`File/Proc/Mutant/Key/Pcw/ALPC`) | UI Handles (`start -> end`) | GDI Objects (`start -> end`) | Kết luận KPI (`<1%`, `<35 MiB`, `0` leak) |
+|---|---|---:|---:|---:|---:|---:|---|
+| `wtm service` + `wtm tui` (`ratatui`) | `service_ipc` | **`0.166%`** (`0.107% + 0.060%`) | **`23.79 MiB`** (`13.38 + 10.41`) | **`0`** (`2nd-half delta = 0`) | **`77 -> 77 (0)`** | `n/a` | **PASS ALL** *(GPU 3.4%)* |
+| `wtm service` + `wtm gui` (Win32 GDI) | `service_ipc` | **`0.204%`** (`0.100% + 0.103%`) | **`24.34 MiB`** (`13.54 + 10.80`) | **`0`** (`2nd-half delta = 0`) | **`111 -> 111 (0)`** | **`6 -> 6 (0)`** | **PASS ALL** *(GPU 7.9%)* |
+
+- **Lý do kỹ thuật chọn Native Win32 GDI (`wtm gui`) + `ratatui` (`wtm tui`) thay cho `eframe`/`wgpu` `egui`**: Bảng tổng quan đề bài liệt kê `egui` và mục bàn giao cho phép `egui/TUI` trong khi KPI cứng buộc **`UI + Service < 35 MiB` Peak RSS**. Ngăn xếp đồ họa OpenGL/wgpu (`eframe`) nạp driver GPU thường tiêu thụ riêng `45–90 MiB` RSS vượt trần KPI; cửa sổ Win32 GDI double-buffer gốc `wtm gui` (`10.80 MiB`) gắn thin-client với `wtm service` GPU-ON (`13.54 MiB`) giữ tổng `24.34 MiB` (`< 35 MiB`, 0 rò GDI) mà vẫn vẽ mượt đủ 5 đồ thị đường thời gian thực.
+
 ## Giới hạn Trung thực & Phạm vi Kiểm chứng
 
-1. **Giới hạn phân loại `WinLAVD` & tỷ lệ chờ tức thời**: Các dịch vụ tính toán lai có lượng tử dài (`> 3 ms`) và ít luồng chờ (`wait_signal < 0.12`) sẽ bị phân vào `BatchHog` và cần luật tĩnh `exempt_from_probalance = true`. Ngoài ra tổng `ContextSwitches` có thể sụt khi luồng thoát (`saturating_sub` làm mất phần chênh của luồng còn lại trong tick đó), và tỷ lệ luồng đang chờ tại thời điểm chụp chỉ là ước lượng gián tiếp cho voluntary wait.
-2. **Phạm vi cài đặt Windows SCM Session-0 thực tế**: Kiến trúc 2 pipe (`admin` + `-fg` SDDL `AU=GRGW`), tái xác thực `creation_time_100ns`, và `ForegroundEventWatcher` đã được kiểm thử thực thi live qua Named Pipe ở chế độ `--console`; đăng ký/khởi chạy native SCM Session-0 chạy dưới `LocalSystem` kết nối từ tài khoản người dùng chuẩn Session-1 cần quyền Administrator vẫn chưa chạy end-to-end trong phiên không nâng quyền.
-3. **Phần cứng Hybrid P/E thật**: Bộ phân vùng `HybridPE` đã được kiểm thử đơn vị trên mô hình topology giả lập; toàn bộ số đo phần cứng 5 suite thực hiện trên CPU đồng nhất 4C/8T (`UniformSmtReserve`) với 4 lượt AB/BA (mẫu mô tả, chưa đủ rộng để suy diễn khái quát liên máy).
+1. **Giới hạn phân loại `WinLAVD v3` & độ trễ phát hiện tiến trình mới**: Các dịch vụ tính toán lai đốt `> 40%` CPU toàn máy hoặc có lượng tử dài (`> 3 ms`) và ít luồng chờ (`wait_signal < 0.12`) sẽ bị phân vào `BatchHog` và cần luật tĩnh `exempt_from_probalance = true`. Ngoài ra chu kỳ polling rời rạc (`400–1000 ms`) vẫn có khoảng trễ thoáng qua khi `cargo` sinh loạt tiến trình `rustc.exe` mới (gây 1 mẫu `39.31 ms` ở Suite 6).
+2. **Phạm vi cài đặt Windows SCM Session-0 thực tế**: Kiến trúc 2 pipe (`admin` + `-fg` SDDL `AU=GRGW`), anti-squatting `FILE_FLAG_FIRST_PIPE_INSTANCE`, tái xác thực `creation_time_100ns`, và `ForegroundEventWatcher` đã được kiểm thử thực thi live qua Named Pipe ở chế độ `--console`; chạy đăng ký/khởi chạy native SCM Session-0 dưới `LocalSystem` cần quyền Administrator — dùng kịch bản sẵn sàng `tools/verify_scm_session0.ps1` trong PowerShell nâng quyền để xác minh trực tiếp.
+3. **Phần cứng Hybrid P/E thật**: Bộ phân vùng `HybridPE` đã được kiểm thử đơn vị trên mô hình topology giả lập; toàn bộ số đo phần cứng 6 suite thực hiện trên CPU đồng nhất 4C/8T (`UniformSmtReserve`) với 4 lượt AB/BA (mẫu mô tả, chưa đủ rộng để suy diễn khái quát liên máy).
 4. **Phạm vi Composition BFS & tiêm lỗi kernel thật**: Composition BFS duyệt trong độ sâu hữu hạn `depth <= 8` trên 3 hồ sơ chính sách cố định (`246` trạng thái / `4,577` chuyển tiếp) và không thay thế kiểm thử tiêm lỗi kernel Win32 thật giữa chừng một batch gọi API cho `PartialRollbackFailed`.
-5. **Cửa sổ KPI 15 giây & đường công cụ MCP thủ công**: Suite 4 đo 15 tick @ 1s ở chế độ Dry-Run tắt GPU PDH; độ ổn định 24/7 ở chế độ Enforce bật GPU PDH cần thử nghiệm dài hạn riêng.
+5. **Phạm vi soak 2×120 giây vs vận hành 24/7 thực tế**: Cả hai pha soak GPU-ON (`Svc+TUI` và `Svc+GUI`) chạy liên tục 120 giây ở Dry-Run kèm cú nổ tải 16 luồng (tổng handle dịch vụ dao động `+3` trong nửa đầu do worker threadpool `ntdll!TpWorkerFactory`, nửa sau `+0` và 0 rò toàn bộ handle ứng dụng `File/Process/Mutant/Key/PcwObject/ALPC/IoCompletion/Semaphore`); kiểm chứng ổn định 24 giờ+ ở chế độ Enforce thực tế vẫn cần chạy trường diễn riêng.
 
 ## Cổng Xác minh Tất định & Cách chạy
 
 ```powershell
-# 1. Cổng xác minh cục bộ (rustfmt --check + Clippy -D warnings + 57 tests + 246-state Composition BFS + 124-state FSM BFS + 5000-tick DST + Contracts + release-fast)
+# 1. Cổng xác minh cục bộ (rustfmt --check + Clippy -D warnings + 64 tests + 246-state Composition BFS + 124-state FSM BFS + 5000-tick DST + Contracts + release-fast)
 powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify.ps1
 
-# 2. Chạy trọn bộ benchmark phần cứng 5 suite AB/BA (Saturation, Priority-Inversion, Refault, KPI, Mixed WinLAVD)
+# 2. Chạy trọn bộ benchmark phần cứng 6 suite AB/BA (gồm Suite 6 thực tế cargo build + ffmpeg + Win32 HWND)
 .\target\release-fast\wtm.exe bench --suite all --threads 16 --duration-secs 5 --repeats 2 --probe-interval-ms 5 --out docs/bench_final_results.json
+.\target\release-fast\wtm.exe bench --suite real-world --duration-secs 12 --repeats 2 --probe-interval-ms 8 --out docs/bench_realworld_results.json
 
-# 3. Chạy dịch vụ nền (console/SCM) + Session-1 Foreground Relay (pipe đặc quyền tối thiểu `-fg`)
-.\target\release-fast\wtm.exe service run --console --no-gpu
+# 3. Chạy kiểm chứng soak kết hợp UI + Service GPU-ON (2 x 120s cho cả TUI và Win32 GDI GUI)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify_soak_ui_service.ps1 -PhaseDurationSecs 120
+
+# 4. Chạy dịch vụ nền (console/SCM) + thin-client Desktop GUI / TUI + Session-1 Foreground Relay
+.\target\release-fast\wtm.exe service run --console
+.\target\release-fast\wtm.exe gui
+.\target\release-fast\wtm.exe tui
 .\target\release-fast\wtm.exe service relay
-.\target\release-fast\wtm.exe service query --cmd conformal
 
-# 4. Chạy TUI, Watch (giữ live RX/TX), Governor, hoặc Local MCP Server (stdio)
-.\target\release-fast\wtm.exe tui --config taskgov.toml
-.\target\release-fast\wtm.exe watch --count 5 --interval-ms 1000 --no-gpu
+# 5. Kiểm chứng native Windows SCM Session-0 (chạy 1 lần trong PowerShell Administrator)
+powershell -NoProfile -ExecutionPolicy Bypass -File .\tools\verify_scm_session0.ps1
+
+# 6. Chạy Watch (giữ live RX/TX), Governor, hoặc Local MCP Server (stdio)
+.\target\release-fast\wtm.exe watch --count 5 --interval-ms 1000
 .\target\release-fast\wtm.exe govern --config taskgov.toml --count 10
 .\target\release-fast\wtm.exe mcp --config taskgov.toml
 ```

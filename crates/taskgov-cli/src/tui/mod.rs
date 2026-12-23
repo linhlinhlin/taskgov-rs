@@ -1,33 +1,39 @@
 //! Interactive 4-tab live TUI dashboard (`wtm tui`) state & event loop.
 //!
-//! Presentation widgets live in [`render`] to maintain strict separation of concerns.
+//! Auto-attaches to a running `wtm service` daemon over local Named Pipe IPC (`ServiceClient` mode)
+//! so `UI + Service` never duplicate kernel polling or conflict in Enforce mode; falls back cleanly
+//! to `Standalone` mode when no service is running or `--standalone` is passed.
 
+mod input;
 mod render;
+mod render_cards;
 
 use std::cmp::Reverse;
 use std::io::{self, Stdout};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use crossterm::event::{self, Event, KeyCode, KeyEventKind, KeyModifiers};
+use crossterm::event::{self, Event, KeyEventKind};
 use crossterm::execute;
 use crossterm::terminal::{
     disable_raw_mode, enable_raw_mode, EnterAlternateScreen, LeaveAlternateScreen,
 };
-use ratatui::backend::CrosstermBackend;
+use ratatui::backend::{CrosstermBackend, TestBackend};
 use ratatui::widgets::TableState;
 use ratatui::Terminal;
 use taskgov_core::{
-    HandleSummary, PortEntry, ProcessIdentity, ProcessSnapshot, SampleOptions, SystemCollector,
-    SystemSnapshot,
+    CpuTopologySnapshot, HandleSummary, PortEntry, ProcessIdentity, ProcessSnapshot, SampleOptions,
+    SystemCollector, SystemSnapshot, SystemTelemetrySample,
 };
-use taskgov_policy::{wildcard_match_ci, DecisionOutcome, GovernorConfig, GovernorRuntime};
-use taskgov_sys::{
-    apply_verified_controls, trim_verified_working_set, EcoQosState, PriorityClass,
-    ProcessControlPatch,
+use taskgov_policy::{
+    wildcard_match_ci, DecisionOutcome, GovernorConfig, GovernorDecision, GovernorRuntime,
 };
+use taskgov_sys::query_self_metrics;
 
 use crate::format::unix_now_ms;
+use crate::service_ipc::{
+    fetch_inspect_handles, fetch_ports, fetch_tui_state, probe_service_pipe, request_set_dry_run,
+};
 
 /// Startup options for `wtm tui`.
 #[derive(Debug, Clone)]
@@ -36,6 +42,9 @@ pub struct TuiOptions {
     pub enforce: bool,
     pub interval_ms: u64,
     pub no_gpu: bool,
+    pub pipe: String,
+    pub standalone: bool,
+    pub headless_ticks: usize,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -105,6 +114,25 @@ pub(super) struct InspectModal {
     pub(super) handle_count: u32,
 }
 
+pub(super) enum TuiBackend {
+    ServiceClient {
+        pipe: String,
+        topology: CpuTopologySnapshot,
+        config: Box<GovernorConfig>,
+        dry_run: bool,
+        history: Vec<SystemTelemetrySample>,
+        decisions: Vec<GovernorDecision>,
+        decision_capacity: usize,
+        connected: bool,
+        tick_count: u64,
+    },
+    Standalone {
+        collector: Box<SystemCollector>,
+        runtime: Box<GovernorRuntime>,
+        sample_opts: SampleOptions,
+    },
+}
+
 /// RAII terminal cleanup guard so raw mode and alternate screen are always restored.
 struct TerminalGuard {
     terminal: Option<Terminal<CrosstermBackend<Stdout>>>,
@@ -146,10 +174,10 @@ impl Drop for TerminalGuard {
 }
 
 pub(super) struct TuiApp {
-    pub(super) collector: SystemCollector,
-    pub(super) runtime: GovernorRuntime,
-    pub(super) sample_opts: SampleOptions,
+    pub(super) backend: TuiBackend,
     pub(super) snapshot: SystemSnapshot,
+    pub(super) ui_rss_bytes: u64,
+    pub(super) ui_handle_count: u32,
     pub(super) ports: Vec<PortEntry>,
     pub(super) ports_error: Option<String>,
     pub(super) ports_listening_only: bool,
@@ -171,6 +199,64 @@ pub(super) struct TuiApp {
 
 impl TuiApp {
     fn new(opts: &TuiOptions) -> Result<Self, Box<dyn std::error::Error>> {
+        let self_m = query_self_metrics().ok();
+        let ui_rss_bytes = self_m.map(|m| m.working_set_bytes).unwrap_or(0);
+        let ui_handle_count = self_m.map(|m| m.handle_count).unwrap_or(0);
+
+        if !opts.standalone && opts.config.is_none() && probe_service_pipe(&opts.pipe) {
+            if let Ok(mut st) = fetch_tui_state(&opts.pipe) {
+                if opts.enforce && st.dry_run && request_set_dry_run(&opts.pipe, false).is_ok() {
+                    st.dry_run = false;
+                    st.config.dry_run = false;
+                }
+                let mut proc_table_state = TableState::default();
+                proc_table_state.select(Some(0));
+                let mode_label = if st.dry_run {
+                    "DRY-RUN (press 'e' to toggle ENFORCE on Service)"
+                } else {
+                    "ENFORCE ACTIVE on Service (press 'e' to switch to DRY-RUN)"
+                };
+                let mut app = Self {
+                    backend: TuiBackend::ServiceClient {
+                        pipe: opts.pipe.clone(),
+                        topology: st.topology,
+                        config: Box::new(st.config),
+                        dry_run: st.dry_run,
+                        history: st.history,
+                        decisions: st.decisions,
+                        decision_capacity: st.decision_capacity,
+                        connected: true,
+                        tick_count: st.tick_count,
+                    },
+                    snapshot: st.snapshot,
+                    ui_rss_bytes,
+                    ui_handle_count,
+                    ports: Vec::new(),
+                    ports_error: None,
+                    ports_listening_only: true,
+                    active_tab: ActiveTab::Processes,
+                    sort_by: TuiSort::Cpu,
+                    show_app_groups: false,
+                    filter_mode: false,
+                    filter_query: String::new(),
+                    proc_table_state,
+                    selected_identity: None,
+                    tree_scroll: 0,
+                    port_scroll: 0,
+                    gov_scroll: 0,
+                    active_restraints: st.active_restraints,
+                    enforced_restraints: st.enforced_restraints,
+                    status_toast: format!(
+                        "Attached to Service IPC `{}` (thin client) | Mode: {mode_label}",
+                        opts.pipe
+                    ),
+                    inspect_modal: None,
+                };
+                app.reconcile_selection_after_refresh();
+                return Ok(app);
+            }
+        }
+
         let mut cfg = match &opts.config {
             Some(path) => GovernorConfig::load_from_file(path)?,
             None => GovernorConfig::default_recommended(),
@@ -199,10 +285,14 @@ impl TuiApp {
         };
 
         let mut app = Self {
-            collector,
-            runtime,
-            sample_opts,
+            backend: TuiBackend::Standalone {
+                collector: Box::new(collector),
+                runtime: Box::new(runtime),
+                sample_opts,
+            },
             snapshot,
+            ui_rss_bytes,
+            ui_handle_count,
             ports: Vec::new(),
             ports_error: None,
             ports_listening_only: true,
@@ -218,34 +308,150 @@ impl TuiApp {
             gov_scroll: 0,
             active_restraints: 0,
             enforced_restraints: 0,
-            status_toast: format!("TaskGov-RS v0.3 TUI ready | Mode: {mode_label}"),
+            status_toast: format!("TaskGov-RS v0.3 Standalone TUI ready | Mode: {mode_label}"),
             inspect_modal: None,
         };
         app.reconcile_selection_after_refresh();
         Ok(app)
     }
 
-    fn refresh_tick(&mut self) {
-        let opts = SampleOptions::governor_diagnostic(
-            self.sample_opts.include_gpu,
-            self.runtime.has_any_active_governance(),
-        );
-        if let Ok(snap) = self.collector.sample_with_options(opts) {
-            let topo = self.collector.cpu_topology().clone();
-            let summary = self.runtime.process_tick(&snap, &topo);
-            self.active_restraints = summary.active_restraints;
-            self.enforced_restraints = summary.enforced_restraints;
-            if let Some(last) = summary.decisions.last() {
-                self.status_toast = format!(
-                    "Governor: {} ({}) -> {:?}",
-                    last.process_name,
-                    last.pid
-                        .map(|p| p.to_string())
-                        .unwrap_or_else(|| "SYS".into()),
-                    last.outcome
-                );
+    pub(super) fn is_service_client(&self) -> bool {
+        matches!(self.backend, TuiBackend::ServiceClient { .. })
+    }
+
+    pub(super) fn is_service_connected(&self) -> bool {
+        match &self.backend {
+            TuiBackend::ServiceClient { connected, .. } => *connected,
+            TuiBackend::Standalone { .. } => false,
+        }
+    }
+
+    pub(super) fn topology(&self) -> &CpuTopologySnapshot {
+        match &self.backend {
+            TuiBackend::ServiceClient { topology, .. } => topology,
+            TuiBackend::Standalone { collector, .. } => collector.cpu_topology(),
+        }
+    }
+
+    pub(super) fn governor_config(&self) -> &GovernorConfig {
+        match &self.backend {
+            TuiBackend::ServiceClient { config, .. } => config,
+            TuiBackend::Standalone { runtime, .. } => runtime.config(),
+        }
+    }
+
+    pub(super) fn is_dry_run(&self) -> bool {
+        match &self.backend {
+            TuiBackend::ServiceClient { dry_run, .. } => *dry_run,
+            TuiBackend::Standalone { runtime, .. } => runtime.config().dry_run,
+        }
+    }
+
+    pub(super) fn background_pool_ids(&self) -> &[u32] {
+        match &self.backend {
+            TuiBackend::ServiceClient { topology, .. } => &topology.partition.background_pool_ids,
+            TuiBackend::Standalone { runtime, .. } => runtime.background_pool_ids(),
+        }
+    }
+
+    pub(super) fn history_samples(&self) -> Vec<SystemTelemetrySample> {
+        match &self.backend {
+            TuiBackend::ServiceClient { history, .. } => history.clone(),
+            TuiBackend::Standalone { collector, .. } => {
+                collector.history().iter().copied().collect()
             }
-            self.snapshot = snap;
+        }
+    }
+
+    pub(super) fn decision_log_newest_first(&self) -> Vec<GovernorDecision> {
+        match &self.backend {
+            TuiBackend::ServiceClient { decisions, .. } => decisions.clone(),
+            TuiBackend::Standalone { runtime, .. } => {
+                let mut entries: Vec<GovernorDecision> =
+                    runtime.decision_log().iter().cloned().collect();
+                entries.reverse();
+                entries
+            }
+        }
+    }
+
+    pub(super) fn decision_capacity(&self) -> usize {
+        match &self.backend {
+            TuiBackend::ServiceClient {
+                decision_capacity, ..
+            } => *decision_capacity,
+            TuiBackend::Standalone { runtime, .. } => runtime.decision_log().capacity(),
+        }
+    }
+
+    pub(super) fn refresh_tick(&mut self) {
+        if let Ok(m) = query_self_metrics() {
+            self.ui_rss_bytes = m.working_set_bytes;
+            self.ui_handle_count = m.handle_count;
+        }
+
+        let mut updated = false;
+        match &mut self.backend {
+            TuiBackend::ServiceClient {
+                pipe,
+                topology,
+                config,
+                dry_run,
+                history,
+                decisions,
+                decision_capacity,
+                connected,
+                tick_count,
+            } => match fetch_tui_state(pipe) {
+                Ok(st) => {
+                    *topology = st.topology;
+                    **config = st.config;
+                    *dry_run = st.dry_run;
+                    *history = st.history;
+                    *decisions = st.decisions;
+                    *decision_capacity = st.decision_capacity;
+                    *connected = true;
+                    *tick_count = st.tick_count;
+                    self.active_restraints = st.active_restraints;
+                    self.enforced_restraints = st.enforced_restraints;
+                    self.snapshot = st.snapshot;
+                    updated = true;
+                }
+                Err(err) => {
+                    *connected = false;
+                    self.status_toast = format!("Service IPC unreachable ({err}) — retrying...");
+                }
+            },
+            TuiBackend::Standalone {
+                collector,
+                runtime,
+                sample_opts,
+            } => {
+                let opts = SampleOptions::governor_diagnostic(
+                    sample_opts.include_gpu,
+                    runtime.has_any_active_governance(),
+                );
+                if let Ok(snap) = collector.sample_with_options(opts) {
+                    let topo = collector.cpu_topology().clone();
+                    let summary = runtime.process_tick(&snap, &topo);
+                    self.active_restraints = summary.active_restraints;
+                    self.enforced_restraints = summary.enforced_restraints;
+                    if let Some(last) = summary.decisions.last() {
+                        self.status_toast = format!(
+                            "Governor: {} ({}) -> {:?}",
+                            last.process_name,
+                            last.pid
+                                .map(|p| p.to_string())
+                                .unwrap_or_else(|| "SYS".into()),
+                            last.outcome
+                        );
+                    }
+                    self.snapshot = snap;
+                    updated = true;
+                }
+            }
+        }
+        if updated {
             self.reconcile_selection_after_refresh();
         }
         if self.active_tab == ActiveTab::Ports {
@@ -253,14 +459,27 @@ impl TuiApp {
         }
     }
 
-    fn refresh_ports(&mut self) {
-        match self.collector.snapshot_ports(&self.snapshot.processes) {
-            Ok(p) => {
-                self.ports = p;
-                self.ports_error = None;
-            }
-            Err(e) => {
-                self.ports_error = Some(e.to_string());
+    pub(super) fn refresh_ports(&mut self) {
+        match &self.backend {
+            TuiBackend::ServiceClient { pipe, .. } => match fetch_ports(pipe) {
+                Ok(p) => {
+                    self.ports = p;
+                    self.ports_error = None;
+                }
+                Err(e) => {
+                    self.ports_error = Some(e);
+                }
+            },
+            TuiBackend::Standalone { collector, .. } => {
+                match collector.snapshot_ports(&self.snapshot.processes) {
+                    Ok(p) => {
+                        self.ports = p;
+                        self.ports_error = None;
+                    }
+                    Err(e) => {
+                        self.ports_error = Some(e.to_string());
+                    }
+                }
             }
         }
     }
@@ -291,7 +510,7 @@ impl TuiApp {
         list
     }
 
-    fn reconcile_selection_after_refresh(&mut self) {
+    pub(super) fn reconcile_selection_after_refresh(&mut self) {
         let list = self.filtered_sorted_processes();
         if list.is_empty() {
             self.proc_table_state.select(None);
@@ -314,7 +533,7 @@ impl TuiApp {
         self.selected_identity = Some(picked_id);
     }
 
-    fn selected_process(&self) -> Option<ProcessSnapshot> {
+    pub(super) fn selected_process(&self) -> Option<ProcessSnapshot> {
         let list = self.filtered_sorted_processes();
         if let Some(target_id) = self.selected_identity {
             if let Some(p) = list.iter().find(|p| p.identity == target_id) {
@@ -325,13 +544,18 @@ impl TuiApp {
         list.get(idx).map(|p| (*p).clone())
     }
 
-    fn open_inspect_modal(&mut self) {
+    pub(super) fn open_inspect_modal(&mut self) {
         let Some(p) = self.selected_process() else {
             return;
         };
         let pid = p.identity.pid;
         let image_path = taskgov_sys::query_process_image_path(pid);
-        let handles = self.collector.inspect_process_handles(pid, 10).ok();
+        let handles = match &mut self.backend {
+            TuiBackend::ServiceClient { pipe, .. } => fetch_inspect_handles(pipe, pid).ok(),
+            TuiBackend::Standalone { collector, .. } => {
+                collector.inspect_process_handles(pid, 10).ok()
+            }
+        };
         self.inspect_modal = Some(InspectModal {
             pid,
             name: p.name,
@@ -344,290 +568,66 @@ impl TuiApp {
         });
     }
 
-    fn is_denylisted(&self, name: &str) -> bool {
-        self.runtime
-            .config()
+    pub(super) fn is_denylisted(&self, name: &str) -> bool {
+        self.governor_config()
             .denylist
             .iter()
             .any(|pat| wildcard_match_ci(pat, name))
-    }
-
-    fn apply_manual_action(&mut self, action: char) {
-        let Some(p) = self.selected_process() else {
-            self.status_toast = "No process selected".into();
-            return;
-        };
-        let pid = p.identity.pid;
-        let ct = p.identity.creation_time_100ns;
-        let name = p.name;
-
-        if self.is_denylisted(&name) {
-            self.status_toast = format!("REFUSED: `{name}` (PID {pid}) is in Safe Denylist");
-            return;
-        }
-
-        let res = match action {
-            'b' => apply_verified_controls(
-                pid,
-                ct,
-                &ProcessControlPatch {
-                    priority: Some(PriorityClass::BelowNormal),
-                    ..Default::default()
-                },
-            )
-            .map(|_| format!("PID {pid} ({name}): Priority -> BelowNormal")),
-            'n' => apply_verified_controls(
-                pid,
-                ct,
-                &ProcessControlPatch {
-                    priority: Some(PriorityClass::Normal),
-                    ..Default::default()
-                },
-            )
-            .map(|_| format!("PID {pid} ({name}): Priority -> Normal")),
-            'k' => {
-                let pool = self.runtime.background_pool_ids().to_vec();
-                if pool.is_empty() {
-                    self.status_toast =
-                        "No background CPU pool available on single-core host".into();
-                    return;
-                }
-                apply_verified_controls(
-                    pid,
-                    ct,
-                    &ProcessControlPatch {
-                        cpu_sets: Some(&pool),
-                        ..Default::default()
-                    },
-                )
-                .map(|_| {
-                    format!(
-                        "PID {pid} ({name}): Placed onto BackgroundPool ({} logical cores)",
-                        pool.len()
-                    )
-                })
-            }
-            'a' => apply_verified_controls(
-                pid,
-                ct,
-                &ProcessControlPatch {
-                    cpu_sets: Some(&[]),
-                    ..Default::default()
-                },
-            )
-            .map(|_| format!("PID {pid} ({name}): CPU Sets cleared (All cores)")),
-            'o' => apply_verified_controls(
-                pid,
-                ct,
-                &ProcessControlPatch {
-                    eco_qos: Some(EcoQosState::Enabled),
-                    ..Default::default()
-                },
-            )
-            .map(|_| format!("PID {pid} ({name}): EcoQoS (Efficiency Mode) -> Enabled")),
-            't' => trim_verified_working_set(pid, ct)
-                .map(|_| format!("PID {pid} ({name}): Working set trimmed (Zero-TOCTOU)")),
-            _ => return,
-        };
-
-        self.status_toast = match res {
-            Ok(msg) => msg,
-            Err(err) => format!("PID {pid} ({name}) failed: {err}"),
-        };
-    }
-
-    fn handle_key(&mut self, code: KeyCode, modifiers: KeyModifiers) -> bool {
-        if modifiers.contains(KeyModifiers::CONTROL) && code == KeyCode::Char('c') {
-            return true;
-        }
-        if self.inspect_modal.is_some() {
-            if matches!(code, KeyCode::Esc | KeyCode::Enter | KeyCode::Char('q')) {
-                self.inspect_modal = None;
-            }
-            return false;
-        }
-        if self.filter_mode {
-            match code {
-                KeyCode::Esc => {
-                    self.filter_mode = false;
-                    self.filter_query.clear();
-                    self.selected_identity = None;
-                    self.proc_table_state.select(Some(0));
-                    self.reconcile_selection_after_refresh();
-                }
-                KeyCode::Enter => {
-                    self.filter_mode = false;
-                    self.reconcile_selection_after_refresh();
-                }
-                KeyCode::Backspace => {
-                    self.filter_query.pop();
-                    self.selected_identity = None;
-                    self.proc_table_state.select(Some(0));
-                    self.reconcile_selection_after_refresh();
-                }
-                KeyCode::Char(c) => {
-                    self.filter_query.push(c);
-                    self.selected_identity = None;
-                    self.proc_table_state.select(Some(0));
-                    self.reconcile_selection_after_refresh();
-                }
-                _ => {}
-            }
-            return false;
-        }
-
-        match code {
-            KeyCode::Char('q') => return true,
-            KeyCode::Tab => {
-                self.active_tab = self.active_tab.next();
-                if self.active_tab == ActiveTab::Ports {
-                    self.refresh_ports();
-                }
-            }
-            KeyCode::BackTab => {
-                self.active_tab = self.active_tab.prev();
-                if self.active_tab == ActiveTab::Ports {
-                    self.refresh_ports();
-                }
-            }
-            KeyCode::Char('1') => self.active_tab = ActiveTab::Processes,
-            KeyCode::Char('2') => self.active_tab = ActiveTab::TreeGroups,
-            KeyCode::Char('3') => {
-                self.active_tab = ActiveTab::Ports;
-                self.refresh_ports();
-            }
-            KeyCode::Char('4') => self.active_tab = ActiveTab::Governor,
-            KeyCode::Char('e') => {
-                let next_dry = !self.runtime.config().dry_run;
-                self.runtime.set_dry_run(next_dry);
-                self.status_toast = if next_dry {
-                    "Governor switched to safe DRY-RUN mode".into()
-                } else {
-                    "Governor switched to ACTIVE ENFORCE mode".into()
-                };
-            }
-            KeyCode::Char('x') => {
-                let restored = self.runtime.restore_all(unix_now_ms());
-                let applied = restored
-                    .iter()
-                    .filter(|d| d.outcome == DecisionOutcome::Applied)
-                    .count();
-                self.active_restraints = self.runtime.active_restraint_count();
-                self.enforced_restraints = self.runtime.enforced_restraint_count();
-                self.status_toast = format!(
-                    "RestoreAll: {applied}/{} adjustment(s) applied cleanly ({} remaining)",
-                    restored.len(),
-                    self.enforced_restraints
-                );
-            }
-            KeyCode::Char('r') => {
-                self.refresh_tick();
-                self.status_toast = "Manual telemetry refresh complete".into();
-            }
-            KeyCode::Down | KeyCode::Char('j') => self.move_selection(1),
-            KeyCode::Up | KeyCode::Char('k') if self.active_tab != ActiveTab::Processes => {
-                self.move_selection(-1);
-            }
-            KeyCode::Up => self.move_selection(-1),
-            KeyCode::PageDown => self.move_selection(10),
-            KeyCode::PageUp => self.move_selection(-10),
-            KeyCode::Char('/') if self.active_tab == ActiveTab::Processes => {
-                self.filter_mode = true;
-            }
-            KeyCode::Char('c') if self.active_tab == ActiveTab::Processes => {
-                self.sort_by = TuiSort::Cpu;
-                self.reconcile_selection_after_refresh();
-                self.status_toast = "Sorted processes by CPU%".into();
-            }
-            KeyCode::Char('m') if self.active_tab == ActiveTab::Processes => {
-                self.sort_by = TuiSort::Mem;
-                self.reconcile_selection_after_refresh();
-                self.status_toast = "Sorted processes by Memory (RSS)".into();
-            }
-            KeyCode::Char('h') if self.active_tab == ActiveTab::Processes => {
-                self.sort_by = TuiSort::Handles;
-                self.reconcile_selection_after_refresh();
-                self.status_toast = "Sorted processes by Handle count".into();
-            }
-            KeyCode::Char('p') if self.active_tab == ActiveTab::Processes => {
-                self.sort_by = TuiSort::Pid;
-                self.reconcile_selection_after_refresh();
-                self.status_toast = "Sorted processes by PID".into();
-            }
-            KeyCode::Enter if self.active_tab == ActiveTab::Processes => {
-                self.open_inspect_modal();
-            }
-            KeyCode::Char(c @ ('b' | 'n' | 'k' | 'a' | 'o' | 't'))
-                if self.active_tab == ActiveTab::Processes =>
-            {
-                self.apply_manual_action(c);
-            }
-            KeyCode::Char('g') if self.active_tab == ActiveTab::TreeGroups => {
-                self.show_app_groups = !self.show_app_groups;
-                self.tree_scroll = 0;
-            }
-            KeyCode::Char('l') if self.active_tab == ActiveTab::Ports => {
-                self.ports_listening_only = !self.ports_listening_only;
-                self.port_scroll = 0;
-            }
-            _ => {}
-        }
-        false
-    }
-
-    fn move_selection(&mut self, delta: isize) {
-        match self.active_tab {
-            ActiveTab::Processes => {
-                let list = self.filtered_sorted_processes();
-                let len = list.len();
-                if len == 0 {
-                    self.proc_table_state.select(None);
-                    self.selected_identity = None;
-                    return;
-                }
-                let cur = self.proc_table_state.selected().unwrap_or(0) as isize;
-                let next = (cur + delta).clamp(0, len.saturating_sub(1) as isize) as usize;
-                let picked_id = list[next].identity;
-                self.proc_table_state.select(Some(next));
-                self.selected_identity = Some(picked_id);
-            }
-            ActiveTab::TreeGroups => {
-                self.tree_scroll = self.tree_scroll.saturating_add_signed(delta);
-            }
-            ActiveTab::Ports => {
-                self.port_scroll = self.port_scroll.saturating_add_signed(delta);
-            }
-            ActiveTab::Governor => {
-                self.gov_scroll = self.gov_scroll.saturating_add_signed(delta);
-            }
-        }
     }
 }
 
 impl Drop for TuiApp {
     fn drop(&mut self) {
-        if self.runtime.has_any_enforced_os_state() {
-            let restored = self.runtime.restore_all(unix_now_ms());
-            for d in restored {
-                if !matches!(
-                    d.outcome,
-                    DecisionOutcome::Applied
-                        | DecisionOutcome::DryRunLogged
-                        | DecisionOutcome::IdentityMismatchSkipped
-                ) {
-                    eprintln!(
-                        "[taskgov-tui] shutdown restore failed for {}: {:?}",
-                        d.process_name, d.outcome
-                    );
+        if let TuiBackend::Standalone { runtime, .. } = &mut self.backend {
+            if runtime.has_any_enforced_os_state() {
+                let restored = runtime.restore_all(unix_now_ms());
+                for d in restored {
+                    if !matches!(
+                        d.outcome,
+                        DecisionOutcome::Applied
+                            | DecisionOutcome::DryRunLogged
+                            | DecisionOutcome::IdentityMismatchSkipped
+                    ) {
+                        eprintln!(
+                            "[taskgov-tui] shutdown restore failed for {}: {:?}",
+                            d.process_name, d.outcome
+                        );
+                    }
                 }
             }
         }
     }
 }
 
-/// Runs the interactive `ratatui` TUI event loop (with RAII OS restoration on exit or error).
+/// Runs the interactive `ratatui` TUI event loop (or bounded offscreen `TestBackend` ticks
+/// when `opts.headless_ticks > 0` for automated `UI + Service` soak KPI measurement).
 pub fn run_tui(opts: TuiOptions) -> Result<(), Box<dyn std::error::Error>> {
     let mut app = TuiApp::new(&opts)?;
+
+    if opts.headless_ticks > 0 {
+        let mut terminal = Terminal::new(TestBackend::new(160, 45))?;
+        terminal.draw(|frame| app.render(frame))?;
+        let tick_rate = Duration::from_millis(opts.interval_ms.max(100));
+        for _ in 0..opts.headless_ticks {
+            std::thread::sleep(tick_rate);
+            app.refresh_tick();
+            terminal.draw(|frame| app.render(frame))?;
+        }
+        println!(
+            "TUI_HEADLESS_OK mode={} ticks={} procs={} ui_rss_mib={:.2} ui_handles={}",
+            if app.is_service_client() {
+                "service_ipc"
+            } else {
+                "standalone"
+            },
+            opts.headless_ticks,
+            app.snapshot.processes.len(),
+            app.ui_rss_bytes as f64 / (1024.0 * 1024.0),
+            app.ui_handle_count
+        );
+        return Ok(());
+    }
+
     let mut guard = TerminalGuard::init()?;
 
     let tick_rate = Duration::from_millis(opts.interval_ms.max(250));
@@ -652,22 +652,6 @@ pub fn run_tui(opts: TuiOptions) -> Result<(), Box<dyn std::error::Error>> {
     }
 
     drop(guard);
-    if app.runtime.has_any_enforced_os_state() {
-        let restored = app.runtime.restore_all(unix_now_ms());
-        for d in restored {
-            if !matches!(
-                d.outcome,
-                DecisionOutcome::Applied
-                    | DecisionOutcome::DryRunLogged
-                    | DecisionOutcome::IdentityMismatchSkipped
-            ) {
-                eprintln!(
-                    "[taskgov-tui] exit restore failed for {}: {:?}",
-                    d.process_name, d.outcome
-                );
-            }
-        }
-    }
     Ok(())
 }
 
@@ -676,6 +660,7 @@ mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyModifiers};
     use taskgov_core::ProcessIdentity;
+    use taskgov_sys::DEFAULT_PIPE_NAME;
 
     #[test]
     fn b9_sort_and_filter_keep_highlighted_row_locked_to_selected_identity() {
@@ -684,10 +669,12 @@ mod tests {
             enforce: false,
             interval_ms: 1000,
             no_gpu: true,
+            pipe: DEFAULT_PIPE_NAME.to_string(),
+            standalone: true,
+            headless_ticks: 0,
         })
         .expect("init TuiApp");
 
-        // Replace snapshot processes with two deterministic entries whose order flips under Cpu vs Mem sort.
         let id_a = ProcessIdentity {
             pid: 9001,
             creation_time_100ns: 100,
@@ -716,8 +703,6 @@ mod tests {
         assert_eq!(app.selected_identity, Some(id_a));
         assert_eq!(app.proc_table_state.selected(), Some(0));
 
-        // Sort by Memory: beta_mem moves to row 0, alpha_cpu moves to row 1.
-        // Highlighted row MUST follow alpha_cpu (row 1) so render and manual actions NEVER diverge!
         app.handle_key(KeyCode::Char('m'), KeyModifiers::NONE);
         let list = app.filtered_sorted_processes();
         let row = app.proc_table_state.selected().expect("selected row");
@@ -727,7 +712,6 @@ mod tests {
             id_a
         );
 
-        // Filter to "beta": alpha_cpu disappears -> highlight & selected_identity MUST both switch to id_b!
         app.handle_key(KeyCode::Char('/'), KeyModifiers::NONE);
         for ch in "beta".chars() {
             app.handle_key(KeyCode::Char(ch), KeyModifiers::NONE);
@@ -739,5 +723,38 @@ mod tests {
             app.selected_process().expect("filtered proc").identity,
             id_b
         );
+    }
+
+    #[test]
+    fn tui_renders_all_five_telemetry_dimension_sparklines() {
+        let mut app = TuiApp::new(&TuiOptions {
+            config: None,
+            enforce: false,
+            interval_ms: 1000,
+            no_gpu: true,
+            pipe: DEFAULT_PIPE_NAME.to_string(),
+            standalone: true,
+            headless_ticks: 0,
+        })
+        .expect("init TuiApp");
+        let mut terminal = Terminal::new(TestBackend::new(160, 40)).expect("test backend");
+        terminal
+            .draw(|frame| app.render(frame))
+            .expect("render 5-dim TUI frame");
+
+        let buf = terminal.backend().buffer();
+        let mut rendered = String::new();
+        for y in 0..buf.area.height {
+            for x in 0..buf.area.width {
+                rendered.push_str(buf[(x, y)].symbol());
+            }
+            rendered.push('\n');
+        }
+        for title in ["CPU", "RAM", "GPU", "Disk I/O", "Net"] {
+            assert!(
+                rendered.contains(title),
+                "expected 5-dim telemetry card `{title}` in TUI render"
+            );
+        }
     }
 }

@@ -4,6 +4,7 @@
 //! (`QpcClock`) to eliminate the 15.625 ms Windows default sleep-timer artifact.
 
 pub mod mixed_suite;
+pub mod realworld_suite;
 pub mod suites;
 pub mod workers;
 
@@ -28,6 +29,7 @@ use taskgov_sys::{
 use crate::cli_args::BenchSuite;
 use crate::format::unix_now_ms;
 use mixed_suite::{run_mixed_lc_suite, MixedLcScenarioResult};
+use realworld_suite::{run_realworld_suite, RealWorldScenarioResult};
 use suites::{
     run_kpi_suite, run_priority_inversion_suite, run_refault_suite, KpiSuiteResult,
     PriorityInversionScenarioResult, RefaultScenarioResult,
@@ -89,6 +91,7 @@ pub struct FullBenchReport {
     pub refault: Option<Vec<RefaultScenarioResult>>,
     pub kpi: Option<KpiSuiteResult>,
     pub mixed_lc: Option<Vec<MixedLcScenarioResult>>,
+    pub real_world: Option<Vec<RealWorldScenarioResult>>,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -158,9 +161,10 @@ pub fn run_benchmark(opts: BenchOptions) -> Result<(), Box<dyn std::error::Error
     let run_ref = matches!(opts.suite, BenchSuite::All | BenchSuite::Refault);
     let run_kpi = matches!(opts.suite, BenchSuite::All | BenchSuite::Kpi);
     let run_mixed = matches!(opts.suite, BenchSuite::All | BenchSuite::Mixed);
+    let run_rw = matches!(opts.suite, BenchSuite::All | BenchSuite::RealWorld);
 
     let actual_high_res = Arc::new(AtomicBool::new(true));
-    let any_probe_ran = run_sat || run_pi || run_mixed;
+    let any_probe_ran = run_sat || run_pi || run_mixed || run_rw;
 
     let saturation = if run_sat {
         Some(run_saturation_suite(&topo, &opts, &actual_high_res)?)
@@ -199,6 +203,17 @@ pub fn run_benchmark(opts: BenchOptions) -> Result<(), Box<dyn std::error::Error
     } else {
         None
     };
+    let real_world = if run_rw {
+        Some(run_realworld_suite(
+            opts.duration_secs,
+            opts.repeats,
+            opts.probe_interval_ms,
+            opts.json,
+            &actual_high_res,
+        )?)
+    } else {
+        None
+    };
 
     let high_res_timer_active = if any_probe_ran {
         actual_high_res.load(Ordering::Acquire)
@@ -231,6 +246,7 @@ pub fn run_benchmark(opts: BenchOptions) -> Result<(), Box<dyn std::error::Error
         refault,
         kpi,
         mixed_lc,
+        real_world,
     };
 
     if let Some(out_path) = &opts.out {
@@ -770,6 +786,44 @@ fn print_human_report(report: &FullBenchReport) {
                 r.lc_restraints,
                 r.hog_restraints,
                 r.hog_mops_per_sec
+            );
+        }
+    }
+
+    if let Some(rw) = &report.real_world {
+        println!(
+            "\n=== Suite 6: Real-World Parallel Cargo Build + FFmpeg 1080p60 Encode (Win32 HWND Latency) ==="
+        );
+        println!(
+            "{:<42} {:>6} {:>7} {:>7} {:>7} {:>7} {:>6} {:>6} {:>6} {:>7} {:>5}",
+            "STRATEGY",
+            "N",
+            "p50ms",
+            "p95ms",
+            "p99ms",
+            "MAXms",
+            "JANK",
+            "TMOUT",
+            "BUILDS",
+            "SYS_CPU",
+            "ACTS"
+        );
+        println!("{}", "-".repeat(118));
+        for r in rw {
+            let l = &r.hwnd_roundtrip;
+            println!(
+                "{:<42} {:>6} {:>7.2} {:>7.2} {:>7.2} {:>7.2} {:>6} {:>6} {:>6} {:>6.1}% {:>5}",
+                r.strategy,
+                l.samples,
+                l.p50_ms,
+                l.p95_ms,
+                l.p99_ms,
+                l.max_ms,
+                l.stutters_gt_16ms,
+                r.hwnd_timeouts,
+                r.cargo_builds_completed,
+                r.avg_system_cpu_percent,
+                r.governor_enforced_actions
             );
         }
     }

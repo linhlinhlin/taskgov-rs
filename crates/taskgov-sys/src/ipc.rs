@@ -6,16 +6,17 @@
 
 use core::mem::size_of;
 use core::ptr;
+use std::time::{Duration, Instant};
 
 use windows_sys::Win32::Foundation::{
-    GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_CONNECTED, GENERIC_READ,
-    GENERIC_WRITE,
+    GetLastError, LocalFree, ERROR_BROKEN_PIPE, ERROR_NO_DATA, ERROR_PIPE_BUSY,
+    ERROR_PIPE_CONNECTED, GENERIC_READ, GENERIC_WRITE, INVALID_HANDLE_VALUE,
 };
 use windows_sys::Win32::Security::Authorization::ConvertStringSecurityDescriptorToSecurityDescriptorW;
 use windows_sys::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
 use windows_sys::Win32::Storage::FileSystem::{
-    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL, OPEN_EXISTING,
-    PIPE_ACCESS_DUPLEX,
+    CreateFileW, FlushFileBuffers, ReadFile, WriteFile, FILE_ATTRIBUTE_NORMAL,
+    FILE_FLAG_FIRST_PIPE_INSTANCE, OPEN_EXISTING, PIPE_ACCESS_DUPLEX,
 };
 use windows_sys::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, DisconnectNamedPipe, WaitNamedPipeW,
@@ -206,9 +207,9 @@ impl NamedPipeServer {
         let raw = unsafe {
             CreateNamedPipeW(
                 wide.as_ptr(),
-                PIPE_ACCESS_DUPLEX,
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE,
                 PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
-                16,
+                1,
                 PIPE_BUFFER_BYTES,
                 PIPE_BUFFER_BYTES,
                 1_000,
@@ -257,6 +258,10 @@ impl NamedPipeServer {
 }
 
 /// Sends a single bounded request frame to a local Named Pipe server and returns its response.
+///
+/// Retries transient `ERROR_PIPE_BUSY` (`231`) against a single-instance anti-squatting server
+/// using `WaitNamedPipeW` until `timeout_ms` elapses so overlapping thin-client UI and CLI
+/// queries never spuriously fail or fall back to standalone mode (`B2`).
 pub fn pipe_request(pipe_name: &str, payload: &[u8], timeout_ms: u32) -> SysResult<Vec<u8>> {
     if payload.len() > MAX_IPC_FRAME_BYTES {
         return Err(SysError::IpcFrameTooLarge {
@@ -265,19 +270,44 @@ pub fn pipe_request(pipe_name: &str, payload: &[u8], timeout_ms: u32) -> SysResu
         });
     }
     let wide = to_wide_nul(pipe_name);
-    let _ = unsafe { WaitNamedPipeW(wide.as_ptr(), timeout_ms) };
-    let raw = unsafe {
-        CreateFileW(
-            wide.as_ptr(),
-            GENERIC_READ | GENERIC_WRITE,
-            0,
-            ptr::null(),
-            OPEN_EXISTING,
-            FILE_ATTRIBUTE_NORMAL,
-            ptr::null_mut(),
-        )
+    let deadline = Instant::now() + Duration::from_millis(timeout_ms.max(1) as u64);
+
+    let handle = loop {
+        let raw = unsafe {
+            CreateFileW(
+                wide.as_ptr(),
+                GENERIC_READ | GENERIC_WRITE,
+                0,
+                ptr::null(),
+                OPEN_EXISTING,
+                FILE_ATTRIBUTE_NORMAL,
+                ptr::null_mut(),
+            )
+        };
+        if !raw.is_null() && raw != INVALID_HANDLE_VALUE {
+            break OwnedHandle::new(raw, "CreateFileW(NamedPipe)")?;
+        }
+        let err = unsafe { GetLastError() };
+        if err != ERROR_PIPE_BUSY {
+            return Err(SysError::Win32 {
+                api: "CreateFileW(NamedPipe)",
+                code: err,
+            });
+        }
+        let now = Instant::now();
+        if now >= deadline {
+            return Err(SysError::Win32 {
+                api: "CreateFileW(NamedPipe:busy_timeout)",
+                code: ERROR_PIPE_BUSY,
+            });
+        }
+        let remain_ms = deadline
+            .duration_since(now)
+            .as_millis()
+            .clamp(1, u32::MAX as u128) as u32;
+        let _ = unsafe { WaitNamedPipeW(wide.as_ptr(), remain_ms) };
     };
-    let handle = OwnedHandle::new(raw, "CreateFileW(NamedPipe)")?;
+
     write_frame(&handle, payload)?;
     read_frame(&handle)
 }
@@ -311,5 +341,56 @@ mod tests {
         let huge = vec![0u8; MAX_IPC_FRAME_BYTES + 1];
         let err = pipe_request(&pipe, &huge, 100).expect_err("oversized must fail");
         assert!(matches!(err, SysError::IpcFrameTooLarge { .. }));
+    }
+
+    #[test]
+    fn first_pipe_instance_rejects_duplicate_pipe_squatter() {
+        let pipe = format!(r"\\.\pipe\taskgov-rs-squat-{}", std::process::id());
+        let _owner = NamedPipeServer::create(&pipe).expect("primary pipe server");
+        let dup = NamedPipeServer::create(&pipe);
+        assert!(
+            dup.is_err(),
+            "FILE_FLAG_FIRST_PIPE_INSTANCE must prevent a second process from squatting the pipe"
+        );
+    }
+
+    #[test]
+    fn concurrent_clients_succeed_without_pipe_busy_failures() {
+        let pipe = format!(r"\\.\pipe\taskgov-rs-busy-{}", std::process::id());
+        let server = NamedPipeServer::create(&pipe).expect("create single-instance pipe");
+        const CLIENT_THREADS: usize = 4;
+        const REQS_PER_THREAD: usize = 4;
+        const TOTAL_REQS: usize = CLIENT_THREADS * REQS_PER_THREAD;
+
+        let srv = thread::spawn(move || {
+            for _ in 0..TOTAL_REQS {
+                server
+                    .accept_one(|req| {
+                        let mut out = b"ok:".to_vec();
+                        out.extend_from_slice(req);
+                        out
+                    })
+                    .expect("accept concurrent client");
+            }
+        });
+
+        let clients: Vec<_> = (0..CLIENT_THREADS)
+            .map(|tid| {
+                let p = pipe.clone();
+                thread::spawn(move || {
+                    for seq in 0..REQS_PER_THREAD {
+                        let msg = format!("t{tid}-r{seq}");
+                        let resp = pipe_request(&p, msg.as_bytes(), 3_000)
+                            .expect("concurrent pipe_request must retry ERROR_PIPE_BUSY cleanly");
+                        assert_eq!(resp, format!("ok:{msg}").as_bytes());
+                    }
+                })
+            })
+            .collect();
+
+        for c in clients {
+            c.join().expect("client thread");
+        }
+        srv.join().expect("server thread");
     }
 }
