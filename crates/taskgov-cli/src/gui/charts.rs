@@ -1,57 +1,33 @@
-//! Geometric TaskGov emblem and straight-line + square-mark telemetry charts (`#![forbid(unsafe_code)]`).
+//! Canonical Wiii Lab × TaskGov emblem and anti-aliased telemetry charts (`#![forbid(unsafe_code)]`).
 //!
-//! Draws charts using straight segments and square sample marks (always rendering isolated points)
-//! with quiet baselines, direct values, and OKLCH palette adaptation across Light & Dark themes.
+//! Renders The Wiii Lab `Neko Peek` + Persimmon Lacquer governor equilibrium arc via cached 16×
+//! supersampled cubic Bézier rasterization, and draws smooth anti-aliased Performance charts with
+//! translucent area fills, live tip markers, and interactive cobalt hover crosshairs.
 
 use taskgov_sys::{DrawOp, FontTier, Rgb};
 
 use super::palette::ThemePalette;
 
-/// Draws the minimal 2x2 TaskGov geometric brand emblem at `(x, y)` with size `sz`.
-pub(super) fn draw_brand_mark(ops: &mut Vec<DrawOp>, pal: &ThemePalette, x: i32, y: i32, sz: i32) {
-    let gap = (sz / 6).max(2);
-    let cell = ((sz - gap) / 2).max(4);
-    let r = (cell / 4).max(2);
-    // Top-left, bottom-left, bottom-right in calibrated neutral ink; top-right active node in persimmon.
-    ops.push(DrawOp::RoundRect {
+/// Draws the canonical Wiii Lab × TaskGov Neko Peek Bézier brand mark at `(x, y)` with size `sz`.
+pub(super) fn draw_brand_mark(
+    ops: &mut Vec<DrawOp>,
+    pal: &ThemePalette,
+    x: i32,
+    y: i32,
+    sz: i32,
+    armed: bool,
+) {
+    ops.push(DrawOp::BrandMark {
         x,
         y,
-        w: cell,
-        h: cell,
-        radius: r,
-        fill: Some(pal.ink_primary),
-        stroke: None,
-    });
-    ops.push(DrawOp::RoundRect {
-        x: x + cell + gap,
-        y,
-        w: cell,
-        h: cell,
-        radius: r,
-        fill: Some(pal.signal_red),
-        stroke: None,
-    });
-    ops.push(DrawOp::RoundRect {
-        x,
-        y: y + cell + gap,
-        w: cell,
-        h: cell,
-        radius: r,
-        fill: Some(pal.ink_secondary),
-        stroke: None,
-    });
-    ops.push(DrawOp::RoundRect {
-        x: x + cell + gap,
-        y: y + cell + gap,
-        w: cell,
-        h: cell,
-        radius: r,
-        fill: Some(pal.border_strong),
-        stroke: None,
+        size: sz,
+        is_dark: pal.is_dark,
+        armed,
     });
 }
 
-/// Draws a clean straight-line + square-mark telemetry chart (always rendering isolated points).
+/// Draws an anti-aliased telemetry chart with subtle area fill, calibrated threshold hairline,
+/// and interactive cobalt hover crosshair + live readout pill.
 #[allow(clippy::too_many_arguments)]
 pub(super) fn draw_line_chart(
     ops: &mut Vec<DrawOp>,
@@ -66,6 +42,8 @@ pub(super) fn draw_line_chart(
     values: &[f64],
     max_val: f64,
     alert_threshold: Option<f64>,
+    unit_suffix: &str,
+    cursor_pos: Option<(i32, i32)>,
 ) {
     let is_alert = alert_threshold
         .and_then(|t| values.last().map(|&v| v >= t))
@@ -161,7 +139,7 @@ pub(super) fn draw_line_chart(
     }
 
     let denom = max_val.max(1e-6);
-    let max_pts = 28usize;
+    let max_pts = 32usize;
     let sampled: Vec<f64> = if n <= max_pts {
         values.to_vec()
     } else {
@@ -174,7 +152,7 @@ pub(super) fn draw_line_chart(
             .collect()
     };
 
-    let pts: Vec<(i32, i32)> = sampled
+    let pts_i: Vec<(i32, i32)> = sampled
         .iter()
         .enumerate()
         .map(|(i, &v)| {
@@ -190,35 +168,138 @@ pub(super) fn draw_line_chart(
         })
         .collect();
 
-    if pts.len() >= 2 {
-        ops.push(DrawOp::Polyline {
-            points: pts.clone(),
+    let stroke_col = if is_alert {
+        pal.signal_red
+    } else {
+        pal.ink_primary
+    };
+
+    if pts_i.len() >= 2 {
+        // Subtle vertical translucent tint grounding the live telemetry curve.
+        ops.push(DrawOp::AreaFill {
+            points: pts_i.clone(),
+            baseline_y: plot_y + plot_h,
             color: if is_alert {
                 pal.signal_red
             } else {
-                pal.ink_primary
+                pal.ink_secondary
             },
-            width: 2,
+            top_alpha: if pal.is_dark { 34 } else { 24 },
+        });
+        let pts_f: Vec<(f32, f32)> = pts_i
+            .iter()
+            .map(|&(px, py)| (px as f32 + 0.5, py as f32 + 0.5))
+            .collect();
+        ops.push(DrawOp::PolylineAa {
+            points: pts_f,
+            color: stroke_col,
+            width: 1.75,
         });
     }
 
-    // Crisp square marks on sampled points (always rendering isolated points cleanly).
-    let step = if pts.len() > 14 { 2 } else { 1 };
-    let last_idx = pts.len().saturating_sub(1);
-    for (idx, &(px, py)) in pts.iter().enumerate() {
+    // Crisp anti-aliased sample nodes + live tip focus ring.
+    let step = if pts_i.len() > 16 { 2 } else { 1 };
+    let last_idx = pts_i.len().saturating_sub(1);
+    for (idx, &(px, py)) in pts_i.iter().enumerate() {
         if idx % step != 0 && idx != last_idx {
             continue;
         }
         let val = sampled[idx];
         let hot = alert_threshold.map(|t| val >= t).unwrap_or(false);
-        let sq = if idx == last_idx { 6 } else { 4 };
-        ops.push(DrawOp::FillRect {
-            x: px - sq / 2,
-            y: py - sq / 2,
-            w: sq,
-            h: sq,
-            color: if hot { pal.signal_red } else { pal.ink_primary },
-        });
+        let col = if hot { pal.signal_red } else { pal.ink_primary };
+        if idx == last_idx {
+            ops.push(DrawOp::CircleAa {
+                cx: px as f32 + 0.5,
+                cy: py as f32 + 0.5,
+                r: 4.5,
+                fill: Some(pal.bg_surface),
+                stroke: Some(col),
+                stroke_w: 1.6,
+            });
+            ops.push(DrawOp::CircleAa {
+                cx: px as f32 + 0.5,
+                cy: py as f32 + 0.5,
+                r: 2.0,
+                fill: Some(col),
+                stroke: None,
+                stroke_w: 1.0,
+            });
+        } else {
+            ops.push(DrawOp::CircleAa {
+                cx: px as f32 + 0.5,
+                cy: py as f32 + 0.5,
+                r: 1.65,
+                fill: Some(col),
+                stroke: None,
+                stroke_w: 1.0,
+            });
+        }
+    }
+
+    // Interactive hover crosshair + live readout badge when pointer hovers over the plot.
+    if let Some((mx, my)) = cursor_pos {
+        if mx >= plot_x && mx <= plot_x + plot_w && my >= plot_y && my <= plot_y + plot_h {
+            let mut best_i = 0usize;
+            let mut best_dx = i32::MAX;
+            for (idx, &(px, _)) in pts_i.iter().enumerate() {
+                let dx = (px - mx).abs();
+                if dx < best_dx {
+                    best_dx = dx;
+                    best_i = idx;
+                }
+            }
+            let (hx, hy) = pts_i[best_i];
+            let hv = sampled[best_i];
+            ops.push(DrawOp::Line {
+                x1: hx,
+                y1: plot_y,
+                x2: hx,
+                y2: plot_y + plot_h,
+                color: pal.accent_focus,
+            });
+            ops.push(DrawOp::CircleAa {
+                cx: hx as f32 + 0.5,
+                cy: hy as f32 + 0.5,
+                r: 4.0,
+                fill: Some(pal.bg_surface),
+                stroke: Some(pal.accent_focus),
+                stroke_w: 1.8,
+            });
+            let lbl = if unit_suffix == "%" {
+                format!("{hv:.1}%")
+            } else {
+                crate::format::fmt_rate((hv.max(0.0) * 1024.0).round() as u64)
+            };
+            let pill_w = ((lbl.len() as i32) * 8 + 16).clamp(64, (plot_w - 16).max(64));
+            let pill_x = if hx + 8 + pill_w <= plot_x + plot_w {
+                hx + 8
+            } else {
+                (hx - 8 - pill_w).max(plot_x)
+            };
+            let pill_y = (hy - 12).clamp(plot_y, plot_y + plot_h - 22);
+            ops.push(DrawOp::RoundRect {
+                x: pill_x,
+                y: pill_y,
+                w: pill_w,
+                h: 20,
+                radius: 5,
+                fill: Some(pal.bg_elevated),
+                stroke: Some(pal.accent_focus),
+            });
+            ops.push(DrawOp::Text {
+                x: pill_x,
+                y: pill_y + 1,
+                w: pill_w,
+                h: 18,
+                text: lbl,
+                color: pal.ink_primary,
+                bold: true,
+                mono: true,
+                size: FontTier::Small,
+                align_right: false,
+                align_center: true,
+            });
+        }
     }
 }
 
@@ -261,12 +342,12 @@ pub(super) fn draw_budget_ruler(
             stroke: None,
         });
     }
-    ops.push(DrawOp::Line {
-        x1: budget_x,
-        y1: y,
-        x2: budget_x,
-        y2: y + 16,
-        color: pal.border_strong,
+    ops.push(DrawOp::FillRect {
+        x: budget_x - 1,
+        y,
+        w: 2,
+        h: 16,
+        color: pal.ink_secondary,
     });
 }
 
@@ -287,8 +368,8 @@ pub(super) fn push_text(
     ops.push(DrawOp::Text {
         x,
         y,
-        w,
-        h,
+        w: w.max(1),
+        h: h.max(1),
         text: text.to_string(),
         color,
         bold,
@@ -314,8 +395,8 @@ pub(super) fn push_text_centered(
     ops.push(DrawOp::Text {
         x,
         y,
-        w,
-        h,
+        w: w.max(1),
+        h: h.max(1),
         text: text.to_string(),
         color,
         bold,

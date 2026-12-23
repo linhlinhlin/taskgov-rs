@@ -54,12 +54,30 @@ impl GuiApp {
             x: cx + 12,
             y: cy + 12,
             w: card_w - 24,
-            h: 112,
+            h: 118,
             radius: 12,
             fill: Some(pal.bg_canvas),
             stroke: None,
         });
-        draw_brand_mark(ops, &pal, cx + (card_w - 42) / 2, cy + 46, 42);
+        draw_brand_mark(
+            ops,
+            &pal,
+            cx + (card_w - 62) / 2,
+            cy + 26,
+            62,
+            !self.is_dry_run(),
+        );
+        push_text_centered(
+            ops,
+            cx + 44,
+            cy + 94,
+            card_w - 88,
+            18,
+            "The Wiii Lab",
+            pal.ink_muted,
+            false,
+            FontTier::Small,
+        );
 
         // Quick Theme + Language pills tucked quietly at top-right of banner.
         let lang_x = cx + card_w - 78;

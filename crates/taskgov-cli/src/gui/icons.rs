@@ -1,186 +1,204 @@
-//! Crisp optical-grid vector iconography for `wtm gui` (`#![forbid(unsafe_code)]`).
+//! Subpixel anti-aliased optical-grid vector iconography for `wtm gui` (`#![forbid(unsafe_code)]`).
 //!
-//! Draws minimal 14x14 geometric stroke icons exclusively through stock-brush/stock-pen
-//! [`DrawOp`] primitives so GDI handle count remains strictly constant (`10 -> 10`) with zero
-//! per-frame allocations and crisp contrast in both Light and Dark themes.
+//! Draws minimal 14×14 geometric icons at calibrated `1.35 px` optical stroke weight via
+//! analytical SDF primitives (`CircleAa`, `PolylineAa`) so icons remain razor-sharp at every
+//! Per-Monitor DPI scale (100%–200%) with zero per-frame GDI handle allocations.
 
 use taskgov_sys::{DrawOp, Rgb};
 
 use super::theme::GuiView;
 
-/// Draws a precision 14x14 geometric vector icon for each sidebar navigation view at `(x, y)`.
+/// Draws a precision 14×14 subpixel anti-aliased vector icon for each sidebar navigation view.
 pub(super) fn draw_nav_icon(ops: &mut Vec<DrawOp>, view: GuiView, x: i32, y: i32, color: Rgb) {
+    let fx = x as f32;
+    let fy = y as f32;
     match view {
         GuiView::Processes => {
-            // Precision stacked layer bars (active process list)
+            // Precision stacked layer bars with crisp circular nodes
             for row in 0..3 {
-                let ry = y + 2 + row * 4;
-                ops.push(DrawOp::FillRect {
-                    x,
-                    y: ry,
-                    w: 2,
-                    h: 2,
-                    color,
+                let ry = fy + 2.5 + (row as f32) * 4.5;
+                ops.push(DrawOp::CircleAa {
+                    cx: fx + 1.5,
+                    cy: ry,
+                    r: 1.15,
+                    fill: Some(color),
+                    stroke: None,
+                    stroke_w: 1.0,
                 });
-                ops.push(DrawOp::Line {
-                    x1: x + 4,
-                    y1: ry + 1,
-                    x2: x + 13,
-                    y2: ry + 1,
+                ops.push(DrawOp::PolylineAa {
+                    points: vec![(fx + 4.5, ry), (fx + 13.0, ry)],
                     color,
+                    width: 1.35,
                 });
             }
         }
         GuiView::Performance => {
-            // Clean telemetry pulse waveform
-            ops.push(DrawOp::Polyline {
+            // Smooth calibrated telemetry pulse waveform
+            ops.push(DrawOp::PolylineAa {
                 points: vec![
-                    (x, y + 8),
-                    (x + 3, y + 8),
-                    (x + 5, y + 3),
-                    (x + 8, y + 11),
-                    (x + 10, y + 6),
-                    (x + 13, y + 6),
+                    (fx + 0.5, fy + 8.0),
+                    (fx + 3.2, fy + 8.0),
+                    (fx + 5.4, fy + 2.5),
+                    (fx + 8.4, fy + 11.5),
+                    (fx + 10.6, fy + 6.0),
+                    (fx + 13.5, fy + 6.0),
                 ],
                 color,
-                width: 1,
+                width: 1.4,
             });
         }
         GuiView::Activity => {
-            // Minimalist shield outline representing governor protection log
-            ops.push(DrawOp::Polyline {
+            // Minimalist architectural shield + interior verification check
+            ops.push(DrawOp::PolylineAa {
                 points: vec![
-                    (x + 7, y + 1),
-                    (x + 12, y + 3),
-                    (x + 12, y + 7),
-                    (x + 7, y + 13),
-                    (x + 2, y + 7),
-                    (x + 2, y + 3),
-                    (x + 7, y + 1),
+                    (fx + 7.0, fy + 1.0),
+                    (fx + 12.2, fy + 3.1),
+                    (fx + 12.2, fy + 7.2),
+                    (fx + 7.0, fy + 13.0),
+                    (fx + 1.8, fy + 7.2),
+                    (fx + 1.8, fy + 3.1),
+                    (fx + 7.0, fy + 1.0),
                 ],
                 color,
-                width: 1,
+                width: 1.35,
             });
-            ops.push(DrawOp::Polyline {
-                points: vec![(x + 5, y + 7), (x + 6, y + 9), (x + 10, y + 5)],
+            ops.push(DrawOp::PolylineAa {
+                points: vec![
+                    (fx + 4.6, fy + 7.2),
+                    (fx + 6.3, fy + 9.0),
+                    (fx + 9.6, fy + 5.2),
+                ],
                 color,
-                width: 1,
+                width: 1.35,
             });
         }
         GuiView::Diagnostics => {
-            // Calibrated concentric precision target / gauge
-            ops.push(DrawOp::Circle {
-                cx: x + 7,
-                cy: y + 7,
-                r: 6,
+            // Calibrated concentric precision telemetry gauge
+            ops.push(DrawOp::CircleAa {
+                cx: fx + 7.0,
+                cy: fy + 7.0,
+                r: 5.7,
                 fill: None,
                 stroke: Some(color),
+                stroke_w: 1.35,
             });
-            ops.push(DrawOp::Circle {
-                cx: x + 7,
-                cy: y + 7,
-                r: 2,
+            ops.push(DrawOp::CircleAa {
+                cx: fx + 7.0,
+                cy: fy + 7.0,
+                r: 1.6,
                 fill: Some(color),
                 stroke: None,
+                stroke_w: 1.0,
             });
-            ops.push(DrawOp::Line {
-                x1: x + 7,
-                y1: y + 7,
-                x2: x + 11,
-                y2: y + 3,
+            ops.push(DrawOp::PolylineAa {
+                points: vec![(fx + 7.0, fy + 7.0), (fx + 10.6, fy + 3.4)],
                 color,
+                width: 1.35,
             });
         }
     }
 }
 
-/// Draws a crisp Sun (when currently Dark -> click for Light) or Moon (when Light -> click for Dark).
+/// Draws a smooth anti-aliased Sun (when currently Dark) or Crescent Moon (when currently Light).
 pub(super) fn draw_theme_icon(ops: &mut Vec<DrawOp>, is_dark: bool, x: i32, y: i32, color: Rgb) {
-    let cx = x + 6;
-    let cy = y + 6;
+    let cx = x as f32 + 6.0;
+    let cy = y as f32 + 6.0;
     if is_dark {
-        ops.push(DrawOp::Circle {
+        ops.push(DrawOp::CircleAa {
             cx,
             cy,
-            r: 3,
+            r: 2.6,
             fill: None,
             stroke: Some(color),
+            stroke_w: 1.3,
         });
-        // Crisp 2px cardinal rays (accounting for GDI LineTo exclusive endpoint)
-        for (x1, y1, x2, y2) in [
-            (cx, cy - 6, cx, cy - 4),
-            (cx, cy + 5, cx, cy + 7),
-            (cx - 6, cy, cx - 4, cy),
-            (cx + 5, cy, cx + 7, cy),
-        ] {
-            ops.push(DrawOp::Line {
-                x1,
-                y1,
-                x2,
-                y2,
+        // 8 crisp radial optical rays (cardinal + 45° diagonal)
+        for step in 0..8 {
+            let ang = (step as f32) * std::f32::consts::FRAC_PI_4;
+            let (s, c) = ang.sin_cos();
+            ops.push(DrawOp::PolylineAa {
+                points: vec![(cx + c * 4.4, cy + s * 4.4), (cx + c * 5.9, cy + s * 5.9)],
                 color,
+                width: 1.25,
             });
         }
     } else {
-        ops.push(DrawOp::Polyline {
+        // Sleek geometric crescent moon
+        ops.push(DrawOp::PolylineAa {
             points: vec![
-                (cx + 2, cy - 5),
-                (cx - 2, cy - 4),
-                (cx - 5, cy),
-                (cx - 3, cy + 4),
-                (cx + 2, cy + 5),
-                (cx + 5, cy + 2),
-                (cx + 1, cy + 1),
-                (cx, cy - 2),
-                (cx + 2, cy - 5),
+                (cx + 2.2, cy - 5.0),
+                (cx - 1.2, cy - 4.4),
+                (cx - 4.0, cy - 2.0),
+                (cx - 4.8, cy + 0.8),
+                (cx - 3.6, cy + 3.6),
+                (cx - 0.8, cy + 5.1),
+                (cx + 2.6, cy + 4.7),
+                (cx + 4.9, cy + 2.3),
+                (cx + 2.0, cy + 2.4),
+                (cx - 0.4, cy + 1.0),
+                (cx - 0.9, cy - 1.7),
+                (cx + 0.4, cy - 4.0),
+                (cx + 2.2, cy - 5.0),
             ],
             color,
-            width: 1,
+            width: 1.3,
         });
     }
 }
 
-/// Draws a crisp 12x12 meridian globe icon for the VI / EN language toggle.
+/// Draws a crisp anti-aliased 12×12 meridian globe icon for the VI / EN language toggle.
 pub(super) fn draw_globe_icon(ops: &mut Vec<DrawOp>, x: i32, y: i32, color: Rgb) {
-    let cx = x + 6;
-    let cy = y + 6;
-    ops.push(DrawOp::Circle {
+    let cx = x as f32 + 6.0;
+    let cy = y as f32 + 6.0;
+    ops.push(DrawOp::CircleAa {
         cx,
         cy,
-        r: 5,
+        r: 5.2,
         fill: None,
         stroke: Some(color),
+        stroke_w: 1.25,
     });
-    ops.push(DrawOp::Line {
-        x1: cx - 5,
-        y1: cy,
-        x2: cx + 5,
-        y2: cy,
+    ops.push(DrawOp::PolylineAa {
+        points: vec![(cx - 5.0, cy), (cx + 5.0, cy)],
         color,
+        width: 1.15,
     });
-    ops.push(DrawOp::Line {
-        x1: cx,
-        y1: cy - 5,
-        x2: cx,
-        y2: cy + 5,
+    // Left & right meridian arcs for authentic globe geometry
+    ops.push(DrawOp::PolylineAa {
+        points: vec![
+            (cx, cy - 5.1),
+            (cx - 2.0, cy - 2.6),
+            (cx - 2.4, cy),
+            (cx - 2.0, cy + 2.6),
+            (cx, cy + 5.1),
+            (cx + 2.0, cy + 2.6),
+            (cx + 2.4, cy),
+            (cx + 2.0, cy - 2.6),
+            (cx, cy - 5.1),
+        ],
         color,
+        width: 1.1,
     });
 }
 
-/// Draws a crisp geometric right chevron replacing raw ASCII `>`.
+/// Draws a crisp anti-aliased geometric right chevron replacing raw ASCII `>`.
 pub(super) fn draw_chevron_right(ops: &mut Vec<DrawOp>, cx: i32, cy: i32, color: Rgb) {
-    ops.push(DrawOp::Polyline {
-        points: vec![(cx - 2, cy - 4), (cx + 2, cy), (cx - 2, cy + 4)],
+    let fx = cx as f32;
+    let fy = cy as f32;
+    ops.push(DrawOp::PolylineAa {
+        points: vec![(fx - 2.0, fy - 3.8), (fx + 2.0, fy), (fx - 2.0, fy + 3.8)],
         color,
-        width: 1,
+        width: 1.35,
     });
 }
 
-/// Draws a crisp geometric sort triangle arrow next to the active column header.
+/// Draws a crisp anti-aliased sort indicator caret next to the active column header.
 pub(super) fn draw_sort_arrow(ops: &mut Vec<DrawOp>, cx: i32, cy: i32, color: Rgb) {
-    ops.push(DrawOp::Polyline {
-        points: vec![(cx - 3, cy - 1), (cx, cy + 2), (cx + 3, cy - 1)],
+    let fx = cx as f32;
+    let fy = cy as f32;
+    ops.push(DrawOp::PolylineAa {
+        points: vec![(fx - 3.2, fy - 1.2), (fx, fy + 2.2), (fx + 3.2, fy - 1.2)],
         color,
-        width: 1,
+        width: 1.35,
     });
 }

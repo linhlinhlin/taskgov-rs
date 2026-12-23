@@ -9,6 +9,7 @@
 
 #![cfg_attr(all(windows, not(debug_assertions)), windows_subsystem = "windows")]
 
+mod brand_gdip;
 #[forbid(unsafe_code)]
 mod i18n;
 #[forbid(unsafe_code)]

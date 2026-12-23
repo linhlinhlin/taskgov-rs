@@ -31,10 +31,13 @@ impl GuiApp {
 
         let cpu_v: Vec<f64> = hist.iter().map(|v| v.total_cpu_percent as f64).collect();
         let ram_v: Vec<f64> = hist.iter().map(|v| v.memory_load_percent as f64).collect();
-        let gpu_v: Vec<f64> = hist
-            .iter()
-            .map(|v| v.gpu_percent.unwrap_or(0.0) as f64)
-            .collect();
+        let gpu_v: Vec<f64> = if s.gpu_percent.is_some() {
+            hist.iter()
+                .map(|v| v.gpu_percent.unwrap_or(0.0) as f64)
+                .collect()
+        } else {
+            Vec::new()
+        };
         let disk_v: Vec<f64> = hist
             .iter()
             .map(|v| v.total_io_read_bps.saturating_add(v.total_io_write_bps) as f64 / 1024.0)
@@ -71,6 +74,8 @@ impl GuiApp {
             &cpu_v,
             100.0,
             Some(80.0),
+            "%",
+            self.cursor_pos,
         );
         draw_line_chart(
             ops,
@@ -85,6 +90,8 @@ impl GuiApp {
             &ram_v,
             100.0,
             Some(85.0),
+            "%",
+            self.cursor_pos,
         );
 
         let y1 = y + row_h + gap;
@@ -117,6 +124,8 @@ impl GuiApp {
             &gpu_v,
             100.0,
             Some(80.0),
+            "%",
+            self.cursor_pos,
         );
         draw_line_chart(
             ops,
@@ -137,6 +146,8 @@ impl GuiApp {
             &disk_v,
             disk_max,
             None,
+            "KiB/s",
+            self.cursor_pos,
         );
 
         let y2 = y1 + row_h + gap;
@@ -159,6 +170,8 @@ impl GuiApp {
             &net_v,
             net_max,
             None,
+            "KiB/s",
+            self.cursor_pos,
         );
     }
 

@@ -1,8 +1,8 @@
 //! Frameless Windows 11 HiDPI v2 GDI+ silent installer window for `TaskGovSetup.exe`.
 //!
-//! Renders a calm matte-obsidian rounded window with anti-aliased TaskGov 2x2 brand emblem,
-//! cached DPI-aware fonts, smooth cubic ease-out monotonic progress bar, safe `GWLP_USERDATA`
-//! teardown, and an offscreen `--screenshot <PATH>` 24-bit BMP renderer synchronized with `GdiFlush`.
+//! Renders a calm matte-obsidian or ceramic-paper rounded window with anti-aliased Wiii Lab ×
+//! TaskGov `Neko Peek` cubic Bézier emblem, cached DPI-aware fonts, critically-damped spring
+//! progress bar, safe `GWLP_USERDATA` teardown, and an offscreen `--screenshot <PATH>` BMP export.
 
 use std::ffi::OsStr;
 use std::fs::File;
@@ -38,15 +38,16 @@ use windows_sys::Win32::UI::HiDpi::{
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::ReleaseCapture;
 use windows_sys::Win32::UI::WindowsAndMessaging::{
-    CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW,
-    GetSystemMetrics, GetWindowLongPtrW, IsIconic, IsWindow, KillTimer, LoadCursorW, MoveWindow,
-    PostQuitMessage, RegisterClassW, SendMessageW, SetTimer, SetWindowLongPtrW, ShowWindow,
-    TranslateMessage, CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW, GWLP_USERDATA, IDC_ARROW, MSG,
-    SM_CXSCREEN, SM_CYSCREEN, SW_HIDE, SW_MINIMIZE, SW_SHOW, WM_DESTROY, WM_ERASEBKGND,
-    WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE, WM_NCLBUTTONDOWN, WM_PAINT, WM_TIMER, WNDCLASSW,
-    WS_EX_APPWINDOW, WS_POPUP,
+    CreateWindowExW, DefWindowProcW, DestroyIcon, DestroyWindow, DispatchMessageW, GetClientRect,
+    GetMessageW, GetSystemMetrics, GetWindowLongPtrW, IsIconic, IsWindow, KillTimer, LoadCursorW,
+    MoveWindow, PostQuitMessage, RegisterClassW, SendMessageW, SetTimer, SetWindowLongPtrW,
+    ShowWindow, TranslateMessage, UnregisterClassW, CS_DROPSHADOW, CS_HREDRAW, CS_VREDRAW,
+    GWLP_USERDATA, ICON_BIG, ICON_SMALL, IDC_ARROW, MSG, SM_CXSCREEN, SM_CYSCREEN, SW_HIDE,
+    SW_MINIMIZE, SW_SHOW, WM_DESTROY, WM_ERASEBKGND, WM_LBUTTONDOWN, WM_MOUSEMOVE, WM_NCCALCSIZE,
+    WM_NCLBUTTONDOWN, WM_PAINT, WM_SETICON, WM_TIMER, WNDCLASSW, WS_EX_APPWINDOW, WS_POPUP,
 };
 
+use crate::brand_gdip::{create_setup_hicon_gdip, draw_wiii_neko_mark_gdip};
 use crate::i18n::{strings, SetupLocale, SetupTheme};
 use crate::installer::{run_install_pipeline, SetupArgs, UiProgress};
 
@@ -94,14 +95,16 @@ struct CachedFonts {
     dpi: u32,
     title: HFONT,
     subtitle: HFONT,
+    caption: HFONT,
 }
 
 impl CachedFonts {
     unsafe fn new(dpi: u32) -> Self {
         Self {
             dpi,
-            title: create_ui_font(scale(20, dpi), 600),
-            subtitle: create_ui_font(scale(13, dpi), 400),
+            title: create_ui_font(scale(20, dpi), 600, "Segoe UI Variable Display"),
+            subtitle: create_ui_font(scale(13, dpi), 400, "Segoe UI Variable Text"),
+            caption: create_ui_font(scale(11, dpi), 500, "Segoe UI Variable Small"),
         }
     }
 
@@ -109,8 +112,9 @@ impl CachedFonts {
         if self.dpi != dpi {
             self.release();
             self.dpi = dpi;
-            self.title = create_ui_font(scale(20, dpi), 600);
-            self.subtitle = create_ui_font(scale(13, dpi), 400);
+            self.title = create_ui_font(scale(20, dpi), 600, "Segoe UI Variable Display");
+            self.subtitle = create_ui_font(scale(13, dpi), 400, "Segoe UI Variable Text");
+            self.caption = create_ui_font(scale(11, dpi), 500, "Segoe UI Variable Small");
         }
     }
 
@@ -122,6 +126,10 @@ impl CachedFonts {
         if !self.subtitle.is_null() {
             DeleteObject(self.subtitle);
             self.subtitle = std::ptr::null_mut();
+        }
+        if !self.caption.is_null() {
+            DeleteObject(self.caption);
+            self.caption = std::ptr::null_mut();
         }
     }
 }
@@ -226,6 +234,16 @@ pub fn run_setup_window(args: SetupArgs) {
         let hinstance = GetModuleHandleW(std::ptr::null());
         let class_name = to_wide("TaskGovSilentInstallerClass");
         let window_title = to_wide(t.window_title);
+        let icon_big = if gdip_ok {
+            create_setup_hicon_gdip(32)
+        } else {
+            std::ptr::null_mut()
+        };
+        let icon_small = if gdip_ok {
+            create_setup_hicon_gdip(16)
+        } else {
+            std::ptr::null_mut()
+        };
 
         let wc = WNDCLASSW {
             style: CS_HREDRAW | CS_VREDRAW | CS_DROPSHADOW,
@@ -233,7 +251,7 @@ pub fn run_setup_window(args: SetupArgs) {
             cbClsExtra: 0,
             cbWndExtra: 0,
             hInstance: hinstance,
-            hIcon: std::ptr::null_mut(),
+            hIcon: icon_big,
             hCursor: LoadCursorW(std::ptr::null_mut(), IDC_ARROW),
             hbrBackground: std::ptr::null_mut(),
             lpszMenuName: std::ptr::null(),
@@ -262,10 +280,23 @@ pub fn run_setup_window(args: SetupArgs) {
             std::ptr::null(),
         );
         if hwnd.is_null() {
+            let _ = UnregisterClassW(class_name.as_ptr(), hinstance);
+            if !icon_big.is_null() {
+                DestroyIcon(icon_big);
+            }
+            if !icon_small.is_null() {
+                DestroyIcon(icon_small);
+            }
             if gdip_ok {
                 GdiplusShutdown(gdip_token);
             }
             return;
+        }
+        if !icon_big.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, icon_big as LPARAM);
+        }
+        if !icon_small.is_null() {
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, icon_small as LPARAM);
         }
 
         let dpi = GetDpiForWindow(hwnd).max(96);
@@ -329,11 +360,20 @@ pub fn run_setup_window(args: SetupArgs) {
             DispatchMessageW(&msg);
         }
 
-        // Guarantee `GWLP_USERDATA` is detached & `hwnd` destroyed BEFORE freeing `WindowCtx`.
+        // Guarantee `hwnd` is hidden/destroyed and `WNDCLASSW` unregistered BEFORE destroying icons (`M4`).
         if IsWindow(hwnd) != 0 {
+            SendMessageW(hwnd, WM_SETICON, ICON_BIG as WPARAM, 0);
+            SendMessageW(hwnd, WM_SETICON, ICON_SMALL as WPARAM, 0);
             ShowWindow(hwnd, SW_HIDE);
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
             DestroyWindow(hwnd);
+        }
+        let _ = UnregisterClassW(class_name.as_ptr(), hinstance);
+        if !icon_big.is_null() {
+            DestroyIcon(icon_big);
+        }
+        if !icon_small.is_null() {
+            DestroyIcon(icon_small);
         }
         cancel.store(true, Ordering::Relaxed);
         let wait_deadline = Instant::now() + Duration::from_secs(5);
@@ -496,13 +536,7 @@ unsafe fn fill_rounded_rect(
 }
 
 unsafe fn draw_brand_mark_gdip(g: *mut GpGraphics, th: SetupTheme, x: f32, y: f32, sz: f32) {
-    let gap = (sz * 0.14).max(3.0);
-    let cell = (sz - gap) / 2.0;
-    let r = (cell * 0.24).max(2.5);
-    fill_rounded_rect(g, x, y, cell, cell, r, th.logo_tl);
-    fill_rounded_rect(g, x + cell + gap, y, cell, cell, r, th.logo_tr);
-    fill_rounded_rect(g, x, y + cell + gap, cell, cell, r, th.logo_bl);
-    fill_rounded_rect(g, x + cell + gap, y + cell + gap, cell, cell, r, th.logo_br);
+    draw_wiii_neko_mark_gdip(g, th.is_light, x, y, sz, false);
 }
 
 unsafe fn paint_surface(
@@ -551,19 +585,19 @@ unsafe fn paint_surface(
 
         draw_window_controls_gdip(gdip_g, th, w, dpi, ctx.hover_btn);
 
-        let logo_sz = scale(42, dpi) as f32;
+        let logo_sz = scale(56, dpi) as f32;
         draw_brand_mark_gdip(
             gdip_g,
             th,
             (w as f32 - logo_sz) / 2.0,
-            scale(46, dpi) as f32,
+            scale(36, dpi) as f32,
             logo_sz,
         );
 
         let bar_w = scale(320, dpi) as f32;
         let bar_h = scale(4, dpi).max(4) as f32;
         let bar_x = (w as f32 - bar_w) / 2.0;
-        let bar_y = scale(172, dpi) as f32;
+        let bar_y = scale(164, dpi) as f32;
         let bar_r = bar_h / 2.0;
 
         fill_rounded_rect(gdip_g, bar_x, bar_y, bar_w, bar_h, bar_r, th.track);
@@ -621,9 +655,9 @@ unsafe fn paint_surface(
     );
     let mut title_rc = RECT {
         left: scale(28, dpi),
-        top: scale(114, dpi),
+        top: scale(106, dpi),
         right: w - scale(28, dpi),
-        bottom: scale(152, dpi),
+        bottom: scale(146, dpi),
     };
     let title_w = to_wide(&snap.title);
     DrawTextW(
@@ -647,9 +681,9 @@ unsafe fn paint_surface(
         );
         let mut sub_rc = RECT {
             left: scale(36, dpi),
-            top: scale(194, dpi),
+            top: scale(186, dpi),
             right: w - scale(36, dpi),
-            bottom: h - scale(20, dpi),
+            bottom: h - scale(38, dpi),
         };
         let sub_w = to_wide(&snap.subtitle);
         DrawTextW(
@@ -661,6 +695,24 @@ unsafe fn paint_surface(
         );
         SelectObject(mem_dc, pf2);
     }
+
+    let pf3 = SelectObject(mem_dc, ctx.fonts.caption);
+    SetTextColor(mem_dc, th.caption_text);
+    let mut lab_rc = RECT {
+        left: scale(24, dpi),
+        top: h - scale(30, dpi),
+        right: w - scale(24, dpi),
+        bottom: h - scale(10, dpi),
+    };
+    let lab_w = to_wide("The Wiii Lab");
+    DrawTextW(
+        mem_dc,
+        lab_w.as_ptr(),
+        -1,
+        &mut lab_rc,
+        DT_CENTER | DT_SINGLELINE | DT_VCENTER | DT_NOPREFIX,
+    );
+    SelectObject(mem_dc, pf3);
 }
 
 unsafe fn paint_window(hwnd: HWND, ctx: &mut WindowCtx) {
@@ -811,8 +863,8 @@ unsafe fn draw_window_controls_gdip(
     }
 }
 
-unsafe fn create_ui_font(height: i32, weight: i32) -> HFONT {
-    let face = to_wide("Segoe UI");
+unsafe fn create_ui_font(height: i32, weight: i32, family: &str) -> HFONT {
+    let face = to_wide(family);
     CreateFontW(
         -height,
         0,

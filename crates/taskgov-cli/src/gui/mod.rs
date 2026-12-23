@@ -214,6 +214,7 @@ struct GuiApp {
     paused: bool,
     prefs: UiPrefs,
     hovered_target: Option<HitTarget>,
+    cursor_pos: Option<(i32, i32)>,
     motion: GuiMotion,
     toast: String,
     theme_dirty: bool,
@@ -296,6 +297,7 @@ impl GuiApp {
                     paused: false,
                     prefs,
                     hovered_target: None,
+                    cursor_pos: None,
                     motion: GuiMotion::new(opts.initial_view, q0),
                     toast: String::new(),
                     theme_dirty: true,
@@ -344,6 +346,7 @@ impl GuiApp {
             paused: false,
             prefs,
             hovered_target: None,
+            cursor_pos: None,
             motion: GuiMotion::new(opts.initial_view, q0),
             toast: String::new(),
             theme_dirty: true,
@@ -544,6 +547,8 @@ impl GuiApp {
     }
 
     fn handle_hover(&mut self, x: i32, y: i32, hits: &[HitRect]) -> bool {
+        let prev_cursor = self.cursor_pos;
+        self.cursor_pos = Some((x, y));
         let next = hits
             .iter()
             .rev()
@@ -559,7 +564,7 @@ impl GuiApp {
             }
             return true;
         }
-        false
+        self.active_view == GuiView::Performance && prev_cursor != self.cursor_pos
     }
 
     fn handle_click(&mut self, x: i32, y: i32, hits: &[HitRect]) -> bool {
@@ -690,7 +695,6 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
     let mut last_frame = Instant::now();
     loop {
         let mut should_redraw = false;
-        let welcome_open = app.overlay.is_welcome();
         for ev in win.poll_events() {
             match ev {
                 GuiEvent::CloseRequested | GuiEvent::KeyChar('q') => return Ok(()),
@@ -714,51 +718,82 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                     app.toggle_locale();
                     should_redraw = true;
                 }
-                GuiEvent::KeyChar('1') if !welcome_open => {
+                GuiEvent::KeyChar('1') if !app.overlay.is_welcome() => {
                     app.select_view(GuiView::Processes);
                     should_redraw = true;
                 }
-                GuiEvent::KeyChar('2') if !welcome_open => {
+                GuiEvent::KeyChar('2') if !app.overlay.is_welcome() => {
                     app.select_view(GuiView::Performance);
                     should_redraw = true;
                 }
-                GuiEvent::KeyChar('3') if !welcome_open => {
+                GuiEvent::KeyChar('3') if !app.overlay.is_welcome() => {
                     app.select_view(GuiView::Activity);
                     should_redraw = true;
                 }
-                GuiEvent::KeyChar('4') if !welcome_open => {
+                GuiEvent::KeyChar('4') if !app.overlay.is_welcome() => {
                     app.select_view(GuiView::Diagnostics);
                     should_redraw = true;
                 }
-                GuiEvent::KeyChar('e') if !welcome_open => {
+                GuiEvent::KeyChar('e') if !app.overlay.is_welcome() => {
                     app.toggle_mode();
                     should_redraw = true;
                 }
-                GuiEvent::KeyChar('x') if !welcome_open => {
+                GuiEvent::KeyChar('x') if !app.overlay.is_welcome() => {
                     app.restore_all();
                     should_redraw = true;
                 }
-                GuiEvent::KeyChar(' ') if !welcome_open => {
+                GuiEvent::KeyChar(' ') if !app.overlay.is_welcome() => {
                     app.paused = !app.paused;
                     should_redraw = true;
                 }
-                GuiEvent::Up if !welcome_open => {
+                GuiEvent::Up if !app.overlay.is_welcome() => {
                     app.scroll_rows(-1);
                     should_redraw = true;
                 }
-                GuiEvent::Down if !welcome_open => {
+                GuiEvent::Down if !app.overlay.is_welcome() => {
                     app.scroll_rows(1);
                     should_redraw = true;
                 }
-                GuiEvent::Wheel { delta } if delta != 0 && !welcome_open => {
+                GuiEvent::Wheel { delta } if delta != 0 && !app.overlay.is_welcome() => {
                     app.scroll_rows(if delta > 0 { -2 } else { 2 });
                     should_redraw = true;
                 }
                 GuiEvent::Up | GuiEvent::Down | GuiEvent::Wheel { .. } => {}
+                GuiEvent::KeyChar('\n') => match app.overlay {
+                    GuiOverlay::Welcome(WelcomeStage::Intro) => {
+                        app.overlay = GuiOverlay::Welcome(WelcomeStage::Setup);
+                        app.motion.welcome_slide.set_target(1.0);
+                        should_redraw = true;
+                    }
+                    GuiOverlay::Welcome(WelcomeStage::Setup) => {
+                        mark_onboarding_complete();
+                        app.overlay = GuiOverlay::None;
+                        should_redraw = true;
+                    }
+                    GuiOverlay::None if app.active_view == GuiView::Processes => {
+                        if let Some(p) = app.sorted_processes().get(app.proc_scroll) {
+                            app.overlay = GuiOverlay::Inspector(p.identity.pid);
+                            should_redraw = true;
+                        }
+                    }
+                    GuiOverlay::Inspector(_) => {
+                        app.overlay = GuiOverlay::None;
+                        should_redraw = true;
+                    }
+                    _ => {}
+                },
                 GuiEvent::Hover { x, y } => {
                     if app.handle_hover(x, y, &hits) {
                         should_redraw = true;
                     }
+                    win.set_hand_cursor(app.hovered_target.is_some());
+                }
+                GuiEvent::HoverLeave => {
+                    if app.cursor_pos.take().is_some() || app.hovered_target.take().is_some() {
+                        app.motion.hover_blend.snap(0.0);
+                        should_redraw = true;
+                    }
+                    win.set_hand_cursor(false);
                 }
                 GuiEvent::Click { x, y } => {
                     if app.handle_click(x, y, &hits) {
@@ -800,6 +835,15 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
             let (w, h) = win.client_size();
             let (ops, next_hits) = app.build_frame(w, h);
             hits = next_hits;
+            if let Some((mx, my)) = app.cursor_pos {
+                let live_hover = hits
+                    .iter()
+                    .rev()
+                    .find(|r| r.contains(mx, my))
+                    .map(|r| r.target);
+                app.hovered_target = live_hover;
+                win.set_hand_cursor(live_hover.is_some());
+            }
             win.render_ops(&ops)?;
         }
 

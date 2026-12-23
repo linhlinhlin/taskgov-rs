@@ -1,8 +1,9 @@
-//! RAII Win32 GDI drawing execution, per-frame brush/pen caching, and 24-bit BMP snapshot export.
+//! RAII persistent 32-bit DIB backbuffer, hybrid SDF AA + ClearType GDI compositing,
+//! native `HICON` generation, and zero-copy 24-bit BMP snapshot export.
 //!
-//! Every GDI object created during a frame (`HBRUSH`, `HPEN`, `HBITMAP`, `HDC`) is wrapped in
-//! a deterministic `Drop` guard and restored via [`SelectedGdiObj`] before deletion so long-running
-//! 24/7 sessions maintain strictly `0` GDI object handle leaks.
+//! All Win32 handles (`HDC`, `HBITMAP`, `HFONT`, `HICON`) are managed by deterministic `Drop`
+//! guards so long-running 24/7 sessions maintain strictly `0` per-frame GDI handle allocations
+//! and zero kernel bitmap churn.
 
 use core::mem::{size_of, zeroed};
 use core::ptr;
@@ -10,30 +11,25 @@ use std::fs::File;
 use std::io::Write;
 use std::path::Path;
 
-use windows_sys::Win32::Foundation::{HWND, POINT, RECT};
+use windows_sys::Win32::Foundation::{HWND, RECT};
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleBitmap, CreateCompatibleDC, CreateFontW, CreatePen, DeleteDC, DeleteObject,
-    DrawTextW, Ellipse, FillRect, GetDC, GetDIBits, GetStockObject, LineTo, MoveToEx, Polyline,
-    ReleaseDC, RoundRect, SelectObject, SetBkMode, SetDCBrushColor, SetDCPenColor, SetTextColor,
-    BITMAPINFO, BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DC_BRUSH, DC_PEN,
-    DEFAULT_CHARSET, DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT,
-    DT_SINGLELINE, DT_VCENTER, HBITMAP, HBRUSH, HDC, HFONT, HGDIOBJ, HPEN, NULL_BRUSH, NULL_PEN,
-    OUT_DEFAULT_PRECIS, PS_SOLID, TRANSPARENT,
+    CreateBitmap, CreateCompatibleDC, CreateDIBSection, CreateFontW, DeleteDC, DeleteObject,
+    DrawTextW, GdiFlush, GetDC, ReleaseDC, SelectObject, SetBkMode, SetTextColor, BITMAPINFO,
+    BITMAPINFOHEADER, BI_RGB, CLEARTYPE_QUALITY, CLIP_DEFAULT_PRECIS, DEFAULT_CHARSET,
+    DIB_RGB_COLORS, DT_CENTER, DT_END_ELLIPSIS, DT_LEFT, DT_NOPREFIX, DT_RIGHT, DT_SINGLELINE,
+    DT_VCENTER, FF_MODERN, FF_SWISS, FIXED_PITCH, FW_BOLD, FW_NORMAL, FW_SEMIBOLD, HBITMAP, HDC,
+    HFONT, HGDIOBJ, OUT_DEFAULT_PRECIS, TRANSPARENT, VARIABLE_PITCH,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::{
+    CreateIconIndirect, DestroyIcon, HICON, ICONINFO,
 };
 
+use super::aa::Surface;
+use super::brand_vec::{
+    build_icon_and_mask, render_taskgov_brand_sprite, render_taskgov_icon_premul_bgra, BrandSprite,
+};
 use super::{DrawOp, FontTier};
 use crate::{SysError, SysResult};
-
-pub(super) struct OwnedPen(pub(super) HPEN);
-impl Drop for OwnedPen {
-    fn drop(&mut self) {
-        if !self.0.is_null() {
-            unsafe {
-                let _ = DeleteObject(self.0 as HGDIOBJ);
-            }
-        }
-    }
-}
 
 pub(super) struct OwnedFont(pub(super) HFONT);
 impl Drop for OwnedFont {
@@ -63,6 +59,17 @@ impl Drop for OwnedMemDc {
         if !self.0.is_null() {
             unsafe {
                 let _ = DeleteDC(self.0);
+            }
+        }
+    }
+}
+
+pub(super) struct OwnedIcon(pub(super) HICON);
+impl Drop for OwnedIcon {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe {
+                let _ = DestroyIcon(self.0);
             }
         }
     }
@@ -98,7 +105,164 @@ impl Drop for SelectedGdiObj {
     }
 }
 
+/// Persistent top-down 32-bit `BGRA` `CreateDIBSection` backbuffer reused across frames so
+/// `wtm gui` performs ZERO per-frame kernel bitmap allocations/frees.
+pub(super) struct PersistentBackBuffer {
+    pub(super) mem_dc: OwnedMemDc,
+    dib: OwnedBitmap,
+    prev_bmp: HGDIOBJ,
+    bits: *mut u32,
+    pub(super) width: i32,
+    pub(super) height: i32,
+}
+
+impl PersistentBackBuffer {
+    pub(super) fn create(ref_dc: HDC, width: i32, height: i32) -> SysResult<Self> {
+        let w = width.max(1);
+        let h = height.max(1);
+        let raw_dc = unsafe { CreateCompatibleDC(ref_dc) };
+        if raw_dc.is_null() {
+            return Err(SysError::InvalidHandle {
+                api: "CreateCompatibleDC(BackBuffer)",
+            });
+        }
+        let mem_dc = OwnedMemDc(raw_dc);
+        let (dib, bits) = create_top_down_dib(mem_dc.0, w, h)?;
+        let prev_bmp = unsafe { SelectObject(mem_dc.0, dib.0 as HGDIOBJ) };
+        let hgdi_error = (-1isize) as HGDIOBJ;
+        if prev_bmp.is_null() || prev_bmp == hgdi_error {
+            return Err(SysError::InvalidHandle {
+                api: "SelectObject(BackBuffer::create)",
+            });
+        }
+        Ok(Self {
+            mem_dc,
+            dib,
+            prev_bmp,
+            bits,
+            width: w,
+            height: h,
+        })
+    }
+
+    pub(super) fn ensure_size(&mut self, width: i32, height: i32) -> SysResult<()> {
+        let w = width.max(1);
+        let h = height.max(1);
+        if self.width == w && self.height == h {
+            return Ok(());
+        }
+        unsafe {
+            let _ = GdiFlush();
+        }
+        let (new_dib, new_bits) = create_top_down_dib(self.mem_dc.0, w, h)?;
+        let prev = unsafe { SelectObject(self.mem_dc.0, new_dib.0 as HGDIOBJ) };
+        let hgdi_error = (-1isize) as HGDIOBJ;
+        if prev.is_null() || prev == hgdi_error {
+            return Err(SysError::InvalidHandle {
+                api: "SelectObject(BackBuffer::ensure_size)",
+            });
+        }
+        // `self.dib` is now deselected and drops cleanly right here.
+        self.dib = new_dib;
+        self.bits = new_bits;
+        self.width = w;
+        self.height = h;
+        Ok(())
+    }
+
+    /// Returns a mutable slice over all `width * height` top-down `BGRA` pixels.
+    #[inline]
+    pub(super) fn pixels_mut(&mut self) -> &mut [u32] {
+        let len = (self.width.max(0) as usize).saturating_mul(self.height.max(0) as usize);
+        unsafe { core::slice::from_raw_parts_mut(self.bits, len) }
+    }
+
+    /// Returns an immutable slice over all `width * height` top-down `BGRA` pixels.
+    #[inline]
+    pub(super) fn pixels(&self) -> &[u32] {
+        let len = (self.width.max(0) as usize).saturating_mul(self.height.max(0) as usize);
+        unsafe { core::slice::from_raw_parts(self.bits, len) }
+    }
+}
+
+impl Drop for PersistentBackBuffer {
+    fn drop(&mut self) {
+        let hgdi_error = (-1isize) as HGDIOBJ;
+        if !self.mem_dc.0.is_null() && !self.prev_bmp.is_null() && self.prev_bmp != hgdi_error {
+            unsafe {
+                let _ = SelectObject(self.mem_dc.0, self.prev_bmp);
+            }
+            self.prev_bmp = ptr::null_mut();
+        }
+        // Rust drops fields in declaration order (`mem_dc`, then `dib`); deselecting `dib`
+        // above guarantees `DeleteObject(dib)` succeeds cleanly even after `DeleteDC(mem_dc)`.
+    }
+}
+
+fn create_top_down_dib(hdc: HDC, width: i32, height: i32) -> SysResult<(OwnedBitmap, *mut u32)> {
+    let mut bmi: BITMAPINFO = unsafe { zeroed() };
+    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height; // negative => top-down DIB matching Surface row order
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    let mut bits_ptr: *mut core::ffi::c_void = ptr::null_mut();
+    let raw_bmp =
+        unsafe { CreateDIBSection(hdc, &bmi, DIB_RGB_COLORS, &mut bits_ptr, ptr::null_mut(), 0) };
+    if raw_bmp.is_null() || bits_ptr.is_null() {
+        if !raw_bmp.is_null() {
+            unsafe {
+                let _ = DeleteObject(raw_bmp as HGDIOBJ);
+            }
+        }
+        return Err(SysError::InvalidHandle {
+            api: "CreateDIBSection(BackBuffer)",
+        });
+    }
+    Ok((OwnedBitmap(raw_bmp), bits_ptr.cast::<u32>()))
+}
+
+/// Builds a crisp 32-bit premultiplied-alpha Win32 `HICON` from The Wiii Lab × TaskGov emblem.
+pub(super) fn create_taskgov_hicon(size: u32) -> Option<OwnedIcon> {
+    let sz = size.clamp(16, 64) as i32;
+    let pixels = render_taskgov_icon_premul_bgra(sz as u32);
+    let screen_dc = unsafe { GetDC(ptr::null_mut()) };
+    if screen_dc.is_null() {
+        return None;
+    }
+    let _win_dc = WindowDc {
+        hwnd: ptr::null_mut(),
+        hdc: screen_dc,
+    };
+    let (color_bmp, bits) = create_top_down_dib(screen_dc, sz, sz).ok()?;
+    unsafe {
+        ptr::copy_nonoverlapping(pixels.as_ptr(), bits, pixels.len());
+    }
+    let mask_bits = build_icon_and_mask(&pixels, sz as u32);
+    let mask_raw = unsafe { CreateBitmap(sz, sz, 1, 1, mask_bits.as_ptr().cast()) };
+    if mask_raw.is_null() {
+        return None;
+    }
+    let mask_bmp = OwnedBitmap(mask_raw);
+    let info = ICONINFO {
+        fIcon: 1,
+        xHotspot: 0,
+        yHotspot: 0,
+        hbmMask: mask_bmp.0,
+        hbmColor: color_bmp.0,
+    };
+    let icon = unsafe { CreateIconIndirect(&info) };
+    if icon.is_null() {
+        None
+    } else {
+        Some(OwnedIcon(icon))
+    }
+}
+
 pub(super) struct FontSet {
+    pub(super) dpi: u32,
     pub(super) ui_small: OwnedFont,
     pub(super) ui_small_bold: OwnedFont,
     pub(super) ui_body: OwnedFont,
@@ -110,7 +274,77 @@ pub(super) struct FontSet {
     pub(super) mono_title: OwnedFont,
 }
 
+fn scale_px(v: i32, dpi: u32) -> i32 {
+    let sign = if v < 0 { -1 } else { 1 };
+    sign * ((v.abs() * dpi as i32 + 48) / 96).max(1)
+}
+
 impl FontSet {
+    /// Creates a DPI-scaled font hierarchy using Windows 11 optical `Segoe UI Variable` &
+    /// `Cascadia Mono` (Win32 cleanly falls back to `Segoe UI` / `Consolas` on older systems).
+    pub(super) fn create_for_dpi(dpi: u32) -> Self {
+        let d = dpi.max(96);
+        let ui_pitch = (VARIABLE_PITCH as u32) | (FF_SWISS as u32);
+        let mono_pitch = (FIXED_PITCH as u32) | (FF_MODERN as u32);
+        Self {
+            dpi: d,
+            ui_small: create_gdi_font(
+                scale_px(-12, d),
+                FW_NORMAL as i32,
+                ui_pitch,
+                "Segoe UI Variable Small",
+            ),
+            ui_small_bold: create_gdi_font(
+                scale_px(-12, d),
+                FW_SEMIBOLD as i32,
+                ui_pitch,
+                "Segoe UI Variable Small",
+            ),
+            ui_body: create_gdi_font(
+                scale_px(-14, d),
+                FW_NORMAL as i32,
+                ui_pitch,
+                "Segoe UI Variable Text",
+            ),
+            ui_bold: create_gdi_font(
+                scale_px(-14, d),
+                FW_SEMIBOLD as i32,
+                ui_pitch,
+                "Segoe UI Variable Text",
+            ),
+            ui_title: create_gdi_font(
+                scale_px(-19, d),
+                FW_SEMIBOLD as i32,
+                ui_pitch,
+                "Segoe UI Variable Display",
+            ),
+            ui_hero: create_gdi_font(
+                scale_px(-26, d),
+                FW_BOLD as i32,
+                ui_pitch,
+                "Segoe UI Variable Display",
+            ),
+            mono_small: create_gdi_font(
+                scale_px(-12, d),
+                FW_NORMAL as i32,
+                mono_pitch,
+                "Cascadia Mono",
+            ),
+            mono_body: create_gdi_font(
+                scale_px(-13, d),
+                FW_NORMAL as i32,
+                mono_pitch,
+                "Cascadia Mono",
+            ),
+            mono_title: create_gdi_font(
+                scale_px(-20, d),
+                FW_BOLD as i32,
+                mono_pitch,
+                "Cascadia Mono",
+            ),
+        }
+    }
+
     pub(super) fn select(&self, size: FontTier, bold: bool, mono: bool) -> HFONT {
         if mono {
             match size {
@@ -145,36 +379,17 @@ impl FontSet {
     }
 }
 
-/// Realizes every font in `fonts` onto a tiny temporary 128x32 offscreen DC once during window
-/// initialization so Windows GDI font/rasterizer caches reach steady state before tick 0.
-pub(super) fn prewarm_font_set(hwnd: HWND, fonts: &FontSet) {
-    let raw_dc = unsafe { GetDC(hwnd) };
-    if raw_dc.is_null() {
-        return;
-    }
-    let win_dc = WindowDc { hwnd, hdc: raw_dc };
-    let raw_mem = unsafe { CreateCompatibleDC(win_dc.hdc) };
-    if raw_mem.is_null() {
-        return;
-    }
-    let mem_dc = OwnedMemDc(raw_mem);
-    let raw_bmp = unsafe { CreateCompatibleBitmap(win_dc.hdc, 128, 32) };
-    if raw_bmp.is_null() {
-        return;
-    }
-    let bmp = OwnedBitmap(raw_bmp);
-    let _bmp_sel = SelectedGdiObj {
-        hdc: mem_dc.0,
-        prev: unsafe { SelectObject(mem_dc.0, bmp.0 as HGDIOBJ) },
-    };
-    let sample: Vec<u16> = "TaskGov 0123.4% > — Active High load"
+/// Realizes every font in `fonts` onto the persistent DIB once so Windows ClearType font caches
+/// reach steady state before tick 0 (`0` mid-soak GDI delta).
+pub(super) fn prewarm_font_set(bb: &PersistentBackBuffer, fonts: &FontSet) {
+    let sample: Vec<u16> = "TaskGov Tiến trình Hiệu năng 0123.4% > — Đang dùng"
         .encode_utf16()
         .collect();
     for font in fonts.all_raw() {
         if !font.is_null() {
             let _f_sel = SelectedGdiObj {
-                hdc: mem_dc.0,
-                prev: unsafe { SelectObject(mem_dc.0, font as HGDIOBJ) },
+                hdc: bb.mem_dc.0,
+                prev: unsafe { SelectObject(bb.mem_dc.0, font as HGDIOBJ) },
             };
             let mut rc = RECT {
                 left: 0,
@@ -184,7 +399,7 @@ pub(super) fn prewarm_font_set(hwnd: HWND, fonts: &FontSet) {
             };
             unsafe {
                 let _ = DrawTextW(
-                    mem_dc.0,
+                    bb.mem_dc.0,
                     sample.as_ptr(),
                     sample.len() as i32,
                     &mut rc,
@@ -192,6 +407,9 @@ pub(super) fn prewarm_font_set(hwnd: HWND, fonts: &FontSet) {
                 );
             }
         }
+    }
+    unsafe {
+        let _ = GdiFlush();
     }
 }
 
@@ -223,211 +441,55 @@ pub(super) fn create_gdi_font(
     OwnedFont(raw)
 }
 
-pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
-    unsafe {
-        SetBkMode(hdc, TRANSPARENT as i32);
+/// Tiny FIFO sprite cache for rasterized Wiii Lab × TaskGov emblems (`<= 6` slots).
+#[derive(Default)]
+pub(super) struct BrandCache {
+    entries: Vec<BrandSprite>,
+}
+
+impl BrandCache {
+    pub(super) fn get_or_render(&mut self, size: u32, is_dark: bool, armed: bool) -> &BrandSprite {
+        if let Some(pos) = self
+            .entries
+            .iter()
+            .position(|e| e.size == size && e.is_dark == is_dark && e.armed == armed)
+        {
+            return &self.entries[pos];
+        }
+        if self.entries.len() >= 6 {
+            self.entries.remove(0);
+        }
+        self.entries
+            .push(render_taskgov_brand_sprite(size, is_dark, armed, false));
+        // Just pushed, guaranteed non-empty.
+        &self.entries[self.entries.len() - 1]
     }
-    // Use Win32 stock `DC_BRUSH` / `DC_PEN` so solid fills & 1px strokes execute with ZERO
-    // per-frame GDI handle allocations and zero `gdi32full` lookaside-cache growth.
-    let dc_brush = unsafe { GetStockObject(DC_BRUSH) };
-    let dc_pen = unsafe { GetStockObject(DC_PEN) };
-    let null_brush = unsafe { GetStockObject(NULL_BRUSH) };
-    let null_pen = unsafe { GetStockObject(NULL_PEN) };
+}
+
+/// Executes `ops` in exact z-order onto the persistent DIB using gamma-correct analytical SDF
+/// anti-aliasing for vector geometry and Windows ClearType for typography, synchronizing with
+/// `GdiFlush()` only on GDI -> CPU transitions.
+pub(super) fn paint_draw_ops_hybrid(
+    bb: &mut PersistentBackBuffer,
+    fonts: &FontSet,
+    brands: &mut BrandCache,
+    dpi: u32,
+    ops: &[DrawOp],
+) {
+    let sc = dpi.max(96) as f32 / 96.0;
+    let si = |v: i32| -> i32 { (v as f32 * sc).round() as i32 };
+    let sf = |v: f32| -> f32 { v * sc };
+
+    unsafe {
+        SetBkMode(bb.mem_dc.0, TRANSPARENT as i32);
+    }
+
+    let mut gdi_dirty = false;
+    let mut pt_scratch: Vec<(f32, f32)> = Vec::with_capacity(64);
+    let mut wide_scratch: Vec<u16> = Vec::with_capacity(128);
 
     for op in ops {
         match op {
-            DrawOp::FillRect { x, y, w, h, color } => {
-                if !dc_brush.is_null() {
-                    let rc = RECT {
-                        left: *x,
-                        top: *y,
-                        right: x.saturating_add(*w),
-                        bottom: y.saturating_add(*h),
-                    };
-                    unsafe {
-                        SetDCBrushColor(hdc, color.to_colorref());
-                        let _ = FillRect(hdc, &rc, dc_brush as HBRUSH);
-                    }
-                }
-            }
-            DrawOp::StrokeRect { x, y, w, h, color } => {
-                if !dc_pen.is_null() {
-                    let _pen_sel = SelectedGdiObj {
-                        hdc,
-                        prev: unsafe { SelectObject(hdc, dc_pen) },
-                    };
-                    let r = x.saturating_add(*w).saturating_sub(1);
-                    let b = y.saturating_add(*h).saturating_sub(1);
-                    let pts = [
-                        POINT { x: *x, y: *y },
-                        POINT { x: r, y: *y },
-                        POINT { x: r, y: b },
-                        POINT { x: *x, y: b },
-                        POINT { x: *x, y: *y },
-                    ];
-                    unsafe {
-                        SetDCPenColor(hdc, color.to_colorref());
-                        let _ = Polyline(hdc, pts.as_ptr(), pts.len() as i32);
-                    }
-                }
-            }
-            DrawOp::RoundRect {
-                x,
-                y,
-                w,
-                h,
-                radius,
-                fill,
-                stroke,
-            } => {
-                let br_obj = match fill {
-                    Some(c) => {
-                        unsafe { SetDCBrushColor(hdc, c.to_colorref()) };
-                        dc_brush
-                    }
-                    None => null_brush,
-                };
-                let pen_obj = match stroke {
-                    Some(c) => {
-                        unsafe { SetDCPenColor(hdc, c.to_colorref()) };
-                        dc_pen
-                    }
-                    None => null_pen,
-                };
-                if !br_obj.is_null() && !pen_obj.is_null() {
-                    let _br_sel = SelectedGdiObj {
-                        hdc,
-                        prev: unsafe { SelectObject(hdc, br_obj) },
-                    };
-                    let _pen_sel = SelectedGdiObj {
-                        hdc,
-                        prev: unsafe { SelectObject(hdc, pen_obj) },
-                    };
-                    let diam = (*radius).max(0).saturating_mul(2);
-                    unsafe {
-                        let _ = RoundRect(
-                            hdc,
-                            *x,
-                            *y,
-                            x.saturating_add(*w),
-                            y.saturating_add(*h),
-                            diam,
-                            diam,
-                        );
-                    }
-                }
-            }
-            DrawOp::Circle {
-                cx,
-                cy,
-                r,
-                fill,
-                stroke,
-            } => {
-                let rad = (*r).max(1);
-                if rad == 1 && stroke.is_none() {
-                    if let Some(c) = fill {
-                        if !dc_brush.is_null() {
-                            let rc = RECT {
-                                left: *cx,
-                                top: *cy,
-                                right: cx.saturating_add(2),
-                                bottom: cy.saturating_add(2),
-                            };
-                            unsafe {
-                                SetDCBrushColor(hdc, c.to_colorref());
-                                let _ = FillRect(hdc, &rc, dc_brush as HBRUSH);
-                            }
-                        }
-                    }
-                    continue;
-                }
-                let br_obj = match fill {
-                    Some(c) => {
-                        unsafe { SetDCBrushColor(hdc, c.to_colorref()) };
-                        dc_brush
-                    }
-                    None => null_brush,
-                };
-                let pen_obj = match stroke {
-                    Some(c) => {
-                        unsafe { SetDCPenColor(hdc, c.to_colorref()) };
-                        dc_pen
-                    }
-                    None => null_pen,
-                };
-                if !br_obj.is_null() && !pen_obj.is_null() {
-                    let _br_sel = SelectedGdiObj {
-                        hdc,
-                        prev: unsafe { SelectObject(hdc, br_obj) },
-                    };
-                    let _pen_sel = SelectedGdiObj {
-                        hdc,
-                        prev: unsafe { SelectObject(hdc, pen_obj) },
-                    };
-                    let pad = if stroke.is_some() { 0 } else { 1 };
-                    unsafe {
-                        let _ = Ellipse(
-                            hdc,
-                            cx.saturating_sub(rad),
-                            cy.saturating_sub(rad),
-                            cx.saturating_add(rad).saturating_add(pad),
-                            cy.saturating_add(rad).saturating_add(pad),
-                        );
-                    }
-                }
-            }
-            DrawOp::Line {
-                x1,
-                y1,
-                x2,
-                y2,
-                color,
-            } => {
-                if !dc_pen.is_null() {
-                    let _pen_sel = SelectedGdiObj {
-                        hdc,
-                        prev: unsafe { SelectObject(hdc, dc_pen) },
-                    };
-                    unsafe {
-                        SetDCPenColor(hdc, color.to_colorref());
-                        let _ = MoveToEx(hdc, *x1, *y1, ptr::null_mut());
-                        let _ = LineTo(hdc, *x2, *y2);
-                    }
-                }
-            }
-            DrawOp::Polyline {
-                points,
-                color,
-                width,
-            } => {
-                if points.len() >= 2 {
-                    let w = (*width).max(1);
-                    let pts: Vec<POINT> = points.iter().map(|&(x, y)| POINT { x, y }).collect();
-                    if w == 1 && !dc_pen.is_null() {
-                        let _pen_sel = SelectedGdiObj {
-                            hdc,
-                            prev: unsafe { SelectObject(hdc, dc_pen) },
-                        };
-                        unsafe {
-                            SetDCPenColor(hdc, color.to_colorref());
-                            let _ = Polyline(hdc, pts.as_ptr(), pts.len() as i32);
-                        }
-                    } else {
-                        let owned =
-                            OwnedPen(unsafe { CreatePen(PS_SOLID, w, color.to_colorref()) });
-                        if !owned.0.is_null() {
-                            let _pen_sel = SelectedGdiObj {
-                                hdc,
-                                prev: unsafe { SelectObject(hdc, owned.0 as HGDIOBJ) },
-                            };
-                            unsafe {
-                                let _ = Polyline(hdc, pts.as_ptr(), pts.len() as i32);
-                            }
-                        }
-                    }
-                }
-            }
             DrawOp::Text {
                 x,
                 y,
@@ -444,19 +506,22 @@ pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
                 let font = fonts.select(*size, *bold, *mono);
                 let _font_sel = if !font.is_null() {
                     Some(SelectedGdiObj {
-                        hdc,
-                        prev: unsafe { SelectObject(hdc, font as HGDIOBJ) },
+                        hdc: bb.mem_dc.0,
+                        prev: unsafe { SelectObject(bb.mem_dc.0, font as HGDIOBJ) },
                     })
                 } else {
                     None
                 };
+                let sx = si(*x);
+                let sy = si(*y);
                 let mut rc = RECT {
-                    left: *x,
-                    top: *y,
-                    right: x.saturating_add(*w),
-                    bottom: y.saturating_add(*h),
+                    left: sx,
+                    top: sy,
+                    right: sx.saturating_add(si(*w)),
+                    bottom: sy.saturating_add(si(*h)),
                 };
-                let wide: Vec<u16> = text.encode_utf16().collect();
+                wide_scratch.clear();
+                wide_scratch.extend(text.encode_utf16());
                 let align = if *align_center {
                     DT_CENTER
                 } else if *align_right {
@@ -465,30 +530,171 @@ pub(super) fn paint_draw_ops(hdc: HDC, fonts: &FontSet, ops: &[DrawOp]) {
                     DT_LEFT
                 };
                 unsafe {
-                    SetTextColor(hdc, color.to_colorref());
+                    SetTextColor(bb.mem_dc.0, color.to_colorref());
                     let _ = DrawTextW(
-                        hdc,
-                        wide.as_ptr(),
-                        wide.len() as i32,
+                        bb.mem_dc.0,
+                        wide_scratch.as_ptr(),
+                        wide_scratch.len() as i32,
                         &mut rc,
                         align | DT_VCENTER | DT_SINGLELINE | DT_END_ELLIPSIS | DT_NOPREFIX,
                     );
                 }
+                gdi_dirty = true;
             }
+            _ => {
+                if gdi_dirty {
+                    unsafe {
+                        let _ = GdiFlush();
+                    }
+                    gdi_dirty = false;
+                }
+                let bw = bb.width;
+                let bh = bb.height;
+                let mut surf = Surface::new(bb.pixels_mut(), bw, bh);
+                match op {
+                    DrawOp::FillRect { x, y, w, h, color } => {
+                        surf.fill_rect(si(*x), si(*y), si(*w), si(*h), *color);
+                    }
+                    DrawOp::StrokeRect { x, y, w, h, color } => {
+                        surf.stroke_rect(si(*x), si(*y), si(*w), si(*h), *color);
+                    }
+                    DrawOp::RoundRect {
+                        x,
+                        y,
+                        w,
+                        h,
+                        radius,
+                        fill,
+                        stroke,
+                    } => {
+                        surf.aa_round_rect(
+                            sf(*x as f32),
+                            sf(*y as f32),
+                            sf(*w as f32),
+                            sf(*h as f32),
+                            sf(*radius as f32),
+                            *fill,
+                            *stroke,
+                            sc.max(1.0),
+                        );
+                    }
+                    DrawOp::Circle {
+                        cx,
+                        cy,
+                        r,
+                        fill,
+                        stroke,
+                    } => {
+                        surf.aa_circle(
+                            sf(*cx as f32 + 0.5),
+                            sf(*cy as f32 + 0.5),
+                            sf((*r).max(1) as f32),
+                            *fill,
+                            *stroke,
+                            sc.max(1.0),
+                        );
+                    }
+                    DrawOp::CircleAa {
+                        cx,
+                        cy,
+                        r,
+                        fill,
+                        stroke,
+                        stroke_w,
+                    } => {
+                        surf.aa_circle(sf(*cx), sf(*cy), sf(*r), *fill, *stroke, sf(*stroke_w));
+                    }
+                    DrawOp::Line {
+                        x1,
+                        y1,
+                        x2,
+                        y2,
+                        color,
+                    } => {
+                        surf.aa_line(
+                            sf(*x1 as f32 + 0.5),
+                            sf(*y1 as f32 + 0.5),
+                            sf(*x2 as f32 + 0.5),
+                            sf(*y2 as f32 + 0.5),
+                            sc.max(1.0),
+                            *color,
+                        );
+                    }
+                    DrawOp::Polyline {
+                        points,
+                        color,
+                        width,
+                    } => {
+                        pt_scratch.clear();
+                        pt_scratch.extend(
+                            points
+                                .iter()
+                                .map(|&(px, py)| (sf(px as f32 + 0.5), sf(py as f32 + 0.5))),
+                        );
+                        surf.aa_polyline(&pt_scratch, sf((*width).max(1) as f32), *color);
+                    }
+                    DrawOp::PolylineAa {
+                        points,
+                        color,
+                        width,
+                    } => {
+                        pt_scratch.clear();
+                        pt_scratch.extend(points.iter().map(|&(px, py)| (sf(px), sf(py))));
+                        surf.aa_polyline(&pt_scratch, sf(*width), *color);
+                    }
+                    DrawOp::AreaFill {
+                        points,
+                        baseline_y,
+                        color,
+                        top_alpha,
+                    } => {
+                        pt_scratch.clear();
+                        pt_scratch.extend(
+                            points
+                                .iter()
+                                .map(|&(px, py)| (sf(px as f32 + 0.5), sf(py as f32 + 0.5))),
+                        );
+                        surf.aa_area_fill(
+                            &pt_scratch,
+                            sf(*baseline_y as f32),
+                            *color,
+                            *top_alpha as f32 / 255.0,
+                        );
+                    }
+                    DrawOp::BrandMark {
+                        x,
+                        y,
+                        size,
+                        is_dark,
+                        armed,
+                    } => {
+                        let phys_sz = si(*size).clamp(12, 256) as u32;
+                        let sprite = brands.get_or_render(phys_sz, *is_dark, *armed);
+                        surf.blit_rgba_sprite(si(*x), si(*y), sprite);
+                    }
+                    DrawOp::Text { .. } => {}
+                }
+            }
+        }
+    }
+    if gdi_dirty {
+        unsafe {
+            let _ = GdiFlush();
         }
     }
 }
 
-/// Captures an already-rendered compatible `HBITMAP` into an uncompressed 24-bit Windows BMP file.
-pub(super) fn write_dib_bmp(
-    hdc: HDC,
-    hbmp: HBITMAP,
-    width: i32,
-    height: i32,
+/// Packs the persistent top-down 32-bit `BGRA` DIB directly into an uncompressed 24-bit BMP file
+/// with zero `GetDIBits` syscall overhead.
+pub(super) fn write_dib_bmp_from_backbuffer(
+    bb: &PersistentBackBuffer,
     path: &Path,
 ) -> SysResult<()> {
-    let w = width.max(1) as usize;
-    let h = height.max(1) as usize;
+    unsafe {
+        let _ = GdiFlush();
+    }
+    let w = bb.width.max(1) as usize;
+    let h = bb.height.max(1) as usize;
     let row_bytes = w.checked_mul(3).ok_or(SysError::InvalidHandle {
         api: "write_dib_bmp(width_overflow)",
     })?;
@@ -510,31 +716,19 @@ pub(super) fn write_dib_bmp(
             api: "write_dib_bmp(file_size_overflow)",
         })?;
 
-    let mut bmi: BITMAPINFO = unsafe { zeroed() };
-    bmi.bmiHeader.biSize = size_of::<BITMAPINFOHEADER>() as u32;
-    bmi.bmiHeader.biWidth = w as i32;
-    bmi.bmiHeader.biHeight = h as i32; // bottom-up standard BMP
-    bmi.bmiHeader.biPlanes = 1;
-    bmi.bmiHeader.biBitCount = 24;
-    bmi.bmiHeader.biCompression = BI_RGB;
-    bmi.bmiHeader.biSizeImage = pixel_bytes_u32;
-
-    let mut pixels = vec![0u8; pixel_bytes];
-    let lines = unsafe {
-        GetDIBits(
-            hdc,
-            hbmp,
-            0,
-            h as u32,
-            pixels.as_mut_ptr() as *mut _,
-            &mut bmi,
-            DIB_RGB_COLORS,
-        )
-    };
-    if lines != h as i32 {
-        return Err(SysError::InvalidHandle {
-            api: "GetDIBits(NativeWindow)",
-        });
+    let src = bb.pixels();
+    let mut out = vec![0u8; pixel_bytes];
+    for y in 0..h {
+        // Flip top-down DIB to standard bottom-up 24-bit BMP row order.
+        let src_row = (h - 1 - y) * w;
+        let dst_row = y * row_stride;
+        for x in 0..w {
+            let p = src[src_row + x];
+            let di = dst_row + x * 3;
+            out[di] = (p & 0xFF) as u8;
+            out[di + 1] = ((p >> 8) & 0xFF) as u8;
+            out[di + 2] = ((p >> 16) & 0xFF) as u8;
+        }
     }
 
     let mut header = [0u8; 54];
@@ -552,7 +746,7 @@ pub(super) fn write_dib_bmp(
         api: "File::create(bmp_screenshot)",
     })?;
     f.write_all(&header)
-        .and_then(|()| f.write_all(&pixels))
+        .and_then(|()| f.write_all(&out))
         .map_err(|_| SysError::InvalidHandle {
             api: "File::write_all(bmp_screenshot)",
         })?;

@@ -97,6 +97,7 @@ const fn argb(a: u8, r: u8, g: u8, b: u8) -> u32 {
 /// Curated OKLCH Light & Dark palette for `TaskGovSetup.exe` matching `wtm gui` & `wtm web`.
 #[derive(Clone, Copy)]
 pub struct SetupTheme {
+    pub is_light: bool,
     pub bg: u32,
     pub border: u32,
     pub track: u32,
@@ -106,10 +107,7 @@ pub struct SetupTheme {
     pub title_text: u32,
     pub sub_text: u32,
     pub err_sub_text: u32,
-    pub logo_tl: u32,
-    pub logo_tr: u32,
-    pub logo_bl: u32,
-    pub logo_br: u32,
+    pub caption_text: u32,
     pub ctrl_hover: u32,
     pub close_hover: u32,
     pub ctrl_ink: u32,
@@ -120,19 +118,17 @@ impl SetupTheme {
     pub const fn for_light(is_light: bool) -> Self {
         if is_light {
             Self {
+                is_light: true,
                 bg: rgb(253, 252, 250),
                 border: argb(255, 217, 213, 206),
                 track: argb(255, 228, 224, 217),
                 fill: argb(255, 26, 27, 33),
-                signal: argb(255, 198, 46, 33),
+                signal: argb(255, 214, 66, 39),
                 signal_text: rgb(198, 46, 33),
                 title_text: rgb(22, 23, 28),
                 sub_text: rgb(95, 97, 108),
                 err_sub_text: rgb(164, 48, 38),
-                logo_tl: argb(255, 22, 23, 28),
-                logo_tr: argb(255, 198, 46, 33),
-                logo_bl: argb(255, 72, 74, 86),
-                logo_br: argb(255, 174, 169, 160),
+                caption_text: rgb(106, 104, 100),
                 ctrl_hover: argb(255, 234, 230, 224),
                 close_hover: argb(255, 198, 46, 33),
                 ctrl_ink: argb(255, 95, 97, 108),
@@ -140,19 +136,17 @@ impl SetupTheme {
             }
         } else {
             Self {
+                is_light: false,
                 bg: rgb(19, 20, 25),
                 border: argb(255, 44, 46, 56),
                 track: argb(255, 44, 46, 56),
                 fill: argb(255, 241, 240, 237),
-                signal: argb(255, 240, 91, 79),
-                signal_text: rgb(240, 91, 79),
+                signal: argb(255, 232, 91, 63),
+                signal_text: rgb(232, 91, 63),
                 title_text: rgb(241, 240, 237),
                 sub_text: rgb(146, 148, 162),
                 err_sub_text: rgb(238, 136, 126),
-                logo_tl: argb(255, 241, 240, 237),
-                logo_tr: argb(255, 240, 91, 79),
-                logo_bl: argb(255, 181, 183, 194),
-                logo_br: argb(255, 69, 71, 84),
+                caption_text: rgb(134, 136, 150),
                 ctrl_hover: argb(255, 36, 38, 47),
                 close_hover: argb(255, 180, 44, 34),
                 ctrl_ink: argb(255, 181, 183, 194),
@@ -188,5 +182,45 @@ mod tests {
             strings(SetupLocale::Vi).installing_title,
             strings(SetupLocale::En).installing_title
         );
+    }
+
+    fn rel_lum(colorref: u32) -> f64 {
+        let ch = |v: u8| {
+            let s = v as f64 / 255.0;
+            if s <= 0.03928 {
+                s / 12.92
+            } else {
+                ((s + 0.055) / 1.055).powf(2.4)
+            }
+        };
+        let r = (colorref & 0xFF) as u8;
+        let g = ((colorref >> 8) & 0xFF) as u8;
+        let b = ((colorref >> 16) & 0xFF) as u8;
+        0.2126 * ch(r) + 0.7152 * ch(g) + 0.0722 * ch(b)
+    }
+
+    fn contrast(fg: u32, bg: u32) -> f64 {
+        let (l1, l2) = (rel_lum(fg), rel_lum(bg));
+        (l1.max(l2) + 0.05) / (l1.min(l2) + 0.05)
+    }
+
+    #[test]
+    fn setup_themes_pass_wcag_aa_on_all_text_pairs() {
+        for is_light in [false, true] {
+            let th = SetupTheme::for_light(is_light);
+            for (name, fg) in [
+                ("title_text", th.title_text),
+                ("sub_text", th.sub_text),
+                ("caption_text", th.caption_text),
+                ("signal_text", th.signal_text),
+                ("err_sub_text", th.err_sub_text),
+            ] {
+                let ratio = contrast(fg, th.bg);
+                assert!(
+                    ratio >= 4.5,
+                    "SetupTheme(is_light={is_light}) `{name}` contrast {ratio:.2}:1 < 4.5:1"
+                );
+            }
+        }
     }
 }

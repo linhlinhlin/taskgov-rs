@@ -15,7 +15,8 @@
   } catch (_) {}
 })();
 </script>
-<title>TaskGov</title>
+<title>TaskGov — The Wiii Lab</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Crect x='8' y='8' width='240' height='240' rx='54' fill='%2317181C'/%3E%3Cg transform='translate(26 58) scale(0.68)'%3E%3Cpath fill='%23666363' d='M28 148C20 104 43 70 82 57c38-13 91-10 125 16 28 22 37 60 25 94-14 42-53 62-105 61-54-1-91-30-99-80Z'/%3E%3Cpath fill='%23F5F0E6' d='M61 133c-7-22-6-53 1-77 5-18 18-25 34-15 21-11 49-14 76-8 10-18 28-18 37 1 10 21 12 52 4 78-8 26-36 42-72 43-36 1-70-7-80-22Z'/%3E%3Cpath fill='%23858080' d='M31 136c31 23 72 38 117 41 33 2 61-7 84-29 3 24-7 47-29 62-23 16-59 22-100 16-43-6-71-31-77-63-2-10 0-19 5-27Z'/%3E%3Cellipse cx='111' cy='103' rx='10' ry='15' fill='%232A2928'/%3E%3Cellipse cx='157' cy='100' rx='10' ry='15' fill='%232A2928'/%3E%3C/g%3E%3Cpath d='M139.6 50.2 A100 100 0 0 1 215.4 150.9' fill='none' stroke='%23E85B3F' stroke-width='10' stroke-linecap='round'/%3E%3Ccircle cx='194.3' cy='85.8' r='14' fill='%23E85B3F'/%3E%3C/svg%3E">
 <style>
 :root {
   color-scheme: light dark;
@@ -50,6 +51,12 @@
   --ok: light-dark(oklch(0.455 0.125 158), oklch(0.745 0.138 158));
   --ok-bg: light-dark(oklch(0.935 0.030 158), oklch(0.235 0.045 158));
   --focus: light-dark(oklch(0.495 0.165 252), oklch(0.700 0.140 250));
+  --neko-tail-back: light-dark(#2A2928, #666363);
+  --neko-tail-front: light-dark(#454241, #858080);
+  --neko-head: #F5F0E6;
+  --neko-head-stroke: light-dark(rgb(42 41 40 / 0.18), transparent);
+  --neko-eye: #2A2928;
+  --neko-arc: light-dark(#D64227, #E85B3F);
   --shadow-modal: 0 24px 64px light-dark(oklch(0.18 0.01 262 / 0.18), oklch(0.05 0.01 262 / 0.65));
   --backdrop: light-dark(oklch(0.18 0.01 262 / 0.36), oklch(0.06 0.01 262 / 0.72));
 
@@ -78,6 +85,12 @@
     --signal: Mark;
     --signal-btn: Highlight;
     --focus: Highlight;
+    --neko-tail-back: GrayText;
+    --neko-tail-front: CanvasText;
+    --neko-head: Canvas;
+    --neko-head-stroke: CanvasText;
+    --neko-eye: CanvasText;
+    --neko-arc: Highlight;
   }
 }
 
@@ -142,14 +155,72 @@ html:has(dialog:modal) { overflow: hidden; }
   display: flex;
   align-items: center;
   gap: 10px;
-  padding: 2px 8px;
+  padding: 2px 6px;
+}
+
+.brand-meta {
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+  min-width: 0;
 }
 
 .brand-name {
   font-size: 16px;
   font-weight: 600;
+  line-height: 1.15;
   color: var(--ink);
-  letter-spacing: -0.015em;
+  letter-spacing: -0.018em;
+}
+
+.brand-lab {
+  font-size: 11px;
+  font-weight: 500;
+  line-height: 1.2;
+  color: var(--ink-muted);
+  letter-spacing: 0.01em;
+}
+
+.wiii-mark {
+  display: block;
+  flex-shrink: 0;
+  overflow: visible;
+}
+
+/* Wiii Lab BRAND_SYSTEM §6: single calm arrival blink on capsule eyes (never looping) */
+@keyframes neko-arrive-blink {
+  0%, 82%, 100% { transform: scaleY(1); }
+  90% { transform: scaleY(0.12); }
+}
+
+.wiii-mark .neko-eye {
+  transform-box: fill-box;
+  transform-origin: center;
+}
+
+@media (prefers-reduced-motion: no-preference) {
+  .wiii-mark .neko-eye {
+    animation: neko-arrive-blink 2.2s cubic-bezier(0.22, 1, 0.36, 1) 1 both;
+  }
+  .wiii-mark .neko-node {
+    transition: transform 320ms cubic-bezier(0.19, 1, 0.22, 1);
+  }
+}
+
+.wiii-mark .neko-node {
+  transform-origin: 110px 148px;
+}
+
+.app-shell[data-enforcing="true"] .wiii-mark .neko-node,
+dialog[data-enforcing="true"] .wiii-mark .neko-node {
+  transform: rotate(10deg);
+}
+
+.welcome-brand-stack {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 4px;
 }
 
 .nav-list {
@@ -737,6 +808,7 @@ dialog[open]:where(:not([data-closing])) {
 }
 @media (prefers-reduced-motion: reduce) {
   dialog, dialog::backdrop { transition-duration: 0.08s; }
+  .wiii-mark .neko-node { transition: none; }
   ::view-transition-group(*),
   ::view-transition-old(*),
   ::view-transition-new(*) { animation: none !important; }
@@ -747,7 +819,7 @@ dialog[open]:where(:not([data-closing])) {
 .welcome-banner {
   position: relative;
   margin: 12px 12px 0;
-  height: 108px;
+  height: 118px;
   border-radius: 11px;
   background: var(--bg);
   display: grid;
@@ -891,16 +963,24 @@ dialog[open]:where(:not([data-closing])) {
 </style>
 </head>
 <body>
-<div class="app-shell">
+<div class="app-shell" id="app-shell" data-enforcing="false">
   <aside class="sidebar" aria-label="Primary navigation">
     <div class="brand">
-      <svg width="24" height="24" viewBox="0 0 24 24" aria-hidden="true">
-        <rect x="1" y="1" width="10" height="10" rx="2.5" fill="var(--ink)"/>
-        <rect x="13" y="1" width="10" height="10" rx="2.5" fill="var(--signal)"/>
-        <rect x="1" y="13" width="10" height="10" rx="2.5" fill="var(--ink-2)"/>
-        <rect x="13" y="13" width="10" height="10" rx="2.5" fill="var(--hair-strong)"/>
+      <svg class="wiii-mark" width="32" height="32" viewBox="0 0 256 256" aria-hidden="true">
+        <g transform="translate(10 48) scale(0.76)">
+          <path fill="var(--neko-tail-back)" d="M28 148C20 104 43 70 82 57c38-13 91-10 125 16 28 22 37 60 25 94-14 42-53 62-105 61-54-1-91-30-99-80Z"/>
+          <path fill="var(--neko-head)" stroke="var(--neko-head-stroke)" stroke-width="4" stroke-linejoin="round" d="M61 133c-7-22-6-53 1-77 5-18 18-25 34-15 21-11 49-14 76-8 10-18 28-18 37 1 10 21 12 52 4 78-8 26-36 42-72 43-36 1-70-7-80-22Z"/>
+          <path fill="var(--neko-tail-front)" d="M31 136c31 23 72 38 117 41 33 2 61-7 84-29 3 24-7 47-29 62-23 16-59 22-100 16-43-6-71-31-77-63-2-10 0-19 5-27Z"/>
+          <ellipse class="neko-eye" cx="111" cy="103" rx="10" ry="15" fill="var(--neko-eye)"/>
+          <ellipse class="neko-eye" cx="157" cy="100" rx="10" ry="15" fill="var(--neko-eye)"/>
+        </g>
+        <path d="M137.1 39.3 A112 112 0 0 1 221.9 151.9" fill="none" stroke="var(--neko-arc)" stroke-width="10" stroke-linecap="round"/>
+        <circle class="neko-node" cx="198.3" cy="79.0" r="14.5" fill="var(--neko-arc)"/>
       </svg>
-      <span class="brand-name">TaskGov</span>
+      <div class="brand-meta">
+        <span class="brand-name">TaskGov</span>
+        <span class="brand-lab">The Wiii Lab</span>
+      </div>
     </div>
 
     <nav class="nav-list" id="nav-list">
@@ -1168,7 +1248,7 @@ dialog[open]:where(:not([data-closing])) {
   </main>
 </div>
 
-<dialog id="welcome-dialog" class="welcome-modal" closedby="any" aria-labelledby="welcome-heading">
+<dialog id="welcome-dialog" class="welcome-modal" closedby="any" data-enforcing="false" aria-labelledby="welcome-heading">
   <div class="welcome-banner">
     <div class="welcome-quick-prefs">
       <button type="button" class="btn btn-chip" id="btn-welcome-theme" aria-label="Toggle color theme">
@@ -1179,12 +1259,20 @@ dialog[open]:where(:not([data-closing])) {
         <span id="lbl-welcome-lang">EN</span>
       </button>
     </div>
-    <svg width="42" height="42" viewBox="0 0 42 42" aria-hidden="true">
-      <rect x="1" y="1" width="18" height="18" rx="4.5" fill="var(--ink)"/>
-      <rect x="23" y="1" width="18" height="18" rx="4.5" fill="var(--signal)"/>
-      <rect x="1" y="23" width="18" height="18" rx="4.5" fill="var(--ink-2)"/>
-      <rect x="23" y="23" width="18" height="18" rx="4.5" fill="var(--hair-strong)"/>
-    </svg>
+    <div class="welcome-brand-stack">
+      <svg class="wiii-mark" width="60" height="60" viewBox="0 0 256 256" aria-hidden="true">
+        <g transform="translate(10 48) scale(0.76)">
+          <path fill="var(--neko-tail-back)" d="M28 148C20 104 43 70 82 57c38-13 91-10 125 16 28 22 37 60 25 94-14 42-53 62-105 61-54-1-91-30-99-80Z"/>
+          <path fill="var(--neko-head)" stroke="var(--neko-head-stroke)" stroke-width="4" stroke-linejoin="round" d="M61 133c-7-22-6-53 1-77 5-18 18-25 34-15 21-11 49-14 76-8 10-18 28-18 37 1 10 21 12 52 4 78-8 26-36 42-72 43-36 1-70-7-80-22Z"/>
+          <path fill="var(--neko-tail-front)" d="M31 136c31 23 72 38 117 41 33 2 61-7 84-29 3 24-7 47-29 62-23 16-59 22-100 16-43-6-71-31-77-63-2-10 0-19 5-27Z"/>
+          <ellipse class="neko-eye" cx="111" cy="103" rx="10" ry="15" fill="var(--neko-eye)"/>
+          <ellipse class="neko-eye" cx="157" cy="100" rx="10" ry="15" fill="var(--neko-eye)"/>
+        </g>
+        <path d="M137.1 39.3 A112 112 0 0 1 221.9 151.9" fill="none" stroke="var(--neko-arc)" stroke-width="10" stroke-linecap="round"/>
+        <circle class="neko-node" cx="198.3" cy="79.0" r="14.5" fill="var(--neko-arc)"/>
+      </svg>
+      <span class="brand-lab">The Wiii Lab</span>
+    </div>
   </div>
 
   <div class="welcome-body" id="welcome-step-0">
@@ -1778,12 +1866,20 @@ dialog[open]:where(:not([data-closing])) {
     const isAlert = typeof threshold === 'number' && lastVal >= threshold;
 
     if (pts.length >= 2) {
+      const polyPts = pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+      const baseY = (padY + plotH).toFixed(1);
+      svg.appendChild(svgEl('polygon', {
+        points: `${pts[0][0].toFixed(1)},${baseY} ${polyPts} ${pts[pts.length - 1][0].toFixed(1)},${baseY}`,
+        fill: isAlert ? 'var(--signal)' : 'var(--ink-2)',
+        'fill-opacity': '0.06'
+      }));
       svg.appendChild(svgEl('polyline', {
-        points: pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' '),
+        points: polyPts,
         fill: 'none',
         stroke: isAlert ? 'var(--signal)' : 'var(--ink)',
         'stroke-width': 1.8,
-        'stroke-linejoin': 'miter'
+        'stroke-linejoin': 'round',
+        'stroke-linecap': 'round'
       }));
     }
 
@@ -2261,6 +2357,8 @@ dialog[open]:where(:not([data-closing])) {
     if (typeof activeRestraints === 'number') store.activeRestraints = activeRestraints;
     if (typeof enforcedRestraints === 'number') store.enforcedRestraints = enforcedRestraints;
     const isEnforcing = !store.dryRun;
+    $('app-shell').dataset.enforcing = isEnforcing ? 'true' : 'false';
+    $('welcome-dialog').dataset.enforcing = isEnforcing ? 'true' : 'false';
     $('btn-mode').dataset.enforcing = isEnforcing ? 'true' : 'false';
     $('lbl-mode').textContent = isEnforcing ? d.pause_protection : d.enable_protection;
 

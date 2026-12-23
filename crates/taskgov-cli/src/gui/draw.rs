@@ -85,18 +85,31 @@ impl GuiApp {
             color: pal.border_hair,
         });
 
-        draw_brand_mark(ops, &pal, 20, 20, 22);
+        draw_brand_mark(ops, &pal, 16, 15, 32, !self.is_dry_run());
         push_text(
             ops,
-            52,
-            19,
-            138,
+            54,
+            13,
+            142,
             24,
             "TaskGov",
             pal.ink_primary,
             true,
             false,
             FontTier::Title,
+            false,
+        );
+        push_text(
+            ops,
+            54,
+            35,
+            142,
+            16,
+            "The Wiii Lab",
+            pal.ink_muted,
+            false,
+            false,
+            FontTier::Small,
             false,
         );
 
