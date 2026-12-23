@@ -133,6 +133,8 @@ fn make_snapshot(
             },
         },
         logical_cpu_count: 12,
+        per_core_cpu_percent: Vec::new(),
+        system_uptime_secs: 0,
         processes: procs,
         wct_dependency: WctDependencyGraph::default(),
     }

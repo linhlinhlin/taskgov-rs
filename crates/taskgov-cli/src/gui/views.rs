@@ -28,9 +28,19 @@ impl GuiApp {
         let t = strings(self.prefs.locale);
         let s = self.snapshot.sample;
         let hist = self.history_samples();
-        let gap = 14;
+        let gap = 12;
+        let per_core_h = if !self.snapshot.per_core_cpu_percent.is_empty() {
+            72
+        } else {
+            0
+        };
+        if per_core_h > 0 {
+            self.draw_per_core_strip(ops, x, y, w, per_core_h);
+        }
+        let charts_y = y + if per_core_h > 0 { per_core_h + gap } else { 0 };
+        let charts_h = (h - (charts_y - y)).max(360);
         let col_w = (w - gap) / 2;
-        let row_h = ((h - gap * 2) / 3).max(140);
+        let row_h = ((charts_h - gap * 2) / 3).max(114);
 
         let cpu_v: Vec<f64> = hist.iter().map(|v| v.total_cpu_percent as f64).collect();
         let ram_v: Vec<f64> = hist.iter().map(|v| v.memory_load_percent as f64).collect();
@@ -68,7 +78,7 @@ impl GuiApp {
             ops,
             &pal,
             x,
-            y,
+            charts_y,
             col_w,
             row_h,
             t.metric_cpu,
@@ -84,7 +94,7 @@ impl GuiApp {
             ops,
             &pal,
             x + col_w + gap,
-            y,
+            charts_y,
             w - col_w - gap,
             row_h,
             t.metric_memory,
@@ -97,7 +107,7 @@ impl GuiApp {
             self.cursor_pos,
         );
 
-        let y1 = y + row_h + gap;
+        let y1 = charts_y + row_h + gap;
         let gpu_sub = match s.gpu_percent {
             Some(_) => {
                 let m = s
@@ -331,7 +341,7 @@ impl GuiApp {
                 y1: ry + row_h - 1,
                 x2: x + w,
                 y2: ry + row_h - 1,
-                color: pal.border_hair,
+                color: pal.border_subtle,
             });
         }
     }
@@ -640,7 +650,7 @@ impl GuiApp {
             h: 112,
             radius: 10,
             fill: Some(pal.bg_surface),
-            stroke: Some(pal.border_hair),
+            stroke: Some(pal.border_subtle),
         });
         push_text(
             ops,
@@ -787,7 +797,7 @@ impl GuiApp {
                 y1: ry + 32,
                 x2: x + w,
                 y2: ry + 32,
-                color: pal.border_hair,
+                color: pal.border_subtle,
             });
             ry += 40;
         }

@@ -47,6 +47,25 @@ pub(super) fn draw_nav_icon(ops: &mut Vec<DrawOp>, view: GuiView, x: i32, y: i32
                 width: 1.4,
             });
         }
+        GuiView::Analytics => {
+            // Clean 3-bar ascending statistical column chart
+            for (bx, top_y) in [
+                (fx + 2.2, fy + 7.5),
+                (fx + 7.0, fy + 4.5),
+                (fx + 11.8, fy + 2.0),
+            ] {
+                ops.push(DrawOp::PolylineAa {
+                    points: vec![(bx, top_y), (bx, fy + 12.2)],
+                    color,
+                    width: 2.0,
+                });
+            }
+            ops.push(DrawOp::PolylineAa {
+                points: vec![(fx + 0.8, fy + 12.5), (fx + 13.2, fy + 12.5)],
+                color,
+                width: 1.2,
+            });
+        }
         GuiView::Activity => {
             // Minimalist architectural shield + interior verification check
             ops.push(DrawOp::PolylineAa {
@@ -219,6 +238,17 @@ pub(super) fn draw_chevron_right(ops: &mut Vec<DrawOp>, cx: i32, cy: i32, color:
     let fy = cy as f32;
     ops.push(DrawOp::PolylineAa {
         points: vec![(fx - 2.0, fy - 3.8), (fx + 2.0, fy), (fx - 2.0, fy + 3.8)],
+        color,
+        width: 1.35,
+    });
+}
+
+/// Draws a crisp anti-aliased geometric down chevron for expanded app groups.
+pub(super) fn draw_chevron_down(ops: &mut Vec<DrawOp>, cx: i32, cy: i32, color: Rgb) {
+    let fx = cx as f32;
+    let fy = cy as f32;
+    ops.push(DrawOp::PolylineAa {
+        points: vec![(fx - 3.8, fy - 1.8), (fx, fy + 2.2), (fx + 3.8, fy - 1.8)],
         color,
         width: 1.35,
     });

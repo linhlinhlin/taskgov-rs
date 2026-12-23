@@ -64,7 +64,7 @@ pub(super) fn draw_line_chart(
         stroke: Some(if is_alert {
             pal.signal_red
         } else {
-            pal.border_hair
+            pal.border_subtle
         }),
     });
 
@@ -375,7 +375,7 @@ pub(super) fn draw_mini_sparkline(
         h,
         radius: 6,
         fill: Some(pal.bg_canvas),
-        stroke: Some(pal.border_hair),
+        stroke: Some(pal.border_subtle),
     });
     if values.is_empty() {
         return;

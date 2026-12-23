@@ -6,6 +6,7 @@
 #![cfg(target_os = "windows")]
 
 pub mod actuator;
+pub mod app_meta;
 pub mod gpu;
 pub mod handle;
 pub mod handles_api;
@@ -128,6 +129,11 @@ pub use actuator::{
     set_process_priority, trim_process_working_set, trim_verified_working_set,
     trim_verified_working_set_measured, EcoQosState, PriorityClass, ProcessControlPatch,
     SavedProcessState, VerifiedProcessHandle,
+};
+pub use app_meta::{
+    extract_exe_icon_rgba, open_file_location, query_exe_file_description, query_per_core_times,
+    query_system_uptime_secs, terminate_verified_process_non_realtime,
+    validate_explorer_target_path, CoreTimesRaw, TerminateOutcome,
 };
 pub use power_plan::{get_active_power_scheme, set_active_power_scheme, PowerSchemeGuid};
 pub use process_qos::{IoPriorityHint, MemoryPriorityLevel, PowerThrottlingRaw};

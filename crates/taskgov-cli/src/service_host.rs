@@ -31,6 +31,15 @@ const SERVICE_HISTORY_CAP: usize = 120;
 const SERVICE_DECISION_CAP: usize = 256;
 
 #[derive(Debug)]
+pub(crate) struct PendingManualAction {
+    pub(crate) req_id: u64,
+    pub(crate) pid: u32,
+    pub(crate) expected_creation_time_100ns: Option<i64>,
+    pub(crate) action: ManualActionKind,
+    pub(crate) reply_tx: std::sync::mpsc::SyncSender<ManualActionResult>,
+}
+
+#[derive(Debug)]
 pub(crate) struct DaemonSharedState {
     pub(crate) started_at: Instant,
     pub(crate) tick_count: u64,
@@ -39,12 +48,7 @@ pub(crate) struct DaemonSharedState {
     pub(crate) pending_dry_run_change: Option<bool>,
     pub(crate) pending_restore_all: bool,
     pub(crate) next_manual_req_id: u64,
-    pub(crate) pending_manual_action: Option<(
-        u64,
-        u32,
-        ManualActionKind,
-        std::sync::mpsc::SyncSender<ManualActionResult>,
-    )>,
+    pub(crate) pending_manual_action: Option<PendingManualAction>,
     /// Timestamp of the last thin-client (`tui_state`) poll so diagnostic NIC counters can be
     /// collected only when a UI is attached AND CPU is below saturation (shedding NSI stalls).
     pub(crate) last_ui_poll_at: Option<Instant>,
@@ -430,10 +434,11 @@ pub fn run_daemon_loop(
                     guard.cached_tui_frame = None;
                 }
             }
-            if let Some((_req_id, pid, kind, reply_tx)) = manual_req {
-                let result = runtime.execute_manual_action(
-                    pid,
-                    kind,
+            if let Some(req) = manual_req {
+                let result = runtime.execute_manual_action_verified(
+                    req.pid,
+                    req.expected_creation_time_100ns,
+                    req.action,
                     snap_for_manual.as_ref(),
                     unix_now_ms(),
                 );
@@ -449,7 +454,7 @@ pub fn run_daemon_loop(
                     guard.state_rev = guard.state_rev.wrapping_add(1);
                     guard.cached_tui_frame = None;
                 }
-                let _ = reply_tx.send(result);
+                let _ = req.reply_tx.send(result);
             }
 
             let mut tick_opts = SampleOptions::governor_with_restraints(

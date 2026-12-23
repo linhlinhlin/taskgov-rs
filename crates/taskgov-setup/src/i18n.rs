@@ -120,8 +120,8 @@ impl SetupTheme {
             Self {
                 is_light: true,
                 bg: rgb(253, 252, 250),
-                border: argb(255, 217, 213, 206),
-                track: argb(255, 228, 224, 217),
+                border: argb(255, 228, 224, 218),
+                track: argb(255, 232, 228, 222),
                 fill: argb(255, 26, 27, 33),
                 signal: argb(255, 214, 66, 39),
                 signal_text: rgb(198, 46, 33),
@@ -138,8 +138,8 @@ impl SetupTheme {
             Self {
                 is_light: false,
                 bg: rgb(19, 20, 25),
-                border: argb(255, 44, 46, 56),
-                track: argb(255, 44, 46, 56),
+                border: argb(255, 34, 36, 44),
+                track: argb(255, 40, 42, 52),
                 fill: argb(255, 241, 240, 237),
                 signal: argb(255, 232, 91, 63),
                 signal_text: rgb(232, 91, 63),

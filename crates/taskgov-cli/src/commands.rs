@@ -85,6 +85,7 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
             let initial_view = match args.view {
                 CliGuiView::Processes => gui::GuiView::Processes,
                 CliGuiView::Performance => gui::GuiView::Performance,
+                CliGuiView::Analytics => gui::GuiView::Analytics,
                 CliGuiView::Activity => gui::GuiView::Activity,
                 CliGuiView::Ports => gui::GuiView::Ports,
                 CliGuiView::Diagnostics => gui::GuiView::Diagnostics,

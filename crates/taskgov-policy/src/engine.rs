@@ -89,6 +89,7 @@ pub enum GovernorAction {
     RestorePowerPlan {
         target_guid: String,
     },
+    TerminateProcess,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

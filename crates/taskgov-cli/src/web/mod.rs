@@ -5,7 +5,9 @@
 //! matte-obsidian dot-matrix dashboard built on `googlechrome/modern-web-guidance` & `taste-skill`.
 
 mod http;
+mod png;
 
+use std::collections::HashMap;
 use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -15,12 +17,16 @@ use std::time::{Duration, Instant};
 use serde_json::{json, Value};
 use taskgov_core::{SampleOptions, SystemCollector, SystemSnapshot};
 use taskgov_policy::{GovernorConfig, GovernorRuntime, ManualActionKind};
-use taskgov_sys::{install_ctrl_c_flag, query_self_metrics};
+use taskgov_sys::{
+    extract_exe_icon_rgba, install_ctrl_c_flag, open_file_location, query_exe_file_description,
+    query_process_image_path, query_self_metrics,
+};
 
 use self::http::{
     parse_loopback_bind, read_http_request, verify_loopback_request, write_http_response,
-    HttpRequest,
+    write_http_response_cached, HttpRequest,
 };
+use self::png::{encode_fallback_icon_png, encode_rgba_png};
 use crate::format::unix_now_ms;
 use crate::service_ipc::{
     fetch_inspect_handles, fetch_ports, fetch_tui_state, probe_service_pipe,
@@ -42,6 +48,43 @@ pub struct WebOptions {
     pub welcome: bool,
 }
 
+/// Bounded FIFO PNG cache (`<= 64` entries) for `GET /api/icon?pid=<pid>`.
+struct WebIconCache {
+    pngs: HashMap<String, Option<Vec<u8>>>,
+    order: Vec<String>,
+    fallback: Vec<u8>,
+}
+
+impl Default for WebIconCache {
+    fn default() -> Self {
+        Self {
+            pngs: HashMap::new(),
+            order: Vec::new(),
+            fallback: encode_fallback_icon_png(),
+        }
+    }
+}
+
+impl WebIconCache {
+    fn icon_or_fallback_for_pid(&mut self, pid: u32) -> Vec<u8> {
+        let Some(path) = query_process_image_path(pid) else {
+            return self.fallback.clone();
+        };
+        let key = path.to_ascii_lowercase();
+        if let Some(cached) = self.pngs.get(&key) {
+            return cached.clone().unwrap_or_else(|| self.fallback.clone());
+        }
+        if self.order.len() >= 64 {
+            let old = self.order.remove(0);
+            self.pngs.remove(&old);
+        }
+        let png = extract_exe_icon_rgba(&path, 20).and_then(|px| encode_rgba_png(20, &px));
+        self.order.push(key.clone());
+        self.pngs.insert(key, png.clone());
+        png.unwrap_or_else(|| self.fallback.clone())
+    }
+}
+
 enum WebBackend {
     ServiceClient {
         pipe: String,
@@ -57,6 +100,17 @@ enum WebBackend {
         started_at: Instant,
         tick_count: u64,
     },
+}
+
+fn creation_time_strings(snap: &SystemSnapshot) -> serde_json::Map<String, Value> {
+    let mut map = serde_json::Map::with_capacity(snap.processes.len());
+    for p in &snap.processes {
+        map.insert(
+            p.identity.pid.to_string(),
+            Value::String(p.identity.creation_time_100ns.to_string()),
+        );
+    }
+    map
 }
 
 impl WebBackend {
@@ -112,22 +166,26 @@ impl WebBackend {
             .unwrap_or(0);
         match self {
             Self::ServiceClient { pipe } => match fetch_tui_state(pipe) {
-                Ok(st) => json!({
-                    "ok": true,
-                    "mode": "service_ipc",
-                    "connected": true,
-                    "web_rss_bytes": web_rss,
-                    "uptime_secs": st.uptime_secs,
-                    "tick_count": st.tick_count,
-                    "dry_run": st.dry_run,
-                    "active_restraints": st.active_restraints,
-                    "enforced_restraints": st.enforced_restraints,
-                    "manual_restrained_pids": st.manual_restrained_pids,
-                    "topology": st.topology,
-                    "snapshot": st.snapshot,
-                    "history": st.history,
-                    "decisions": st.decisions,
-                }),
+                Ok(st) => {
+                    let creation_times = creation_time_strings(&st.snapshot);
+                    json!({
+                        "ok": true,
+                        "mode": "service_ipc",
+                        "connected": true,
+                        "web_rss_bytes": web_rss,
+                        "uptime_secs": st.uptime_secs,
+                        "tick_count": st.tick_count,
+                        "dry_run": st.dry_run,
+                        "active_restraints": st.active_restraints,
+                        "enforced_restraints": st.enforced_restraints,
+                        "manual_restrained_pids": st.manual_restrained_pids,
+                        "topology": st.topology,
+                        "snapshot": st.snapshot,
+                        "creation_times": creation_times,
+                        "history": st.history,
+                        "decisions": st.decisions,
+                    })
+                }
                 Err(err) => json!({
                     "ok": false,
                     "mode": "service_ipc",
@@ -164,6 +222,7 @@ impl WebBackend {
                 let hist: Vec<_> = collector.history().iter().copied().collect();
                 let mut decs: Vec<_> = runtime.decision_log().iter().cloned().collect();
                 decs.reverse();
+                let creation_times = creation_time_strings(last_snap);
                 json!({
                     "ok": true,
                     "mode": "standalone",
@@ -177,6 +236,7 @@ impl WebBackend {
                     "manual_restrained_pids": runtime.manual_restrained_pids(),
                     "topology": collector.cpu_topology(),
                     "snapshot": last_snap,
+                    "creation_times": creation_times,
                     "history": hist,
                     "decisions": decs,
                 })
@@ -211,17 +271,31 @@ impl WebBackend {
                 let is_manually_restrained = state
                     .as_ref()
                     .is_some_and(|st| st.manual_restrained_pids.contains(&pid));
-                let proc_info = state.and_then(|st| {
+                let mut proc_info = state.and_then(|st| {
                     st.snapshot
                         .processes
                         .into_iter()
                         .find(|p| p.identity.pid == pid)
                 });
+                if let Some(ref mut p) = proc_info {
+                    if p.image_path.is_none() {
+                        p.image_path = query_process_image_path(pid);
+                    }
+                }
+                let file_description = proc_info
+                    .as_ref()
+                    .and_then(|p| p.image_path.as_deref())
+                    .and_then(query_exe_file_description);
+                let creation_time_str = proc_info
+                    .as_ref()
+                    .map(|p| p.identity.creation_time_100ns.to_string());
                 let handles = fetch_inspect_handles(pipe, pid).ok();
                 json!({
                     "ok": proc_info.is_some() || handles.is_some(),
                     "pid": pid,
+                    "creation_time_str": creation_time_str,
                     "is_manually_restrained": is_manually_restrained,
+                    "file_description": file_description,
                     "process": proc_info,
                     "handles": handles,
                 })
@@ -232,16 +306,30 @@ impl WebBackend {
                 last_snap,
                 ..
             } => {
-                let proc_info = last_snap
+                let mut proc_info = last_snap
                     .processes
                     .iter()
                     .find(|p| p.identity.pid == pid)
                     .cloned();
+                if let Some(ref mut p) = proc_info {
+                    if p.image_path.is_none() {
+                        p.image_path = query_process_image_path(pid);
+                    }
+                }
+                let file_description = proc_info
+                    .as_ref()
+                    .and_then(|p| p.image_path.as_deref())
+                    .and_then(query_exe_file_description);
+                let creation_time_str = proc_info
+                    .as_ref()
+                    .map(|p| p.identity.creation_time_100ns.to_string());
                 let handles = collector.inspect_process_handles(pid, 12).ok();
                 json!({
                     "ok": proc_info.is_some() || handles.is_some(),
                     "pid": pid,
+                    "creation_time_str": creation_time_str,
                     "is_manually_restrained": runtime.is_manually_restrained_pid(pid),
+                    "file_description": file_description,
                     "process": proc_info,
                     "handles": handles,
                 })
@@ -282,24 +370,44 @@ impl WebBackend {
         }
     }
 
-    fn process_action(&mut self, pid: u32, action: ManualActionKind) -> Value {
+    fn process_action(
+        &mut self,
+        pid: u32,
+        expected_ct: Option<i64>,
+        action: ManualActionKind,
+    ) -> Value {
         match self {
-            Self::ServiceClient { pipe } => match request_process_action(pipe, pid, action) {
-                Ok(res) => serde_json::to_value(res)
-                    .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()})),
-                Err(err) => json!({"ok": false, "error": err}),
-            },
+            Self::ServiceClient { pipe } => {
+                match request_process_action(pipe, pid, expected_ct, action) {
+                    Ok(res) => serde_json::to_value(res)
+                        .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()})),
+                    Err(err) => json!({"ok": false, "error": err}),
+                }
+            }
             Self::Standalone {
                 runtime,
                 last_snap,
+                last_sample_at,
                 active_restraints,
                 enforced_restraints,
                 ..
             } => {
-                let res =
-                    runtime.execute_manual_action(pid, action, Some(last_snap), unix_now_ms());
+                let res = runtime.execute_manual_action_verified(
+                    pid,
+                    expected_ct,
+                    action,
+                    Some(last_snap),
+                    unix_now_ms(),
+                );
                 *active_restraints = runtime.active_restraint_count();
                 *enforced_restraints = runtime.enforced_restraint_count();
+                if res.ok {
+                    // Invalidate the 450 ms resample throttle so the immediate follow-up
+                    // `/api/state` and `/api/inspect` observe post-Terminate / post-Trim reality.
+                    if let Some(stale) = last_sample_at.checked_sub(Duration::from_secs(5)) {
+                        *last_sample_at = stale;
+                    }
+                }
                 serde_json::to_value(res)
                     .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}))
             }
@@ -327,6 +435,7 @@ pub fn run_web(opts: WebOptions) -> Result<(), Box<dyn std::error::Error>> {
     let ctrl_c = install_ctrl_c_flag();
 
     let mut backend = WebBackend::new(&opts)?;
+    let mut icon_cache = WebIconCache::default();
     let mode = backend.mode_label();
 
     let suffix = if opts.welcome { "?welcome=1" } else { "" };
@@ -339,7 +448,7 @@ pub fn run_web(opts: WebOptions) -> Result<(), Box<dyn std::error::Error>> {
         match listener.accept() {
             Ok((mut stream, _)) => {
                 let _ = stream.set_nonblocking(false);
-                handle_connection(&mut stream, local_addr, &mut backend);
+                handle_connection(&mut stream, local_addr, &mut backend, &mut icon_cache);
                 handled += 1;
                 if opts.max_requests > 0 && handled >= opts.max_requests {
                     break;
@@ -360,6 +469,7 @@ fn handle_connection(
     stream: &mut TcpStream,
     bound_addr: std::net::SocketAddr,
     backend: &mut WebBackend,
+    icon_cache: &mut WebIconCache,
 ) {
     let req = match read_http_request(stream) {
         Ok(r) => r,
@@ -376,10 +486,15 @@ fn handle_connection(
         return;
     }
 
-    route_request(stream, &req, backend);
+    route_request(stream, &req, backend, icon_cache);
 }
 
-fn route_request(stream: &mut TcpStream, req: &HttpRequest, backend: &mut WebBackend) {
+fn route_request(
+    stream: &mut TcpStream,
+    req: &HttpRequest,
+    backend: &mut WebBackend,
+    icon_cache: &mut WebIconCache,
+) {
     match (req.method.as_str(), req.path.as_str()) {
         ("GET", "/") | ("GET", "/index.html") => {
             write_http_response(
@@ -431,6 +546,44 @@ fn route_request(stream: &mut TcpStream, req: &HttpRequest, backend: &mut WebBac
             let bytes = serde_json::to_vec(&val).unwrap_or_default();
             write_http_response(stream, 200, "OK", "application/json", &bytes);
         }
+        ("GET", "/api/icon") => {
+            let Some(pid) = req.query.get("pid").and_then(|s| s.parse::<u32>().ok()) else {
+                write_http_response(stream, 400, "Bad Request", "text/plain", b"invalid pid");
+                return;
+            };
+            let bytes = icon_cache.icon_or_fallback_for_pid(pid);
+            write_http_response_cached(
+                stream,
+                200,
+                "OK",
+                "image/png",
+                "private, max-age=1800",
+                &bytes,
+            );
+        }
+        ("POST", "/api/open-location") => {
+            let pid = serde_json::from_slice::<Value>(&req.body)
+                .ok()
+                .and_then(|v| v.get("pid").and_then(|p| p.as_u64()))
+                .and_then(|p| u32::try_from(p).ok());
+            let Some(pid) = pid else {
+                let bytes = serde_json::to_vec(&json!({"ok": false, "error": "missing valid pid"}))
+                    .unwrap_or_default();
+                write_http_response(stream, 400, "Bad Request", "application/json", &bytes);
+                return;
+            };
+            let val = match query_process_image_path(pid) {
+                Some(path) => match open_file_location(&path) {
+                    Ok(()) => json!({"ok": true, "path": path}),
+                    Err(e) => json!({"ok": false, "error": e}),
+                },
+                None => {
+                    json!({"ok": false, "code": "no_path", "error": "executable path unavailable"})
+                }
+            };
+            let bytes = serde_json::to_vec(&val).unwrap_or_default();
+            write_http_response(stream, 200, "OK", "application/json", &bytes);
+        }
         ("POST", "/api/process-action") => {
             let parsed = serde_json::from_slice::<Value>(&req.body).ok();
             let pid = parsed
@@ -443,13 +596,27 @@ fn route_request(stream: &mut TcpStream, req: &HttpRequest, backend: &mut WebBac
                 .and_then(|a| serde_json::from_value::<ManualActionKind>(a.clone()).ok());
             let (Some(pid), Some(action)) = (pid, action) else {
                 let bytes = serde_json::to_vec(
-                    &json!({"ok": false, "error": "missing valid pid and action (`restrain`|`restore`|`trim`)"}),
+                    &json!({"ok": false, "error": "missing valid pid and action (`restrain`|`restore`|`trim`|`terminate`)"}),
                 )
                 .unwrap_or_default();
                 write_http_response(stream, 400, "Bad Request", "application/json", &bytes);
                 return;
             };
-            let val = backend.process_action(pid, action);
+            let expected_ct = match parsed.as_ref().and_then(|v| v.get("creation_time_str")) {
+                Some(Value::String(s)) if !s.trim().is_empty() => match s.trim().parse::<i64>() {
+                    Ok(ct) => Some(ct),
+                    Err(_) => {
+                        let bytes = serde_json::to_vec(
+                            &json!({"ok": false, "code": "identity_mismatch", "error": "invalid creation_time_str"}),
+                        )
+                        .unwrap_or_default();
+                        write_http_response(stream, 400, "Bad Request", "application/json", &bytes);
+                        return;
+                    }
+                },
+                _ => None,
+            };
+            let val = backend.process_action(pid, expected_ct, action);
             let bytes = serde_json::to_vec(&val).unwrap_or_default();
             write_http_response(stream, 200, "OK", "application/json", &bytes);
         }

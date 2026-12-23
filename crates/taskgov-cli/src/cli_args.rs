@@ -113,6 +113,7 @@ impl From<CliPowerPlan> for PowerSchemeGuid {
 pub enum CliGuiView {
     Processes,
     Performance,
+    Analytics,
     Activity,
     Ports,
     Diagnostics,

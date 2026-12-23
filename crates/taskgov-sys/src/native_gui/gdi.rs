@@ -25,6 +25,7 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
 };
 
 use super::aa::Surface;
+use super::app_icons::AppIconCache;
 use super::brand_vec::{
     build_icon_and_mask, render_taskgov_brand_sprite, render_taskgov_icon_premul_bgra, BrandSprite,
 };
@@ -484,6 +485,7 @@ pub(super) fn paint_draw_ops_hybrid(
     bb: &mut PersistentBackBuffer,
     fonts: &FontSet,
     brands: &mut BrandCache,
+    app_icons: &mut AppIconCache,
     dpi: u32,
     ops: &[DrawOp],
 ) {
@@ -685,6 +687,23 @@ pub(super) fn paint_draw_ops_hybrid(
                         let step = (load_norm.clamp(0.0, 1.0) * 16.0).round() as u8;
                         let sprite = brands.get_or_render(phys_sz, *is_dark, *armed, *paused, step);
                         surf.blit_rgba_sprite(si(*x), si(*y), sprite);
+                    }
+                    DrawOp::AppIcon {
+                        x,
+                        y,
+                        size,
+                        path,
+                        fallback_color,
+                    } => {
+                        let phys_sz = si(*size).clamp(16, 48);
+                        app_icons.blit_or_fallback(
+                            &mut surf,
+                            si(*x),
+                            si(*y),
+                            phys_sz,
+                            path,
+                            *fallback_color,
+                        );
                     }
                     DrawOp::Text { .. } => {}
                 }

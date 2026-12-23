@@ -443,6 +443,8 @@ pub fn build_snapshot(now_ms: u64, event: CompEvent, is_realtime_os: bool) -> Sy
             },
         },
         logical_cpu_count: 8,
+        per_core_cpu_percent: Vec::new(),
+        system_uptime_secs: 0,
         processes: vec![fg_proc, target_proc],
         wct_dependency: WctDependencyGraph {
             foreground_pid: fg_pid,

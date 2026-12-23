@@ -517,9 +517,9 @@ impl GovernorRuntime {
                     Err(err) => self.classify_error(err, None, decision.timestamp_unix_ms),
                 }
             }
-            GovernorAction::RefaultBackoff { .. } | GovernorAction::ReportDeadlockCycle { .. } => {
-                DecisionOutcome::DiagnosticOnly
-            }
+            GovernorAction::RefaultBackoff { .. }
+            | GovernorAction::ReportDeadlockCycle { .. }
+            | GovernorAction::TerminateProcess => DecisionOutcome::DiagnosticOnly,
         }
     }
 

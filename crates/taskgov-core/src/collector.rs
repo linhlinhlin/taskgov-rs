@@ -6,9 +6,10 @@ use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
 use taskgov_sys::{
     enable_debug_privilege, enumerate_handles, enumerate_network_ports, get_foreground_pid,
-    query_cpu_topology, query_network_counters, query_object_type_names, query_process_image_path,
-    query_processes_filtered_threads, query_self_metrics, query_system_memory, query_system_times,
-    query_thread_wait_chain, query_thread_wait_chain_fast, CoreTier, GpuMonitor, HighResTimer,
+    query_cpu_topology, query_network_counters, query_object_type_names, query_per_core_times,
+    query_process_image_path, query_processes_filtered_threads, query_self_metrics,
+    query_system_memory, query_system_times, query_system_uptime_secs, query_thread_wait_chain,
+    query_thread_wait_chain_fast, CoreTier, CoreTimesRaw, GpuMonitor, HighResTimer,
     NetworkCountersRaw, OwnedWctSession, SysError, SystemTimesRaw, TopologyPartition,
 };
 
@@ -139,6 +140,7 @@ pub struct SystemCollector {
     topology: CpuTopologySnapshot,
     history: RingBuffer<SystemTelemetrySample>,
     prev_sys_times: Option<SystemTimesRaw>,
+    prev_core_times: Vec<CoreTimesRaw>,
     prev_net_counters: Option<NetworkCountersRaw>,
     prev_net_tick: Option<Instant>,
     prev_self_cpu_100ns: Option<u64>,
@@ -174,6 +176,7 @@ impl SystemCollector {
             topology,
             history: RingBuffer::with_capacity(history_capacity),
             prev_sys_times: None,
+            prev_core_times: Vec::with_capacity(logical_cpu_count),
             prev_net_counters: None,
             prev_net_tick: None,
             prev_self_cpu_100ns: None,
@@ -241,6 +244,32 @@ impl SystemCollector {
             .unwrap_or(0);
 
         let sys_times = query_system_times()?;
+        let core_times_now = query_per_core_times(self.logical_cpu_count).unwrap_or_default();
+        let per_core_cpu_percent: Vec<f32> =
+            if !core_times_now.is_empty() && core_times_now.len() == self.prev_core_times.len() {
+                core_times_now
+                    .iter()
+                    .zip(self.prev_core_times.iter())
+                    .map(|(curr, prev)| {
+                        let idle = curr.idle_100ns.saturating_sub(prev.idle_100ns);
+                        let kern = curr.kernel_100ns.saturating_sub(prev.kernel_100ns);
+                        let user = curr.user_100ns.saturating_sub(prev.user_100ns);
+                        let total = kern.saturating_add(user);
+                        if total > 0 {
+                            let busy = total.saturating_sub(idle);
+                            ((busy as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
+                        } else {
+                            0.0
+                        }
+                    })
+                    .collect()
+            } else {
+                vec![0.0; core_times_now.len().max(self.logical_cpu_count)]
+            };
+        if !core_times_now.is_empty() {
+            self.prev_core_times = core_times_now;
+        }
+        let system_uptime_secs = query_system_uptime_secs();
         let sys_mem = query_system_memory()?;
         let foreground_pid = options.foreground_pid_override.or_else(get_foreground_pid);
         let fg_thread_filter = if options.include_foreground_wct {
@@ -645,6 +674,8 @@ impl SystemCollector {
         Ok(SystemSnapshot {
             sample,
             logical_cpu_count: self.logical_cpu_count,
+            per_core_cpu_percent,
+            system_uptime_secs,
             processes,
             wct_dependency,
         })

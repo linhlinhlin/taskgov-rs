@@ -52,6 +52,7 @@ impl Locale {
 pub struct UiStrings {
     pub nav_processes: &'static str,
     pub nav_performance: &'static str,
+    pub nav_analytics: &'static str,
     pub nav_activity: &'static str,
     pub nav_ports: &'static str,
     pub nav_diagnostics: &'static str,
@@ -92,6 +93,30 @@ pub struct UiStrings {
     pub act_restrain: &'static str,
     pub act_restore: &'static str,
     pub act_trim: &'static str,
+    pub act_open_folder: &'static str,
+    pub act_end_task: &'static str,
+    pub act_confirm_end: &'static str,
+    pub act_cancel: &'static str,
+    pub mode_grouped: &'static str,
+    pub mode_flat: &'static str,
+    pub mode_tree: &'static str,
+    pub cat_all: &'static str,
+    pub cat_apps: &'static str,
+    pub cat_bg: &'static str,
+    pub cat_high: &'static str,
+    pub analytics_uptime: &'static str,
+    pub analytics_cpu_stats: &'static str,
+    pub analytics_latency_pct: &'static str,
+    pub analytics_interventions: &'static str,
+    pub analytics_mem_comp: &'static str,
+    pub analytics_mem_active: &'static str,
+    pub analytics_mem_standby: &'static str,
+    pub analytics_mem_free: &'static str,
+    pub analytics_top_cpu: &'static str,
+    pub analytics_top_mem: &'static str,
+    pub perf_per_core_title: &'static str,
+    pub toast_opened_folder: &'static str,
+    pub toast_no_exe_path: &'static str,
     pub inspector_cpu_trend: &'static str,
     pub inspector_handles_title: &'static str,
     pub inspector_handles_loading: &'static str,
@@ -159,6 +184,7 @@ pub struct UiStrings {
 const VI: UiStrings = UiStrings {
     nav_processes: "Tiến trình",
     nav_performance: "Hiệu năng",
+    nav_analytics: "Thống kê",
     nav_activity: "Hoạt động",
     nav_ports: "Cổng mạng",
     nav_diagnostics: "Chẩn đoán",
@@ -199,6 +225,30 @@ const VI: UiStrings = UiStrings {
     act_restrain: "Hạ ưu tiên",
     act_restore: "Khôi phục",
     act_trim: "Thu gọn RAM",
+    act_open_folder: "Mở thư mục",
+    act_end_task: "Kết thúc tác vụ",
+    act_confirm_end: "Xác nhận kết thúc?",
+    act_cancel: "Hủy",
+    mode_grouped: "Gom cụm",
+    mode_flat: "Phẳng",
+    mode_tree: "Cây",
+    cat_all: "Tất cả",
+    cat_apps: "Ứng dụng",
+    cat_bg: "Nền & Hệ thống",
+    cat_high: "Tải cao",
+    analytics_uptime: "Thời gian hoạt động",
+    analytics_cpu_stats: "CPU trung bình / đỉnh",
+    analytics_latency_pct: "Độ trễ p50 / p95 / p99",
+    analytics_interventions: "Can thiệp & giải phóng",
+    analytics_mem_comp: "Phân bổ bộ nhớ vật lý",
+    analytics_mem_active: "Ứng dụng đang chạy",
+    analytics_mem_standby: "Nền & Hệ thống",
+    analytics_mem_free: "Còn trống",
+    analytics_top_cpu: "Top 5 ứng dụng dùng CPU",
+    analytics_top_mem: "Top 5 ứng dụng dùng RAM",
+    perf_per_core_title: "Tải trực tiếp từng luồng CPU",
+    toast_opened_folder: "Đã mở thư mục chứa tệp thực thi trong Explorer",
+    toast_no_exe_path: "Không thể truy cập đường dẫn tệp thực thi của tiến trình này",
     inspector_cpu_trend: "Xu hướng CPU trực tiếp",
     inspector_handles_title: "Handle nhân hàng đầu",
     inspector_handles_loading: "Đang đọc handle nhân...",
@@ -267,6 +317,7 @@ const VI: UiStrings = UiStrings {
 const EN: UiStrings = UiStrings {
     nav_processes: "Processes",
     nav_performance: "Performance",
+    nav_analytics: "Analytics",
     nav_activity: "Activity",
     nav_ports: "Ports",
     nav_diagnostics: "Diagnostics",
@@ -307,6 +358,30 @@ const EN: UiStrings = UiStrings {
     act_restrain: "Lower priority",
     act_restore: "Restore",
     act_trim: "Trim memory",
+    act_open_folder: "Open folder",
+    act_end_task: "End task",
+    act_confirm_end: "Confirm end?",
+    act_cancel: "Cancel",
+    mode_grouped: "Grouped",
+    mode_flat: "Flat",
+    mode_tree: "Tree",
+    cat_all: "All",
+    cat_apps: "Apps",
+    cat_bg: "Background",
+    cat_high: "High load",
+    analytics_uptime: "System uptime",
+    analytics_cpu_stats: "Avg / peak CPU",
+    analytics_latency_pct: "Latency p50 / p95 / p99",
+    analytics_interventions: "Actions & trimmed RAM",
+    analytics_mem_comp: "Physical memory composition",
+    analytics_mem_active: "User apps",
+    analytics_mem_standby: "Background & system",
+    analytics_mem_free: "Available",
+    analytics_top_cpu: "Top 5 apps by CPU",
+    analytics_top_mem: "Top 5 apps by memory",
+    perf_per_core_title: "Live per-logical-core CPU utilization",
+    toast_opened_folder: "Opened executable folder in Windows Explorer",
+    toast_no_exe_path: "Executable path is unavailable for this protected process",
     inspector_cpu_trend: "Live CPU trend",
     inspector_handles_title: "Top kernel handles",
     inspector_handles_loading: "Querying kernel handles...",
@@ -383,6 +458,7 @@ pub const fn view_label(view: GuiView, locale: Locale) -> &'static str {
     match view {
         GuiView::Processes => s.nav_processes,
         GuiView::Performance => s.nav_performance,
+        GuiView::Analytics => s.nav_analytics,
         GuiView::Activity => s.nav_activity,
         GuiView::Ports => s.nav_ports,
         GuiView::Diagnostics => s.nav_diagnostics,
@@ -452,6 +528,9 @@ pub fn plain_action(action: &GovernorAction, locale: Locale) -> String {
         (Locale::Vi, GovernorAction::RestorePowerPlan { .. }) => {
             "Khôi phục gói năng lượng ban đầu".into()
         }
+        (Locale::Vi, GovernorAction::TerminateProcess) => {
+            "Kết thúc tiến trình theo yêu cầu người dùng".into()
+        }
         (
             Locale::En,
             GovernorAction::RestrainProcess {
@@ -500,6 +579,9 @@ pub fn plain_action(action: &GovernorAction, locale: Locale) -> String {
         }
         (Locale::En, GovernorAction::RestorePowerPlan { .. }) => {
             "Restored original power plan".into()
+        }
+        (Locale::En, GovernorAction::TerminateProcess) => {
+            "Ended process at operator request".into()
         }
     }
 }
@@ -554,6 +636,12 @@ pub fn format_manual_action_toast(res: &ManualActionResult, locale: Locale) -> S
                 "Trimmed {} (PID {}): reclaimed {} -> {}",
                 res.process_name, res.pid, reclaimed, after
             )
+        }
+        (Locale::Vi, ManualActionKind::Terminate) => {
+            format!("Đã kết thúc tác vụ {} (PID {})", res.process_name, res.pid)
+        }
+        (Locale::En, ManualActionKind::Terminate) => {
+            format!("Ended task {} (PID {})", res.process_name, res.pid)
         }
     }
 }

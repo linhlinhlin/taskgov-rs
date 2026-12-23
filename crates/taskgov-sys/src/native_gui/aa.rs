@@ -489,21 +489,30 @@ impl<'a> Surface<'a> {
 
     /// Blits a pre-rendered straight-alpha brand sprite onto the surface.
     pub(super) fn blit_rgba_sprite(&mut self, dst_x: i32, dst_y: i32, sprite: &BrandSprite) {
-        let sw = sprite.size as i32;
+        self.blit_rgba_pixels(dst_x, dst_y, sprite.size, &sprite.rgba);
+    }
+
+    /// Blits a square `size × size` straight-alpha `0xAA_RR_GG_BB` pixel buffer onto the surface.
+    pub(super) fn blit_rgba_pixels(&mut self, dst_x: i32, dst_y: i32, size: u32, rgba: &[u32]) {
+        let sw = size as i32;
+        let usize_sz = size as usize;
+        if size == 0 || rgba.len() != usize_sz.saturating_mul(usize_sz) {
+            return;
+        }
         let lut = blend_lut();
         for sy in 0..sw {
             let dy = dst_y + sy;
             if dy < 0 || dy >= self.height {
                 continue;
             }
-            let src_row = (sy as usize) * (sprite.size as usize);
+            let src_row = (sy as usize) * usize_sz;
             let dst_row = (dy as usize) * (self.width as usize);
             for sx in 0..sw {
                 let dx = dst_x + sx;
                 if dx < 0 || dx >= self.width {
                     continue;
                 }
-                let p = sprite.rgba[src_row + (sx as usize)];
+                let p = rgba[src_row + (sx as usize)];
                 let a = (p >> 24) & 0xFF;
                 if a == 0 {
                     continue;

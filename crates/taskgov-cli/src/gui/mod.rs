@@ -5,8 +5,10 @@
 //! living Wiii Lab × TaskGov `Neko Peek` brand telemetry, real live search, Ports inspector,
 //! interactive Zero-TOCTOU process controls, and closed-form spring physics (`0%` extra idle CPU).
 
+mod analytics;
 mod charts;
 mod draw;
+mod grouping;
 mod i18n;
 mod icons;
 mod inspector;
@@ -20,26 +22,29 @@ mod views;
 mod welcome;
 
 use std::borrow::Cow;
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use taskgov_core::{
-    CpuTopologySnapshot, HandleSummary, PortEntry, SampleOptions, SystemCollector, SystemSnapshot,
-    SystemTelemetrySample,
+    CpuTopologySnapshot, HandleSummary, PortEntry, ProcessIdentity, SampleOptions, SystemCollector,
+    SystemSnapshot, SystemTelemetrySample,
 };
 use taskgov_policy::{GovernorConfig, GovernorDecision, GovernorRuntime, ManualActionKind};
-use taskgov_sys::{current_gdi_object_count, query_self_metrics};
+use taskgov_sys::{current_gdi_object_count, open_file_location, query_self_metrics};
 
 pub use self::i18n::Locale;
 pub use self::palette::ThemeMode;
 pub use self::runner::run_gui;
 pub use self::theme::GuiView;
 
+use self::grouping::{group_key_id, ProcessMetaCache};
 use self::i18n::{format_manual_action_toast, strings};
 use self::palette::ThemePalette;
 use self::state::{mark_onboarding_complete, should_show_welcome, GuiMotion, UiPrefs};
-use self::theme::{GuiOverlay, GuiSort, HitRect, HitTarget, WelcomeStage};
+use self::theme::{
+    GuiOverlay, GuiSort, HitRect, HitTarget, ProcCategoryFilter, ProcViewMode, WelcomeStage,
+};
 use crate::format::unix_now_ms;
 use crate::service_ipc::{
     fetch_inspect_handles, fetch_ports, fetch_tui_state, probe_service_pipe,
@@ -93,6 +98,11 @@ struct GuiApp {
     ui_gdi_objects: u32,
     active_view: GuiView,
     sort_by: GuiSort,
+    proc_view_mode: ProcViewMode,
+    proc_category: ProcCategoryFilter,
+    expanded_groups: HashSet<String>,
+    meta_cache: ProcessMetaCache,
+    terminate_confirm: Option<ProcessIdentity>,
     proc_scroll: usize,
     search_query: String,
     search_focused: bool,
@@ -172,6 +182,11 @@ impl GuiApp {
                     ui_gdi_objects,
                     active_view: opts.initial_view,
                     sort_by: GuiSort::Cpu,
+                    proc_view_mode: ProcViewMode::Grouped,
+                    proc_category: ProcCategoryFilter::All,
+                    expanded_groups: HashSet::new(),
+                    meta_cache: ProcessMetaCache::default(),
+                    terminate_confirm: None,
                     proc_scroll: 0,
                     search_query: String::new(),
                     search_focused: false,
@@ -238,6 +253,11 @@ impl GuiApp {
                 ui_gdi_objects,
                 active_view: opts.initial_view,
                 sort_by: GuiSort::Cpu,
+                proc_view_mode: ProcViewMode::Grouped,
+                proc_category: ProcCategoryFilter::All,
+                expanded_groups: HashSet::new(),
+                meta_cache: ProcessMetaCache::default(),
+                terminate_confirm: None,
                 proc_scroll: 0,
                 search_query: String::new(),
                 search_focused: false,
@@ -262,6 +282,7 @@ impl GuiApp {
         }
 
         let mut app = app.ok_or("failed to initialize GuiApp")?;
+        app.warm_visible_process_metadata();
         if app.active_view == GuiView::Ports {
             app.refresh_ports_now();
         }
@@ -343,24 +364,61 @@ impl GuiApp {
         };
     }
 
-    fn open_inspector_for_pid(&mut self, pid: u32) {
+    fn warm_visible_process_metadata(&mut self) {
+        let mut by_load: Vec<usize> = (0..self.snapshot.processes.len()).collect();
+        by_load.sort_by(|&a, &b| {
+            let pa = &self.snapshot.processes[a];
+            let pb = &self.snapshot.processes[b];
+            pb.cpu_percent
+                .total_cmp(&pa.cpu_percent)
+                .then_with(|| pb.working_set_bytes.cmp(&pa.working_set_bytes))
+        });
+        let top_refs: Vec<&taskgov_core::ProcessSnapshot> = by_load
+            .into_iter()
+            .take(36)
+            .map(|i| &self.snapshot.processes[i])
+            .collect();
+        self.meta_cache.warm_visible(&top_refs, 36);
+    }
+
+    fn open_inspector_for_identity(&mut self, id: ProcessIdentity) {
         self.active_view = GuiView::Processes;
         self.motion
             .nav_pill_y
             .set_target(GuiView::Processes.nav_pill_y());
         self.search_focused = false;
-        self.overlay = GuiOverlay::Inspector(pid);
+        self.terminate_confirm = None;
+        self.overlay = GuiOverlay::Inspector(id);
         self.inspector_cpu_history.clear();
         if let Some(p) = self
             .snapshot
             .processes
             .iter()
-            .find(|p| p.identity.pid == pid)
+            .find(|p| p.identity == id)
+            .cloned()
         {
             self.inspector_cpu_history.push_back(p.cpu_percent as f64);
+            let path = self.meta_cache.resolve_path(&p);
+            let _ = self
+                .meta_cache
+                .resolve_description(&p.name, path.as_deref());
         }
         self.inspector_handles = None;
-        self.refresh_inspector_handles(pid);
+        self.refresh_inspector_handles(id.pid);
+    }
+
+    fn open_inspector_for_pid(&mut self, pid: u32) {
+        if let Some(id) = self
+            .snapshot
+            .processes
+            .iter()
+            .find(|p| p.identity.pid == pid)
+            .map(|p| p.identity)
+        {
+            self.open_inspector_for_identity(id);
+        } else {
+            self.set_toast(strings(self.prefs.locale).toast_action_not_found, false);
+        }
     }
 
     fn refresh_inspector_handles(&mut self, pid: u32) {
@@ -387,13 +445,22 @@ impl GuiApp {
         }
     }
 
-    fn execute_manual_action(&mut self, pid: u32, action: ManualActionKind) {
+    fn execute_manual_action(&mut self, id: ProcessIdentity, action: ManualActionKind) {
+        let pid = id.pid;
+        let expected_ct = Some(id.creation_time_100ns);
         let locale = self.prefs.locale;
         let res = match &mut self.backend {
-            GuiBackend::ServiceClient { pipe, .. } => request_process_action(pipe, pid, action),
+            GuiBackend::ServiceClient { pipe, .. } => {
+                request_process_action(pipe, pid, expected_ct, action)
+            }
             GuiBackend::Standalone { runtime, .. } => {
-                let r =
-                    runtime.execute_manual_action(pid, action, Some(&self.snapshot), unix_now_ms());
+                let r = runtime.execute_manual_action_verified(
+                    pid,
+                    expected_ct,
+                    action,
+                    Some(&self.snapshot),
+                    unix_now_ms(),
+                );
                 self.active_restraints = runtime.active_restraint_count();
                 self.enforced_restraints = runtime.enforced_restraint_count();
                 self.manual_restrained_pids = runtime.manual_restrained_pids();
@@ -411,8 +478,15 @@ impl GuiApp {
                 } else {
                     self.manual_restrained_pids.retain(|&p| p != pid);
                 }
+                if action == ManualActionKind::Terminate && outcome.ok {
+                    // Close Inspector immediately so ServiceClient / paused mode never shows a dead drawer.
+                    self.overlay = GuiOverlay::None;
+                    self.terminate_confirm = None;
+                    self.inspector_handles = None;
+                    self.inspector_cpu_history.clear();
+                }
                 let _ = self.refresh();
-                if self.overlay.inspected_pid() == Some(pid) {
+                if self.overlay.inspected_identity() == Some(id) {
                     self.refresh_inspector_handles(pid);
                 }
             }
@@ -507,20 +581,22 @@ impl GuiApp {
             r_n,
         );
 
-        if let Some(pid) = self.overlay.inspected_pid() {
-            if let Some(p) = self
-                .snapshot
-                .processes
-                .iter()
-                .find(|p| p.identity.pid == pid)
-            {
+        if let Some(id) = self.overlay.inspected_identity() {
+            if let Some(p) = self.snapshot.processes.iter().find(|p| p.identity == id) {
                 if self.inspector_cpu_history.len() >= INSPECTOR_SPARK_CAP {
                     self.inspector_cpu_history.pop_front();
                 }
                 self.inspector_cpu_history.push_back(p.cpu_percent as f64);
+            } else {
+                // Close stale inspector & disarm End Task immediately on exit OR PID recycling.
+                self.overlay = GuiOverlay::None;
+                self.terminate_confirm = None;
+                self.inspector_handles = None;
+                self.inspector_cpu_history.clear();
             }
         }
 
+        self.warm_visible_process_metadata();
         if self.active_view == GuiView::Ports
             && self
                 .last_ports_poll
@@ -535,6 +611,7 @@ impl GuiApp {
     fn select_view(&mut self, v: GuiView) {
         self.active_view = v;
         self.search_focused = false;
+        self.terminate_confirm = None;
         self.motion.nav_pill_y.set_target(v.nav_pill_y());
         if v == GuiView::Ports {
             self.ports_scroll = 0;
@@ -612,11 +689,14 @@ impl GuiApp {
     fn scroll_active_list(&mut self, delta: isize) {
         match self.active_view {
             GuiView::Processes => {
-                let total = self.sorted_processes().len();
-                let cap = if self.show_all_rows || !self.search_query.is_empty() {
+                let total = self.display_rows().len();
+                let cap = if self.show_all_rows
+                    || !self.search_query.is_empty()
+                    || self.proc_category != ProcCategoryFilter::All
+                {
                     total
                 } else {
-                    25.min(total)
+                    28.min(total)
                 };
                 let max_idx = cap.saturating_sub(1);
                 self.proc_scroll =
@@ -680,10 +760,19 @@ impl GuiApp {
             }
             HitTarget::OpenWelcome => {
                 self.overlay = GuiOverlay::Welcome(WelcomeStage::Intro);
+                self.terminate_confirm = None;
                 self.motion.welcome_slide.snap(0.0);
             }
             HitTarget::SortBy(sort) => {
                 self.sort_by = sort;
+                self.proc_scroll = 0;
+            }
+            HitTarget::SetProcViewMode(mode) => {
+                self.proc_view_mode = mode;
+                self.proc_scroll = 0;
+            }
+            HitTarget::SetProcCategory(cat) => {
+                self.proc_category = cat;
                 self.proc_scroll = 0;
             }
             HitTarget::FocusSearch => {
@@ -693,18 +782,61 @@ impl GuiApp {
                 self.search_query.clear();
                 self.proc_scroll = 0;
             }
-            HitTarget::SelectProcessRow(idx) => {
-                if let Some(pid) = self.sorted_processes().get(idx).map(|p| p.identity.pid) {
-                    if self.overlay.inspected_pid() == Some(pid) {
-                        self.overlay = GuiOverlay::None;
-                    } else {
-                        self.open_inspector_for_pid(pid);
+            HitTarget::ToggleAppGroup(key_id) => {
+                if let Some(row) = self
+                    .display_rows()
+                    .into_iter()
+                    .find(|r| r.is_group && group_key_id(&r.group_key) == key_id)
+                {
+                    if !self.expanded_groups.remove(&row.group_key) {
+                        self.expanded_groups.insert(row.group_key);
                     }
                 }
             }
+            HitTarget::SelectProcessRow(id) => {
+                if self.overlay.inspected_identity() == Some(id) {
+                    self.overlay = GuiOverlay::None;
+                    self.terminate_confirm = None;
+                } else {
+                    self.open_inspector_for_identity(id);
+                }
+            }
             HitTarget::InspectRow { pid, .. } => self.open_inspector_for_pid(pid),
-            HitTarget::ManualAction(pid, action) => self.execute_manual_action(pid, action),
-            HitTarget::CloseInspector => self.overlay = GuiOverlay::None,
+            HitTarget::ManualAction(id, action) => {
+                self.terminate_confirm = None;
+                self.execute_manual_action(id, action);
+            }
+            HitTarget::OpenFileLocation(id) => {
+                let t = strings(self.prefs.locale);
+                let path = self
+                    .snapshot
+                    .processes
+                    .iter()
+                    .find(|p| p.identity == id)
+                    .cloned()
+                    .and_then(|p| self.meta_cache.resolve_path(&p));
+                match path {
+                    Some(p) => match open_file_location(&p) {
+                        Ok(()) => self.set_toast(t.toast_opened_folder, true),
+                        Err(e) => self.set_toast(e, false),
+                    },
+                    None => self.set_toast(t.toast_no_exe_path, false),
+                }
+            }
+            HitTarget::ArmTerminate(id) => {
+                self.terminate_confirm = Some(id);
+            }
+            HitTarget::CancelTerminate => {
+                self.terminate_confirm = None;
+            }
+            HitTarget::ConfirmTerminate(id) => {
+                self.terminate_confirm = None;
+                self.execute_manual_action(id, ManualActionKind::Terminate);
+            }
+            HitTarget::CloseInspector => {
+                self.overlay = GuiOverlay::None;
+                self.terminate_confirm = None;
+            }
             HitTarget::ToggleShowMore => self.show_all_rows = !self.show_all_rows,
             HitTarget::TogglePortsListen => {
                 self.ports_listen_only = !self.ports_listen_only;

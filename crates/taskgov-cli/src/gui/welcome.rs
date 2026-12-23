@@ -38,7 +38,7 @@ impl GuiApp {
         let cx = (w - card_w) / 2;
         let cy = (h - card_h) / 2;
 
-        // Calm centered onboarding sheet (single outer hairline, zero nested card walls).
+        // Calm centered onboarding sheet (whisper hairline, zero harsh 3D bevels).
         ops.push(DrawOp::RoundRect {
             x: cx,
             y: cy,
@@ -46,7 +46,7 @@ impl GuiApp {
             h: card_h,
             radius: 16,
             fill: Some(pal.bg_surface),
-            stroke: Some(pal.border_hair),
+            stroke: Some(pal.border_subtle),
         });
 
         // Subtle architectural top header band inside sheet with quick Theme + VI/EN switches.
@@ -91,7 +91,7 @@ impl GuiApp {
             h: 26,
             radius: 6,
             fill: Some(pal.bg_surface),
-            stroke: Some(pal.border_hair),
+            stroke: None,
         });
         draw_globe_icon(ops, lang_x + 8, top_btn_y + 7, pal.ink_secondary);
         push_text(
@@ -123,7 +123,7 @@ impl GuiApp {
             h: 26,
             radius: 6,
             fill: Some(pal.bg_surface),
-            stroke: Some(pal.border_hair),
+            stroke: None,
         });
         draw_theme_icon(
             ops,

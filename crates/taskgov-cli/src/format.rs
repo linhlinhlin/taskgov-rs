@@ -120,6 +120,7 @@ pub fn compact_action(action: &GovernorAction) -> String {
         } => format!("DeadlockCycle(fg={foreground_pid}, pid={involved_pid})"),
         GovernorAction::SwitchPowerPlan { plan_name, .. } => format!("Power({plan_name})"),
         GovernorAction::RestorePowerPlan { target_guid } => format!("RestorePower({target_guid})"),
+        GovernorAction::TerminateProcess => "TerminateProcess".into(),
     }
 }
 

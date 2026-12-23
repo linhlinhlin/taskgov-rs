@@ -8,6 +8,7 @@
 //! extra DLL/RSS cost.
 
 mod aa;
+mod app_icons;
 mod brand_vec;
 mod gdi;
 
@@ -48,6 +49,7 @@ const WM_CHAR: u32 = 0x0102;
 /// Win32 `WM_MOUSELEAVE` (`0x02A3`, defined in `winuser.h` alongside `TrackMouseEvent`).
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
+use self::app_icons::AppIconCache;
 use self::gdi::{
     create_taskgov_hicon, paint_draw_ops_hybrid, prewarm_font_set, write_dib_bmp_from_backbuffer,
     BrandCache, FontSet, OwnedIcon, PersistentBackBuffer, WindowDc,
@@ -169,6 +171,13 @@ pub enum DrawOp {
         armed: bool,
         load_norm: f32,
         paused: bool,
+    },
+    AppIcon {
+        x: i32,
+        y: i32,
+        size: i32,
+        path: String,
+        fallback_color: Rgb,
     },
     Text {
         x: i32,
@@ -421,6 +430,7 @@ struct RenderState {
     backbuffer: PersistentBackBuffer,
     fonts: FontSet,
     brands: BrandCache,
+    app_icons: AppIconCache,
 }
 
 /// Owned native Win32 desktop window with persistent DIB AA compositing and RAII cleanup.
@@ -604,6 +614,7 @@ impl NativeWindow {
                 backbuffer,
                 fonts,
                 brands: BrandCache::default(),
+                app_icons: AppIconCache::default(),
             }),
             _icon_big: icon_big,
             _icon_small: icon_small,
@@ -737,8 +748,9 @@ impl NativeWindow {
             ref mut backbuffer,
             ref fonts,
             ref mut brands,
+            ref mut app_icons,
         } = *st;
-        paint_draw_ops_hybrid(backbuffer, fonts, brands, dpi, ops);
+        paint_draw_ops_hybrid(backbuffer, fonts, brands, app_icons, dpi, ops);
 
         unsafe {
             let _ = BitBlt(win_dc.hdc, 0, 0, pw, ph, backbuffer.mem_dc.0, 0, 0, SRCCOPY);

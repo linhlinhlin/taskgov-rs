@@ -22,7 +22,7 @@ use taskgov_sys::{
     query_process_creation_time, MAX_IPC_FRAME_BYTES,
 };
 
-use crate::service_host::{query_daemon_pipe, DaemonSharedState};
+use crate::service_host::{query_daemon_pipe, DaemonSharedState, PendingManualAction};
 
 /// Typed snapshot payload returned by the Service `"tui_state"` IPC command for thin UI clients.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -542,8 +542,16 @@ fn handle_process_action_request(
         .get("action")
         .and_then(|v| serde_json::from_value::<ManualActionKind>(v.clone()).ok())
     else {
-        return json!({"ok": false, "error": "missing valid `action` (`restrain`|`restore`|`trim`)"});
+        return json!({"ok": false, "error": "missing valid `action` (`restrain`|`restore`|`trim`|`terminate`)"});
     };
+    let expected_ct = req
+        .get("expected_creation_time_100ns")
+        .and_then(|v| v.as_i64())
+        .or_else(|| {
+            req.get("creation_time_str")
+                .and_then(|v| v.as_str())
+                .and_then(|s| s.parse::<i64>().ok())
+        });
     let (tx, rx) = std::sync::mpsc::sync_channel::<ManualActionResult>(1);
     let req_id = {
         let Ok(mut st) = shared.lock() else {
@@ -557,7 +565,13 @@ fn handle_process_action_request(
         }
         st.next_manual_req_id = st.next_manual_req_id.wrapping_add(1);
         let id = st.next_manual_req_id;
-        st.pending_manual_action = Some((id, pid, action, tx));
+        st.pending_manual_action = Some(PendingManualAction {
+            req_id: id,
+            pid,
+            expected_creation_time_100ns: expected_ct,
+            action,
+            reply_tx: tx,
+        });
         id
     };
     notify_wake(wake_signal);
@@ -569,7 +583,7 @@ fn handle_process_action_request(
                 if st
                     .pending_manual_action
                     .as_ref()
-                    .is_some_and(|(id, ..)| *id == req_id)
+                    .is_some_and(|pending| pending.req_id == req_id)
                 {
                     st.pending_manual_action = None;
                 }
@@ -667,17 +681,19 @@ pub fn request_restore_all(pipe_name: &str) -> Result<(), String> {
     }
 }
 
-/// Requests an explicit Zero-TOCTOU manual process action (`restrain`, `restore`, `trim`) on the Service.
+/// Requests an explicit Zero-TOCTOU manual process action (`restrain`, `restore`, `trim`,
+/// `terminate`) on the Service, optionally anchored to `expected_creation_time_100ns`.
 pub fn request_process_action(
     pipe_name: &str,
     pid: u32,
+    expected_creation_time_100ns: Option<i64>,
     action: ManualActionKind,
 ) -> Result<ManualActionResult, String> {
-    let val = query_daemon_pipe(
-        pipe_name,
-        json!({"cmd": "process_action", "pid": pid, "action": action}),
-    )
-    .map_err(|e| e.to_string())?;
+    let mut payload = json!({"cmd": "process_action", "pid": pid, "action": action});
+    if let Some(ct) = expected_creation_time_100ns {
+        payload["expected_creation_time_100ns"] = json!(ct);
+    }
+    let val = query_daemon_pipe(pipe_name, payload).map_err(|e| e.to_string())?;
     if let Ok(parsed) = serde_json::from_value::<ManualActionResult>(val.clone()) {
         return Ok(parsed);
     }

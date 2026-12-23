@@ -472,6 +472,16 @@ impl VerifiedProcessHandle {
         self.pid
     }
 
+    #[inline]
+    pub(crate) fn raw_handle(&self) -> windows_sys::Win32::Foundation::HANDLE {
+        self.raw
+    }
+
+    /// Checks directly on this verified kernel handle whether the process runs at Realtime priority.
+    pub(crate) fn is_realtime(&self) -> SysResult<bool> {
+        Ok(read_priority_raw(self.raw)? == PriorityClass::Realtime)
+    }
+
     /// Snapshots the process's complete pre-intervention Win32/NT attributes: priority class,
     /// default CPU Set IDs, optional hard affinity mask, exact `ProcessPowerThrottling`,
     /// `ProcessMemoryPriority`, and `ProcessIoPriority`. Propagates query errors for every

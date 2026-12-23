@@ -5,6 +5,7 @@
 //! Welcome onboarding and Process Inspector into a single [`GuiOverlay`] union so overlapping
 //! modals are impossible at compile time.
 
+use taskgov_core::ProcessIdentity;
 use taskgov_policy::ManualActionKind;
 
 /// Primary desktop navigation section shown in `wtm gui`.
@@ -12,15 +13,17 @@ use taskgov_policy::ManualActionKind;
 pub enum GuiView {
     Processes,
     Performance,
+    Analytics,
     Activity,
     Ports,
     Diagnostics,
 }
 
 impl GuiView {
-    pub(super) const ALL: [Self; 5] = [
+    pub(super) const ALL: [Self; 6] = [
         Self::Processes,
         Self::Performance,
+        Self::Analytics,
         Self::Activity,
         Self::Ports,
         Self::Diagnostics,
@@ -31,17 +34,35 @@ impl GuiView {
         match self {
             Self::Processes => 0,
             Self::Performance => 1,
-            Self::Activity => 2,
-            Self::Ports => 3,
-            Self::Diagnostics => 4,
+            Self::Analytics => 2,
+            Self::Activity => 3,
+            Self::Ports => 4,
+            Self::Diagnostics => 5,
         }
     }
 
     /// Exact vertical pixel origin of the sidebar navigation pill for spring target tracking.
     #[inline]
     pub(super) const fn nav_pill_y(self) -> f64 {
-        76.0 + (self.index() as f64) * 40.0
+        70.0 + (self.index() as f64) * 36.0
     }
+}
+
+/// Process table organization mode (Task Manager parity: Grouped by default, Flat, or Tree).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProcViewMode {
+    Grouped,
+    Flat,
+    Tree,
+}
+
+/// Quick application category filter chips above the process list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum ProcCategoryFilter {
+    All,
+    Apps,
+    Background,
+    HighLoad,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,11 +81,12 @@ pub(super) enum WelcomeStage {
 }
 
 /// Exclusive overlay state: Welcome onboarding and Process Inspector can NEVER coexist.
+/// Anchors Inspector to exact [`ProcessIdentity`] `(pid, creation_time_100ns)` to block PID-reuse races.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum GuiOverlay {
     None,
     Welcome(WelcomeStage),
-    Inspector(u32),
+    Inspector(ProcessIdentity),
 }
 
 impl GuiOverlay {
@@ -83,9 +105,9 @@ impl GuiOverlay {
     }
 
     #[inline]
-    pub(super) const fn inspected_pid(self) -> Option<u32> {
+    pub(super) const fn inspected_identity(self) -> Option<ProcessIdentity> {
         match self {
-            Self::Inspector(pid) => Some(pid),
+            Self::Inspector(id) => Some(id),
             _ => None,
         }
     }
@@ -101,11 +123,18 @@ pub(super) enum HitTarget {
     ToggleLocale,
     OpenWelcome,
     SortBy(GuiSort),
+    SetProcViewMode(ProcViewMode),
+    SetProcCategory(ProcCategoryFilter),
     FocusSearch,
     ClearSearch,
-    SelectProcessRow(usize),
+    SelectProcessRow(ProcessIdentity),
+    ToggleAppGroup(u64),
     InspectRow { row: usize, pid: u32 },
-    ManualAction(u32, ManualActionKind),
+    ManualAction(ProcessIdentity, ManualActionKind),
+    OpenFileLocation(ProcessIdentity),
+    ArmTerminate(ProcessIdentity),
+    ConfirmTerminate(ProcessIdentity),
+    CancelTerminate,
     CloseInspector,
     ToggleShowMore,
     TogglePortsListen,
@@ -141,15 +170,19 @@ mod tests {
     fn overlay_union_prevents_overlapping_welcome_and_inspector() {
         let mut ov = GuiOverlay::Welcome(WelcomeStage::Intro);
         assert!(ov.is_welcome());
-        assert_eq!(ov.inspected_pid(), None);
+        assert_eq!(ov.inspected_identity(), None);
 
-        ov = GuiOverlay::Inspector(4242);
+        let id = ProcessIdentity {
+            pid: 4242,
+            creation_time_100ns: 123_456,
+        };
+        ov = GuiOverlay::Inspector(id);
         assert!(!ov.is_welcome());
         assert_eq!(ov.welcome_stage(), None);
-        assert_eq!(ov.inspected_pid(), Some(4242));
+        assert_eq!(ov.inspected_identity(), Some(id));
 
         ov = GuiOverlay::None;
         assert!(!ov.is_welcome());
-        assert_eq!(ov.inspected_pid(), None);
+        assert_eq!(ov.inspected_identity(), None);
     }
 }

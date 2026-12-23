@@ -1,6 +1,7 @@
 //! Event-driven Win32 window loop and headless/screenshot driver for `wtm gui`
 //! (`#![forbid(unsafe_code)]`).
 
+use std::collections::VecDeque;
 use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
@@ -70,12 +71,15 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
     let ctrl_c = install_ctrl_c_flag();
     let mut last_tick = Instant::now();
     let mut last_frame = Instant::now();
+    let mut pending_events: VecDeque<GuiEvent> = VecDeque::new();
     loop {
         if ctrl_c.load(Ordering::Acquire) {
             return Ok(());
         }
         let mut should_redraw = false;
-        for ev in win.poll_events() {
+        pending_events.extend(win.poll_events());
+        while let Some(ev) = pending_events.pop_front() {
+            let mut break_to_rebuild_hits = false;
             match ev {
                 GuiEvent::CloseRequested => return Ok(()),
                 GuiEvent::TextChar(ch) => {
@@ -84,6 +88,7 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                             app.search_query.push(ch);
                             app.proc_scroll = 0;
                             should_redraw = true;
+                            break_to_rebuild_hits = true;
                         }
                     } else if ch == '/'
                         && !app.overlay.is_welcome()
@@ -97,6 +102,7 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                     if app.search_query.pop().is_some() {
                         app.proc_scroll = 0;
                         should_redraw = true;
+                        break_to_rebuild_hits = true;
                     }
                 }
                 GuiEvent::Backspace => {}
@@ -106,16 +112,20 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                         app.search_focused = false;
                         app.proc_scroll = 0;
                         should_redraw = true;
+                        break_to_rebuild_hits = true;
                     } else {
                         match app.overlay {
                             GuiOverlay::Welcome(_) => {
                                 mark_onboarding_complete();
                                 app.overlay = GuiOverlay::None;
                                 should_redraw = true;
+                                break_to_rebuild_hits = true;
                             }
                             GuiOverlay::Inspector(_) => {
                                 app.overlay = GuiOverlay::None;
+                                app.terminate_confirm = None;
                                 should_redraw = true;
+                                break_to_rebuild_hits = true;
                             }
                             GuiOverlay::None => return Ok(()),
                         }
@@ -131,25 +141,32 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                                 app.overlay = GuiOverlay::Welcome(WelcomeStage::Setup);
                                 app.motion.welcome_slide.set_target(1.0);
                                 should_redraw = true;
+                                break_to_rebuild_hits = true;
                             }
                             GuiOverlay::Welcome(WelcomeStage::Setup) => {
                                 mark_onboarding_complete();
                                 app.overlay = GuiOverlay::None;
                                 should_redraw = true;
+                                break_to_rebuild_hits = true;
                             }
                             GuiOverlay::None if app.active_view == GuiView::Processes => {
-                                if let Some(pid) = app
-                                    .sorted_processes()
-                                    .get(app.proc_scroll)
-                                    .map(|p| p.identity.pid)
-                                {
-                                    app.open_inspector_for_pid(pid);
+                                if let Some(row) = app.display_rows().get(app.proc_scroll) {
+                                    if row.is_group {
+                                        if !app.expanded_groups.remove(&row.group_key) {
+                                            app.expanded_groups.insert(row.group_key.clone());
+                                        }
+                                    } else {
+                                        app.open_inspector_for_identity(row.identity);
+                                    }
                                     should_redraw = true;
+                                    break_to_rebuild_hits = true;
                                 }
                             }
                             GuiOverlay::Inspector(_) => {
                                 app.overlay = GuiOverlay::None;
+                                app.terminate_confirm = None;
                                 should_redraw = true;
+                                break_to_rebuild_hits = true;
                             }
                             _ => {}
                         }
@@ -168,30 +185,42 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                 GuiEvent::KeyChar('1') if !app.overlay.is_welcome() => {
                     app.select_view(GuiView::Processes);
                     should_redraw = true;
+                    break_to_rebuild_hits = true;
                 }
                 GuiEvent::KeyChar('2') if !app.overlay.is_welcome() => {
                     app.select_view(GuiView::Performance);
                     should_redraw = true;
+                    break_to_rebuild_hits = true;
                 }
                 GuiEvent::KeyChar('3') if !app.overlay.is_welcome() => {
-                    app.select_view(GuiView::Activity);
+                    app.select_view(GuiView::Analytics);
                     should_redraw = true;
+                    break_to_rebuild_hits = true;
                 }
                 GuiEvent::KeyChar('4') if !app.overlay.is_welcome() => {
-                    app.select_view(GuiView::Ports);
+                    app.select_view(GuiView::Activity);
                     should_redraw = true;
+                    break_to_rebuild_hits = true;
                 }
                 GuiEvent::KeyChar('5') if !app.overlay.is_welcome() => {
+                    app.select_view(GuiView::Ports);
+                    should_redraw = true;
+                    break_to_rebuild_hits = true;
+                }
+                GuiEvent::KeyChar('6') if !app.overlay.is_welcome() => {
                     app.select_view(GuiView::Diagnostics);
                     should_redraw = true;
+                    break_to_rebuild_hits = true;
                 }
                 GuiEvent::KeyChar('e') if !app.overlay.is_welcome() => {
                     app.toggle_mode();
                     should_redraw = true;
+                    break_to_rebuild_hits = true;
                 }
                 GuiEvent::KeyChar('x') if !app.overlay.is_welcome() => {
                     app.restore_all();
                     should_redraw = true;
+                    break_to_rebuild_hits = true;
                 }
                 GuiEvent::KeyChar(' ') if !app.overlay.is_welcome() => {
                     app.paused = !app.paused;
@@ -200,14 +229,17 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                 GuiEvent::Up if !app.overlay.is_welcome() => {
                     app.scroll_active_list(-1);
                     should_redraw = true;
+                    break_to_rebuild_hits = true;
                 }
                 GuiEvent::Down if !app.overlay.is_welcome() => {
                     app.scroll_active_list(1);
                     should_redraw = true;
+                    break_to_rebuild_hits = true;
                 }
                 GuiEvent::Wheel { delta } if delta != 0 && !app.overlay.is_welcome() => {
                     app.scroll_active_list(if delta > 0 { -2 } else { 2 });
                     should_redraw = true;
+                    break_to_rebuild_hits = true;
                 }
                 GuiEvent::Up | GuiEvent::Down | GuiEvent::Wheel { .. } => {}
                 GuiEvent::Hover { x, y } => {
@@ -226,6 +258,7 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                 GuiEvent::Click { x, y } => {
                     if app.handle_click(x, y, &hits) {
                         should_redraw = true;
+                        break_to_rebuild_hits = true;
                     }
                 }
                 GuiEvent::KeyChar('r') | GuiEvent::Repaint => {
@@ -233,8 +266,12 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
                         let _ = app.refresh();
                     }
                     should_redraw = true;
+                    break_to_rebuild_hits = true;
                 }
                 GuiEvent::KeyChar(_) => {}
+            }
+            if break_to_rebuild_hits {
+                break;
             }
         }
 
@@ -283,6 +320,10 @@ pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
             win.render_ops(&ops)?;
         }
 
+        // Immediately dispatch remaining queued input events after refreshing `hits`.
+        if !pending_events.is_empty() {
+            continue;
+        }
         // Event-driven sleep: 60 Hz strictly while springs are moving, quiet 33ms idle otherwise.
         let sleep_ms = if app.motion.is_active() { 16 } else { 33 };
         std::thread::sleep(Duration::from_millis(sleep_ms));

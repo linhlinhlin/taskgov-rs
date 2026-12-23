@@ -55,6 +55,9 @@ impl GuiApp {
             GuiView::Performance => {
                 self.draw_performance_view(&mut ops, content_x, content_y, content_w, content_h)
             }
+            GuiView::Analytics => {
+                self.draw_analytics_view(&mut ops, content_x, content_y, content_w, content_h)
+            }
             GuiView::Activity => self.draw_activity_view(
                 &mut ops, &mut hits, content_x, content_y, content_w, content_h,
             ),
@@ -73,19 +76,13 @@ impl GuiApp {
         let pal = self.palette();
         let t = strings(self.prefs.locale);
 
+        // Pure Linear / Fluent 2 tonal elevation: zero vertical 3D border seam on the sidebar.
         ops.push(DrawOp::FillRect {
             x: 0,
             y: 0,
             w: sw,
             h,
             color: pal.bg_sidebar,
-        });
-        ops.push(DrawOp::Line {
-            x1: sw - 1,
-            y1: 0,
-            x2: sw - 1,
-            y2: h,
-            color: pal.border_hair,
         });
 
         draw_brand_mark(
@@ -131,14 +128,14 @@ impl GuiApp {
             x: 12,
             y: pill_y,
             w: sw - 24,
-            h: 34,
+            h: 32,
             radius: 8,
             fill: Some(pal.bg_elevated),
             stroke: None,
         });
         ops.push(DrawOp::RoundRect {
             x: 14,
-            y: pill_y + 8,
+            y: pill_y + 7,
             w: 3,
             h: 18,
             radius: 1,
@@ -147,7 +144,7 @@ impl GuiApp {
         });
 
         let decisions_len = self.decisions_len();
-        let mut ny = 76;
+        let mut ny = 70;
         for view in GuiView::ALL {
             let active = self.active_view == view;
             let hovered = self.hovered_target == Some(HitTarget::SelectView(view)) && !active;
@@ -161,7 +158,7 @@ impl GuiApp {
                     x: 12,
                     y: ny,
                     w: sw - 24,
-                    h: 34,
+                    h: 32,
                     radius: 8,
                     fill: Some(hcol),
                     stroke: None,
@@ -173,11 +170,11 @@ impl GuiApp {
             } else {
                 pal.ink_muted
             };
-            draw_nav_icon(ops, view, 24, ny + 10, icon_col);
+            draw_nav_icon(ops, view, 24, ny + 9, icon_col);
             push_text(
                 ops,
                 46,
-                ny + 7,
+                ny + 6,
                 sw - 96,
                 20,
                 view_label(view, self.prefs.locale),
@@ -195,7 +192,7 @@ impl GuiApp {
                 push_text(
                     ops,
                     sw - 54,
-                    ny + 8,
+                    ny + 7,
                     34,
                     18,
                     &decisions_len.to_string(),
@@ -209,7 +206,7 @@ impl GuiApp {
                 push_text(
                     ops,
                     sw - 54,
-                    ny + 8,
+                    ny + 7,
                     34,
                     18,
                     &self.filtered_ports().len().to_string(),
@@ -224,10 +221,10 @@ impl GuiApp {
                 x: 12,
                 y: ny,
                 w: sw - 24,
-                h: 34,
+                h: 32,
                 target: HitTarget::SelectView(view),
             });
-            ny += 40;
+            ny += 36;
         }
 
         let link_text = match &self.backend {
@@ -269,23 +266,32 @@ impl GuiApp {
             false,
         );
 
+        // Borderless ghost sidebar footer controls (soft tonal hover pill only, zero 3D outlines).
         let half_w = (sw - 34) / 2;
         let ctrl_y = h - 78;
         let theme_hovered = self.hovered_target == Some(HitTarget::ToggleTheme);
-        ops.push(DrawOp::RoundRect {
-            x: 14,
-            y: ctrl_y,
-            w: half_w,
-            h: 28,
-            radius: 7,
-            fill: Some(if theme_hovered {
-                pal.bg_elevated
+        if theme_hovered {
+            ops.push(DrawOp::RoundRect {
+                x: 14,
+                y: ctrl_y,
+                w: half_w,
+                h: 28,
+                radius: 7,
+                fill: Some(pal.bg_hover),
+                stroke: None,
+            });
+        }
+        draw_theme_icon(
+            ops,
+            pal.is_dark,
+            24,
+            ctrl_y + 8,
+            if theme_hovered {
+                pal.ink_primary
             } else {
-                pal.bg_surface
-            }),
-            stroke: Some(pal.border_hair),
-        });
-        draw_theme_icon(ops, pal.is_dark, 24, ctrl_y + 8, pal.ink_primary);
+                pal.ink_secondary
+            },
+        );
         push_text(
             ops,
             42,
@@ -297,8 +303,12 @@ impl GuiApp {
             } else {
                 t.theme_dark_short
             },
-            pal.ink_secondary,
-            true,
+            if theme_hovered {
+                pal.ink_primary
+            } else {
+                pal.ink_secondary
+            },
+            false,
             false,
             FontTier::Small,
             false,
@@ -314,20 +324,27 @@ impl GuiApp {
         let lang_x = 14 + half_w + 6;
         let lang_w = sw - 14 - lang_x;
         let lang_hovered = self.hovered_target == Some(HitTarget::ToggleLocale);
-        ops.push(DrawOp::RoundRect {
-            x: lang_x,
-            y: ctrl_y,
-            w: lang_w,
-            h: 28,
-            radius: 7,
-            fill: Some(if lang_hovered {
-                pal.bg_elevated
+        if lang_hovered {
+            ops.push(DrawOp::RoundRect {
+                x: lang_x,
+                y: ctrl_y,
+                w: lang_w,
+                h: 28,
+                radius: 7,
+                fill: Some(pal.bg_hover),
+                stroke: None,
+            });
+        }
+        draw_globe_icon(
+            ops,
+            lang_x + 12,
+            ctrl_y + 8,
+            if lang_hovered {
+                pal.ink_primary
             } else {
-                pal.bg_surface
-            }),
-            stroke: Some(pal.border_hair),
-        });
-        draw_globe_icon(ops, lang_x + 12, ctrl_y + 8, pal.ink_primary);
+                pal.ink_secondary
+            },
+        );
         push_text(
             ops,
             lang_x + 30,
@@ -335,7 +352,11 @@ impl GuiApp {
             lang_w - 36,
             16,
             self.prefs.locale.switch_label(),
-            pal.ink_primary,
+            if lang_hovered {
+                pal.ink_primary
+            } else {
+                pal.ink_secondary
+            },
             true,
             false,
             FontTier::Small,
@@ -350,7 +371,7 @@ impl GuiApp {
         });
 
         let guide_hovered = self.hovered_target == Some(HitTarget::OpenWelcome);
-        draw_button(
+        draw_ghost_button(
             ops,
             hits,
             14,
@@ -359,12 +380,15 @@ impl GuiApp {
             28,
             t.welcome_guide,
             if guide_hovered {
-                pal.bg_elevated
+                Some(pal.bg_hover)
             } else {
-                pal.bg_sidebar
+                None
             },
-            pal.border_hair,
-            pal.ink_secondary,
+            if guide_hovered {
+                pal.ink_primary
+            } else {
+                pal.ink_muted
+            },
             HitTarget::OpenWelcome,
         );
     }
@@ -484,14 +508,14 @@ impl GuiApp {
             if self.paused || pause_hov {
                 pal.bg_elevated
             } else {
-                pal.bg_canvas
+                pal.bg_surface
             },
             if self.paused {
-                pal.border_strong
-            } else {
                 pal.border_hair
+            } else {
+                pal.border_subtle
             },
-            if self.paused {
+            if self.paused || pause_hov {
                 pal.ink_primary
             } else {
                 pal.ink_secondary
@@ -512,10 +536,14 @@ impl GuiApp {
                 if rest_hov {
                     pal.bg_elevated
                 } else {
-                    pal.bg_canvas
+                    pal.bg_surface
                 },
-                pal.border_hair,
-                pal.ink_secondary,
+                pal.border_subtle,
+                if rest_hov {
+                    pal.ink_primary
+                } else {
+                    pal.ink_secondary
+                },
                 HitTarget::RestoreAll,
             );
         }
@@ -554,6 +582,45 @@ pub(super) fn draw_button(
         label,
         text_color,
         true,
+        FontTier::Small,
+    );
+    hits.push(HitRect { x, y, w, h, target });
+}
+
+/// Borderless ghost button revealing a flat tonal pill only when active/hovered (zero 3D edges).
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_ghost_button(
+    ops: &mut Vec<DrawOp>,
+    hits: &mut Vec<HitRect>,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    label: &str,
+    fill: Option<Rgb>,
+    text_color: Rgb,
+    target: HitTarget,
+) {
+    if let Some(bg) = fill {
+        ops.push(DrawOp::RoundRect {
+            x,
+            y,
+            w,
+            h,
+            radius: 7,
+            fill: Some(bg),
+            stroke: None,
+        });
+    }
+    push_text_centered(
+        ops,
+        x + 6,
+        y,
+        (w - 12).max(16),
+        h,
+        label,
+        text_color,
+        fill.is_some(),
         FontTier::Small,
     );
     hits.push(HitRect { x, y, w, h, target });

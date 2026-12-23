@@ -228,6 +228,10 @@ pub struct SystemTelemetrySample {
 pub struct SystemSnapshot {
     pub sample: SystemTelemetrySample,
     pub logical_cpu_count: usize,
+    #[serde(default)]
+    pub per_core_cpu_percent: Vec<f32>,
+    #[serde(default)]
+    pub system_uptime_secs: u64,
     pub processes: Vec<ProcessSnapshot>,
     #[serde(default)]
     pub wct_dependency: WctDependencyGraph,

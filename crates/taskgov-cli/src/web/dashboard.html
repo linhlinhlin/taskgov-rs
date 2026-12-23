@@ -23,16 +23,17 @@
   &:has(> head > meta[name="color-scheme"][content="dark"]) { color-scheme: dark; }
   &:has(> head > meta[name="color-scheme"][content="light"]) { color-scheme: light; }
 
-  /* Art-directed OKLCH Dual-Polarity System
+  /* Art-directed OKLCH Dual-Polarity System (Linear / Fluent 2 Tonal Elevation — zero 3D borders)
      Light: Warm Ceramic Paper & Carbon Ink | Dark: Obsidian Slate & Warm Lacquer */
-  --bg: light-dark(oklch(0.972 0.006 85), oklch(0.155 0.009 262));
-  --sidebar: light-dark(oklch(0.946 0.008 85), oklch(0.180 0.010 262));
-  --surface: light-dark(oklch(0.996 0.002 85), oklch(0.205 0.011 262));
-  --surface-2: light-dark(oklch(0.916 0.010 85), oklch(0.252 0.013 262));
-  --hover: light-dark(oklch(0.935 0.009 85), oklch(0.228 0.012 262));
-  --hair: light-dark(oklch(0.875 0.010 85), oklch(0.295 0.012 262));
-  --hair-soft: light-dark(oklch(0.910 0.008 85), oklch(0.245 0.011 262));
-  --hair-strong: light-dark(oklch(0.745 0.012 85), oklch(0.395 0.014 262));
+  --bg: light-dark(oklch(0.978 0.005 85), oklch(0.148 0.009 262));
+  --sidebar: light-dark(oklch(0.948 0.007 85), oklch(0.172 0.010 262));
+  --surface: light-dark(oklch(0.996 0.002 85), oklch(0.194 0.011 262));
+  --surface-2: light-dark(oklch(0.922 0.008 85), oklch(0.236 0.012 262));
+  --hover: light-dark(oklch(0.938 0.007 85), oklch(0.214 0.011 262));
+  --hair-subtle: light-dark(oklch(0.918 0.007 85), oklch(0.230 0.009 262));
+  --hair: light-dark(oklch(0.892 0.008 85), oklch(0.258 0.010 262));
+  --hair-soft: light-dark(oklch(0.926 0.006 85), oklch(0.218 0.009 262));
+  --hair-strong: light-dark(oklch(0.775 0.011 85), oklch(0.355 0.013 262));
 
   --ink: light-dark(oklch(0.195 0.014 262), oklch(0.955 0.006 85));
   --ink-2: light-dark(oklch(0.390 0.014 262), oklch(0.775 0.008 260));
@@ -44,7 +45,7 @@
 
   --signal: light-dark(oklch(0.515 0.200 27), oklch(0.680 0.190 27));
   --signal-btn: light-dark(oklch(0.515 0.200 27), oklch(0.545 0.205 27));
-  --signal-btn-hover: light-dark(oklch(0.465 0.200 27), oklch(0.595 0.205 27));
+  --signal-btn-hover: light-dark(oklch(0.465 0.200 27), oklch(0.505 0.205 27));
   --signal-bg: light-dark(oklch(0.938 0.030 27), oklch(0.245 0.062 27));
   --signal-ink: oklch(0.994 0.002 85);
 
@@ -57,7 +58,7 @@
   --neko-head-stroke: light-dark(rgb(42 41 40 / 0.18), transparent);
   --neko-eye: #2A2928;
   --neko-arc: light-dark(#D64227, #E85B3F);
-  --shadow-modal: 0 24px 64px light-dark(oklch(0.18 0.01 262 / 0.18), oklch(0.05 0.01 262 / 0.65));
+  --shadow-modal: 0 20px 52px light-dark(oklch(0.18 0.01 262 / 0.14), oklch(0.05 0.01 262 / 0.52));
   --backdrop: light-dark(oklch(0.18 0.01 262 / 0.36), oklch(0.06 0.01 262 / 0.72));
 
   --radius-sm: 7px;
@@ -109,8 +110,6 @@ html, body {
   -webkit-font-smoothing: antialiased;
 }
 
-html:has(dialog:modal) { overflow: hidden; }
-
 .sr-only {
   position: absolute;
   width: 1px;
@@ -139,9 +138,9 @@ html:has(dialog:modal) { overflow: hidden; }
   min-height: 100dvh;
 }
 
+/* Pure Linear / Fluent 2 tonal sidebar — zero vertical 3D border seam */
 .sidebar {
   background: var(--sidebar);
-  border-right: 1px solid var(--hair);
   padding: 18px 12px 16px;
   display: flex;
   flex-direction: column;
@@ -299,9 +298,8 @@ dialog[data-paused="true"] .wiii-mark .neko-nap { display: inline; }
 .sidebar-foot {
   display: flex;
   flex-direction: column;
-  gap: 9px;
-  padding-top: 12px;
-  border-top: 1px solid var(--hair);
+  gap: 7px;
+  padding-top: 8px;
 }
 
 .conn-status {
@@ -378,11 +376,11 @@ dialog[data-paused="true"] .wiii-mark .neko-nap { display: inline; }
   gap: 8px;
 }
 
-/* Tactile buttons (Emil Kowalski Balloon Rule: 0.97 press feedback, never scale 0) */
+/* Tactile buttons (Emil Kowalski Balloon Rule: 0.97 press feedback, whisper flat hairlines) */
 .btn {
   appearance: none;
-  border: 1px solid var(--hair);
-  background: transparent;
+  border: 1px solid var(--hair-subtle);
+  background: var(--surface);
   color: var(--ink-2);
   font-family: var(--font-ui);
   font-size: 13px;
@@ -399,7 +397,7 @@ dialog[data-paused="true"] .wiii-mark .neko-nap { display: inline; }
   transition: background-color 140ms ease, border-color 140ms ease, color 140ms ease,
               transform 160ms cubic-bezier(0.22, 1, 0.36, 1);
 }
-.btn:hover { background: var(--hover); border-color: var(--hair-strong); color: var(--ink); }
+.btn:hover { background: var(--hover); border-color: var(--hair); color: var(--ink); }
 .btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 2px; }
 @media (prefers-reduced-motion: no-preference) {
   .btn:active { transform: scale(0.97); }
@@ -413,28 +411,90 @@ dialog[data-paused="true"] .wiii-mark .neko-nap { display: inline; }
 }
 .btn-primary:hover { background: var(--primary-hover); border-color: var(--primary-hover); color: var(--primary-ink); }
 
-.btn-primary[data-enforcing="true"] {
+.btn-primary[data-enforcing="true"],
+.btn-danger {
   background: var(--signal-btn);
   border-color: var(--signal-btn);
   color: var(--signal-ink);
+  font-weight: 600;
 }
-.btn-primary[data-enforcing="true"]:hover {
+.btn-primary[data-enforcing="true"]:hover,
+.btn-danger:hover {
   background: var(--signal-btn-hover);
   border-color: var(--signal-btn-hover);
   color: var(--signal-ink);
 }
 
+/* Borderless ghost controls for sidebar footer & secondary chrome (zero boxed 3D outlines) */
 .btn-quiet {
   width: 100%;
   font-size: 12px;
   padding: 6px 9px;
-  background: var(--surface);
+  background: transparent;
+  border-color: transparent;
+  color: var(--ink-2);
+}
+.btn-quiet:hover {
+  background: var(--hover);
+  border-color: transparent;
+  color: var(--ink);
 }
 .btn-active {
   background: var(--surface-2);
-  border-color: var(--hair-strong);
+  border-color: var(--hair);
   color: var(--ink);
 }
+
+/* Segmented control & filter pills (flat tonal elevation) */
+.segmented {
+  display: inline-flex;
+  align-items: center;
+  background: var(--surface);
+  padding: 3px;
+  border-radius: 8px;
+  gap: 2px;
+}
+.seg-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 5px 10px;
+  border-radius: 6px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.seg-btn:hover { color: var(--ink); background: var(--hover); }
+.seg-btn[aria-pressed="true"] { background: var(--surface-2); color: var(--ink); font-weight: 600; }
+.seg-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
+
+.filter-pills-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+.filter-pills { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
+.pill-btn {
+  appearance: none;
+  border: none;
+  background: transparent;
+  color: var(--ink-muted);
+  font-family: var(--font-ui);
+  font-size: 12px;
+  font-weight: 500;
+  padding: 4px 10px;
+  border-radius: 7px;
+  cursor: pointer;
+  transition: background-color 120ms ease, color 120ms ease;
+}
+.pill-btn:hover { background: var(--hover); color: var(--ink); }
+.pill-btn[aria-pressed="true"] { background: var(--surface-2); color: var(--ink); font-weight: 600; }
+.pill-btn:focus-visible { outline: 2px solid var(--focus); outline-offset: 1px; }
 
 /* Borderless 4-metric summary strip */
 .summary-strip {
@@ -442,7 +502,7 @@ dialog[data-paused="true"] .wiii-mark .neko-nap { display: inline; }
   grid-template-columns: repeat(4, minmax(0, 1fr));
   gap: 18px;
   padding-bottom: 18px;
-  border-bottom: 1px solid var(--hair);
+  border-bottom: 1px solid var(--hair-subtle);
 }
 .summary-cell {
   display: flex;
@@ -519,7 +579,7 @@ dialog[data-paused="true"] .wiii-mark .neko-nap { display: inline; }
 .search-input {
   width: 100%;
   background: var(--surface);
-  border: 1px solid var(--hair);
+  border: 1px solid var(--hair-subtle);
   color: var(--ink);
   font-family: var(--font-ui);
   font-size: 13px;
@@ -654,6 +714,141 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
   .data-table tbody tr:hover .cell-chev svg { transform: translateX(2px); }
 }
 
+.proc-name-cell {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+.proc-disc {
+  width: 16px;
+  height: 16px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  color: var(--ink-muted);
+  flex-shrink: 0;
+  transition: transform 140ms ease;
+}
+.proc-disc[data-expanded="true"] { transform: rotate(90deg); color: var(--ink); }
+.app-ico {
+  width: 18px;
+  height: 18px;
+  border-radius: 4px;
+  flex-shrink: 0;
+  object-fit: contain;
+}
+.app-ico-lg { width: 24px; height: 24px; border-radius: 5px; flex-shrink: 0; }
+.proc-label-stack {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  min-width: 0;
+  overflow: hidden;
+}
+.proc-friendly {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proc-group-row .proc-friendly { font-weight: 550; }
+.proc-count-pill {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  background: var(--surface-2);
+  padding: 0 6px;
+  border-radius: 5px;
+  flex-shrink: 0;
+}
+.proc-exe-sub {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.proc-child-row th[scope="row"] { color: var(--ink-2); }
+.tree-indent { display: inline-block; flex-shrink: 0; border-left: 1px solid var(--hair); height: 18px; margin-right: 4px; }
+
+/* Per-core CPU live grid & Analytics cards */
+.per-core-card,
+.analytics-card {
+  background: var(--surface);
+  border: 1px solid var(--hair-subtle);
+  border-radius: var(--radius);
+  padding: 15px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+.per-core-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(56px, 1fr));
+  gap: 8px;
+}
+.core-bar-cell { display: flex; flex-direction: column; gap: 4px; }
+.core-track {
+  height: 36px;
+  background: var(--bg);
+  border-radius: 5px;
+  overflow: hidden;
+  display: flex;
+  align-items: flex-end;
+}
+.core-fill {
+  width: 100%;
+  background: var(--focus);
+  border-radius: 4px 4px 0 0;
+  transition: height 220ms ease;
+}
+.core-fill[data-hot="true"] { background: var(--signal); }
+.core-lbl {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  color: var(--ink-muted);
+  font-variant-numeric: tabular-nums;
+  display: flex;
+  justify-content: space-between;
+}
+
+.analytics-stack { display: flex; flex-direction: column; gap: 16px; }
+.mem-bar-track {
+  height: 12px;
+  border-radius: 6px;
+  background: var(--bg);
+  overflow: hidden;
+  display: flex;
+}
+.mem-seg-active { background: var(--focus); height: 100%; }
+.mem-seg-cache { background: var(--hair-strong); height: 100%; }
+.mem-legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 18px;
+  font-family: var(--font-mono);
+  font-size: 12px;
+  color: var(--ink-2);
+}
+.mem-leg-item { display: inline-flex; align-items: center; gap: 7px; }
+.mem-dot { width: 8px; height: 8px; border-radius: 50%; flex-shrink: 0; }
+.analytics-split {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 14px;
+}
+.rank-list { display: flex; flex-direction: column; gap: 11px; }
+.rank-item { display: flex; flex-direction: column; gap: 5px; }
+.rank-head { display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 13px; }
+.rank-name { display: inline-flex; align-items: center; gap: 8px; min-width: 0; color: var(--ink); }
+.rank-val { font-family: var(--font-mono); font-size: 12px; font-weight: 600; color: var(--ink-2); font-variant-numeric: tabular-nums; }
+.rank-val[data-hot="true"] { color: var(--signal); }
+.rank-track { height: 5px; background: var(--bg); border-radius: 3px; overflow: hidden; margin-left: 26px; }
+.rank-fill { height: 100%; background: var(--hair-strong); border-radius: 3px; }
+.rank-fill[data-top="true"] { background: var(--focus); }
+.rank-fill[data-hot="true"] { background: var(--signal); }
+
 .show-more-row { display: flex; justify-content: flex-start; padding-top: 4px; }
 
 @container (width < 660px) {
@@ -695,7 +890,7 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
 .chart-card {
   position: relative;
   background: var(--surface);
-  border: 1px solid var(--hair);
+  border: 1px solid var(--hair-subtle);
   border-radius: var(--radius);
   padding: 16px 18px 14px;
   display: flex;
@@ -786,7 +981,7 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
 
 .diag-gate {
   background: var(--surface);
-  border: 1px solid var(--hair);
+  border: 1px solid var(--hair-subtle);
   border-radius: var(--radius);
   padding: 18px 20px;
   display: flex;
@@ -815,7 +1010,7 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
 /* Native <dialog> top-layer animation (modern-web-guidance: @starting-style + overlay + allow-discrete) */
 dialog {
   padding: 0;
-  border: 1px solid var(--hair-strong);
+  border: 1px solid var(--hair);
   border-radius: var(--radius-lg);
   background: var(--surface);
   color: var(--ink);
@@ -832,6 +1027,7 @@ dialog {
 }
 dialog::backdrop {
   background-color: transparent;
+  overflow: hidden;
   overscroll-behavior: contain;
   transition-property: background-color, display, overlay;
   transition-duration: 0.22s;
@@ -1034,7 +1230,7 @@ dialog[open]:where(:not([data-closing])) {
   .prefs-row { display: flex; gap: 6px; }
   .btn-quiet { width: auto; }
   .summary-strip { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-  .charts-grid { grid-template-columns: 1fr; }
+  .charts-grid, .analytics-split { grid-template-columns: 1fr; }
   .diag-row { grid-template-columns: 1fr; gap: 3px; }
   .setup-row { grid-template-columns: 1fr; gap: 10px; }
   .welcome-facts { grid-template-columns: 1fr; }
@@ -1076,6 +1272,12 @@ dialog[open]:where(:not([data-closing])) {
         <span class="nav-item-main">
           <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><polyline points="2 10.5 5 10.5 7.2 4.5 10.5 13.5 12.8 8 16 8"/></svg>
           <span data-i18n="nav_performance">Performance</span>
+        </span>
+      </button>
+      <button type="button" class="nav-item" data-view="analytics">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><line x1="4" y1="14.5" x2="4" y2="9.5"/><line x1="9" y1="14.5" x2="9" y2="6.2"/><line x1="14" y1="14.5" x2="14" y2="3.5"/><line x1="2" y1="15" x2="16" y2="15"/></svg>
+          <span data-i18n="nav_analytics">Analytics</span>
         </span>
       </button>
       <button type="button" class="nav-item" data-view="activity">
@@ -1175,6 +1377,11 @@ dialog[open]:where(:not([data-closing])) {
             <button type="button" class="btn" id="btn-clear-filter" hidden data-i18n="clear">Clear</button>
           </div>
           <div class="toolbar-right">
+            <div class="segmented" role="group" aria-label="Process layout mode" id="proc-mode-seg">
+              <button type="button" class="seg-btn" data-mode="grouped" aria-pressed="true" data-i18n="mode_grouped">Grouped</button>
+              <button type="button" class="seg-btn" data-mode="flat" aria-pressed="false" data-i18n="mode_flat">Flat</button>
+              <button type="button" class="seg-btn" data-mode="tree" aria-pressed="false" data-i18n="mode_tree">Tree</button>
+            </div>
             <label class="mobile-sort-wrap">
               <span data-i18n="sort_lbl">Sort</span>
               <select id="mobile-sort" class="mobile-sort-select" aria-label="Sort processes">
@@ -1185,8 +1392,16 @@ dialog[open]:where(:not([data-closing])) {
                 <option value="name" data-i18n="col_process">Process</option>
               </select>
             </label>
-            <span class="reconcile-text" id="reconcile-meta"></span>
           </div>
+        </div>
+        <div class="filter-pills-bar">
+          <div class="filter-pills" role="group" aria-label="Process category" id="proc-cat-pills">
+            <button type="button" class="pill-btn" data-cat="all" aria-pressed="true" data-i18n="cat_all">All</button>
+            <button type="button" class="pill-btn" data-cat="apps" aria-pressed="false" data-i18n="cat_apps">Apps</button>
+            <button type="button" class="pill-btn" data-cat="background" aria-pressed="false" data-i18n="cat_bg">Background</button>
+            <button type="button" class="pill-btn" data-cat="high" aria-pressed="false" data-i18n="cat_high">High load</button>
+          </div>
+          <span class="reconcile-text" id="reconcile-meta"></span>
         </div>
 
         <span class="sr-only" id="sort-status" role="status" aria-live="polite"></span>
@@ -1224,6 +1439,13 @@ dialog[open]:where(:not([data-closing])) {
 
     <section class="view-panel" id="panel-performance" hidden>
       <div class="charts-grid">
+        <article class="per-core-card span-2" id="card-per-core" hidden>
+          <div class="chart-head">
+            <span class="chart-title" data-i18n="perf_per_core_title">Live per-logical-core CPU utilization</span>
+            <span class="reconcile-text" id="perf-core-meta"></span>
+          </div>
+          <div class="per-core-grid" id="per-core-grid"></div>
+        </article>
         <article class="chart-card" id="card-cpu">
           <div class="chart-head">
             <span class="chart-title" data-i18n="metric_cpu">CPU</span>
@@ -1279,6 +1501,56 @@ dialog[open]:where(:not([data-closing])) {
           <div class="chart-sub" id="perf-net-sub"></div>
           <svg class="chart-svg" id="chart-net" viewBox="0 0 860 114" preserveAspectRatio="none" role="img" aria-label="Network throughput history"></svg>
         </article>
+      </div>
+    </section>
+
+    <section class="view-panel" id="panel-analytics" hidden>
+      <div class="analytics-stack">
+        <div class="summary-strip" aria-label="Session statistics">
+          <div class="summary-cell">
+            <span class="summary-label" data-i18n="analytics_uptime">System uptime</span>
+            <span class="summary-value" id="stat-uptime">—</span>
+          </div>
+          <div class="summary-cell">
+            <span class="summary-label" data-i18n="analytics_cpu_stats">Avg / peak CPU</span>
+            <span class="summary-value" id="stat-cpu-avg">—</span>
+          </div>
+          <div class="summary-cell">
+            <span class="summary-label" data-i18n="analytics_latency_pct">Latency p50 / p95 / p99</span>
+            <span class="summary-value" id="stat-lat-pct">—</span>
+          </div>
+          <div class="summary-cell">
+            <span class="summary-label" data-i18n="analytics_interventions">Actions & trimmed RAM</span>
+            <span class="summary-value" id="stat-actions">—</span>
+          </div>
+        </div>
+
+        <article class="analytics-card">
+          <div class="chart-head">
+            <span class="chart-title" data-i18n="analytics_mem_comp">Physical memory composition</span>
+            <span class="reconcile-text" id="stat-mem-summary">—</span>
+          </div>
+          <div class="mem-bar-track" aria-hidden="true">
+            <div class="mem-seg-active" id="mem-seg-active" style="width:0%"></div>
+            <div class="mem-seg-cache" id="mem-seg-cache" style="width:0%"></div>
+          </div>
+          <div class="mem-legend" id="stat-mem-legend"></div>
+        </article>
+
+        <div class="analytics-split">
+          <article class="analytics-card">
+            <div class="chart-head">
+              <span class="chart-title" data-i18n="analytics_top_cpu">Top 5 apps by CPU</span>
+            </div>
+            <div class="rank-list" id="rank-top-cpu"></div>
+          </article>
+          <article class="analytics-card">
+            <div class="chart-head">
+              <span class="chart-title" data-i18n="analytics_top_mem">Top 5 apps by memory</span>
+            </div>
+            <div class="rank-list" id="rank-top-mem"></div>
+          </article>
+        </div>
       </div>
     </section>
 
@@ -1422,9 +1694,12 @@ dialog[open]:where(:not([data-closing])) {
 
 <dialog id="inspect-dialog" class="inspect-modal" closedby="any" aria-labelledby="inspect-title">
   <div class="inspect-head">
-    <div style="min-width: 0;">
-      <h2 class="inspect-title" id="inspect-title">Process</h2>
-      <p class="inspect-path" id="inspect-path"></p>
+    <div style="display:flex;align-items:center;gap:12px;min-width:0;">
+      <img class="app-ico-lg" id="inspect-icon" src="" alt="" hidden>
+      <div style="min-width: 0;">
+        <h2 class="inspect-title" id="inspect-title">Process</h2>
+        <p class="inspect-path" id="inspect-path"></p>
+      </div>
     </div>
     <button type="button" class="btn" id="btn-close-inspect">
       <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><line x1="4.5" y1="4.5" x2="13.5" y2="13.5"/><line x1="13.5" y1="4.5" x2="4.5" y2="13.5"/></svg>
@@ -1438,6 +1713,18 @@ dialog[open]:where(:not([data-closing])) {
       </button>
       <button type="button" class="btn" id="btn-inspect-trim">
         <span data-i18n="act_trim">Trim memory</span>
+      </button>
+      <button type="button" class="btn" id="btn-inspect-folder">
+        <span data-i18n="act_open_folder">Open folder</span>
+      </button>
+      <button type="button" class="btn" id="btn-inspect-end">
+        <span data-i18n="act_end_task">End task</span>
+      </button>
+      <button type="button" class="btn btn-danger" id="btn-inspect-confirm-end" hidden>
+        <span data-i18n="act_confirm_end">Confirm end?</span>
+      </button>
+      <button type="button" class="btn" id="btn-inspect-cancel-end" hidden>
+        <span data-i18n="act_cancel">Cancel</span>
       </button>
     </div>
     <div class="inspect-feedback" id="inspect-feedback" role="status" aria-live="polite" hidden></div>
@@ -1460,13 +1747,77 @@ dialog[open]:where(:not([data-closing])) {
 (() => {
   'use strict';
   const SVG_NS = 'http://www.w3.org/2000/svg';
-  const VALID_VIEWS = new Set(['processes', 'performance', 'activity', 'ports', 'diagnostics']);
+  const VALID_VIEWS = new Set(['processes', 'performance', 'analytics', 'activity', 'ports', 'diagnostics']);
   const VALID_SORTS = new Set(['cpu', 'rss', 'io', 'pid', 'name']);
+
+  const CURATED_NAMES = {
+    'chrome.exe': 'Google Chrome', 'msedge.exe': 'Microsoft Edge', 'firefox.exe': 'Mozilla Firefox',
+    'brave.exe': 'Brave Browser', 'opera.exe': 'Opera Browser', 'arc.exe': 'Arc Browser',
+    'code.exe': 'Visual Studio Code', 'cursor.exe': 'Cursor', 'antigravity.exe': 'Antigravity',
+    'devenv.exe': 'Visual Studio', 'idea64.exe': 'IntelliJ IDEA', 'explorer.exe': 'Windows Explorer',
+    'wtm.exe': 'TaskGov', 'taskgov.exe': 'TaskGov', 'taskmgr.exe': 'Task Manager',
+    'windowsterminal.exe': 'Windows Terminal', 'powershell.exe': 'Windows PowerShell',
+    'pwsh.exe': 'PowerShell', 'cmd.exe': 'Command Prompt', 'notepad.exe': 'Notepad',
+    'discord.exe': 'Discord', 'spotify.exe': 'Spotify', 'steam.exe': 'Steam',
+    'steamwebhelper.exe': 'Steam', 'zalo.exe': 'Zalo', 'telegram.exe': 'Telegram',
+    'slack.exe': 'Slack', 'ms-teams.exe': 'Microsoft Teams', 'teams.exe': 'Microsoft Teams',
+    'obsidian.exe': 'Obsidian', 'figma.exe': 'Figma', 'blender.exe': 'Blender',
+    'obs64.exe': 'OBS Studio', 'vlc.exe': 'VLC Media Player', 'onedrive.exe': 'Microsoft OneDrive',
+    'node.exe': 'Node.js', 'python.exe': 'Python', 'pythonw.exe': 'Python',
+    'cargo.exe': 'Cargo', 'rustc.exe': 'Rust Compiler', 'git.exe': 'Git',
+    'docker desktop.exe': 'Docker Desktop', 'svchost.exe': 'Service Host',
+    'dwm.exe': 'Desktop Window Manager', 'csrss.exe': 'Client Server Runtime',
+    'lsass.exe': 'Local Security Authority', 'services.exe': 'Services & Controller App',
+    'wininit.exe': 'Windows Start-Up App', 'winlogon.exe': 'Windows Logon App',
+    'smss.exe': 'Windows Session Manager', 'system': 'NT Kernel & System',
+    'system idle process': 'System Idle Process', 'registry': 'Windows Registry',
+    'memory compression': 'Memory Compression', 'msmpeng.exe': 'Windows Defender',
+    'securityhealthservice.exe': 'Windows Security Health', 'audiodg.exe': 'Windows Audio Graph',
+    'fontdrvhost.exe': 'Font Driver Host', 'searchhost.exe': 'Windows Search',
+    'searchindexer.exe': 'Windows Search Indexer', 'runtimebroker.exe': 'Runtime Broker',
+    'startmenuexperiencehost.exe': 'Start Menu', 'shellexperiencehost.exe': 'Windows Shell Experience',
+    'textinputhost.exe': 'Windows Input Experience', 'sihost.exe': 'Shell Infrastructure Host',
+    'taskhostw.exe': 'Host Process for Windows Tasks', 'dllhost.exe': 'COM Surrogate',
+    'conhost.exe': 'Console Window Host', 'openconsole.exe': 'OpenConsole',
+    'ctfmon.exe': 'CTF Loader', 'spoolsv.exe': 'Print Spooler',
+    'wmiprvse.exe': 'WMI Provider Host', 'tiworker.exe': 'Windows Modules Installer',
+    'widgets.exe': 'Windows Widgets', 'widgetservice.exe': 'Windows Widgets Service',
+    'phoneexperiencehost.exe': 'Phone Link', 'nvcontainer.exe': 'NVIDIA Container',
+  };
+  const SYSTEM_EXES = new Set([
+    'system', 'system idle process', 'registry', 'memory compression', 'smss.exe',
+    'csrss.exe', 'wininit.exe', 'winlogon.exe', 'services.exe', 'lsass.exe', 'lsaiso.exe',
+    'dwm.exe', 'svchost.exe', 'fontdrvhost.exe', 'audiodg.exe', 'msmpeng.exe',
+    'spoolsv.exe', 'wmiprvse.exe', 'searchindexer.exe', 'tiworker.exe',
+  ]);
+  const APP_EXES = new Set([
+    'chrome.exe', 'msedge.exe', 'firefox.exe', 'brave.exe', 'opera.exe', 'arc.exe',
+    'code.exe', 'cursor.exe', 'antigravity.exe', 'devenv.exe', 'idea64.exe',
+    'explorer.exe', 'wtm.exe', 'taskgov.exe', 'windowsterminal.exe', 'powershell.exe',
+    'pwsh.exe', 'cmd.exe', 'notepad.exe', 'discord.exe', 'spotify.exe', 'steam.exe',
+    'zalo.exe', 'telegram.exe', 'slack.exe', 'ms-teams.exe', 'teams.exe', 'obsidian.exe',
+    'figma.exe', 'blender.exe', 'obs64.exe', 'vlc.exe', 'docker desktop.exe', 'taskmgr.exe',
+  ]);
+
+  function friendlyNameOf(exeName, desc) {
+    if (desc && desc.trim()) return desc.trim();
+    const low = String(exeName || '').trim().toLowerCase();
+    if (CURATED_NAMES[low]) return CURATED_NAMES[low];
+    const stem = String(exeName || '').trim().replace(/\.exe$/i, '');
+    return stem ? stem.charAt(0).toUpperCase() + stem.slice(1) : 'Process';
+  }
+
+  function classifyProc(p) {
+    const low = String(p.name || '').trim().toLowerCase();
+    if ((p.identity && p.identity.pid <= 4) || p.session_id === 0 || SYSTEM_EXES.has(low)) return 'system';
+    if (p.is_foreground || APP_EXES.has(low)) return 'apps';
+    return 'background';
+  }
 
   const DICT = {
     vi: {
-      nav_processes: 'Tiến trình', nav_performance: 'Hiệu năng', nav_activity: 'Hoạt động',
-      nav_ports: 'Cổng mạng', nav_diagnostics: 'Chẩn đoán',
+      nav_processes: 'Tiến trình', nav_performance: 'Hiệu năng', nav_analytics: 'Thống kê',
+      nav_activity: 'Hoạt động', nav_ports: 'Cổng mạng', nav_diagnostics: 'Chẩn đoán',
       conn_connecting: 'Đang kết nối…', conn_service: 'Dịch vụ nền đang chạy',
       conn_disconnected: 'Mất kết nối dịch vụ', conn_standalone: 'Chế độ độc lập',
       theme_light: 'Sáng', theme_dark: 'Tối', lang_code: 'VI', welcome_guide: 'Hướng dẫn nhanh',
@@ -1481,6 +1832,21 @@ dialog[open]:where(:not([data-closing])) {
       col_disk: 'Ổ đĩa', col_status: 'Trạng thái', inspect: 'Chi tiết',
       badge_high_load: 'Tải cao', badge_active: 'Đang dùng', badge_restrained: 'Đang kìm hãm',
       act_restrain: 'Hạ ưu tiên', act_restore: 'Khôi phục', act_trim: 'Thu gọn RAM',
+      act_open_folder: 'Mở thư mục', act_end_task: 'Kết thúc tác vụ',
+      act_confirm_end: 'Xác nhận kết thúc?', act_cancel: 'Hủy',
+      mode_grouped: 'Gom cụm', mode_flat: 'Phẳng', mode_tree: 'Cây',
+      cat_all: 'Tất cả', cat_apps: 'Ứng dụng', cat_bg: 'Nền & Hệ thống', cat_high: 'Tải cao',
+      perf_per_core_title: 'Tải trực tiếp từng luồng CPU',
+      perf_core_meta: (pk, n) => `Đỉnh lõi ${pk}%  •  ${n} luồng logic`,
+      analytics_uptime: 'Thời gian hoạt động', analytics_cpu_stats: 'CPU trung bình / đỉnh',
+      analytics_latency_pct: 'Độ trễ p50 / p95 / p99', analytics_interventions: 'Can thiệp & giải phóng',
+      analytics_mem_comp: 'Phân bổ bộ nhớ vật lý', analytics_mem_active: 'Ứng dụng đang chạy',
+      analytics_mem_standby: 'Nền & Hệ thống', analytics_mem_free: 'Còn trống',
+      analytics_top_cpu: 'Top 5 ứng dụng dùng CPU', analytics_top_mem: 'Top 5 ứng dụng dùng RAM',
+      action_terminated: (n, p) => `Đã kết thúc tác vụ ${n} (PID ${p})`,
+      action_folder_ok: 'Đã mở thư mục chứa tệp thực thi trong Windows Explorer',
+      action_folder_none: 'Không thể truy cập đường dẫn tệp thực thi của tiến trình này',
+      reconcile_groups: (g, p) => `${g} nhóm / ${p} tiến trình`,
       inspect_cpu_trend: 'Xu hướng CPU trực tiếp',
       action_protected: 'Đã từ chối an toàn: tiến trình hệ thống/Realtime được bảo vệ',
       action_denied: 'Từ chối truy cập — tiến trình yêu cầu quyền Quản trị hoặc được Windows bảo vệ',
@@ -1541,8 +1907,8 @@ dialog[open]:where(:not([data-closing])) {
       sorted_by: (col, dir) => `Đã sắp xếp theo ${col} (${dir === 'ascending' ? 'tăng dần' : 'giảm dần'})`,
     },
     en: {
-      nav_processes: 'Processes', nav_performance: 'Performance', nav_activity: 'Activity',
-      nav_ports: 'Ports', nav_diagnostics: 'Diagnostics',
+      nav_processes: 'Processes', nav_performance: 'Performance', nav_analytics: 'Analytics',
+      nav_activity: 'Activity', nav_ports: 'Ports', nav_diagnostics: 'Diagnostics',
       conn_connecting: 'Connecting…', conn_service: 'Background service',
       conn_disconnected: 'Service disconnected', conn_standalone: 'Standalone mode',
       theme_light: 'Light', theme_dark: 'Dark', lang_code: 'EN', welcome_guide: 'Welcome guide',
@@ -1557,6 +1923,21 @@ dialog[open]:where(:not([data-closing])) {
       col_disk: 'Disk', col_status: 'Status', inspect: 'Inspect',
       badge_high_load: 'High load', badge_active: 'Active', badge_restrained: 'Restrained',
       act_restrain: 'Lower priority', act_restore: 'Restore', act_trim: 'Trim memory',
+      act_open_folder: 'Open folder', act_end_task: 'End task',
+      act_confirm_end: 'Confirm end?', act_cancel: 'Cancel',
+      mode_grouped: 'Grouped', mode_flat: 'Flat', mode_tree: 'Tree',
+      cat_all: 'All', cat_apps: 'Apps', cat_bg: 'Background', cat_high: 'High load',
+      perf_per_core_title: 'Live per-logical-core CPU utilization',
+      perf_core_meta: (pk, n) => `Peak core ${pk}%  •  ${n} logical`,
+      analytics_uptime: 'System uptime', analytics_cpu_stats: 'Avg / peak CPU',
+      analytics_latency_pct: 'Latency p50 / p95 / p99', analytics_interventions: 'Actions & trimmed RAM',
+      analytics_mem_comp: 'Physical memory composition', analytics_mem_active: 'User apps',
+      analytics_mem_standby: 'Background & system', analytics_mem_free: 'Available',
+      analytics_top_cpu: 'Top 5 apps by CPU', analytics_top_mem: 'Top 5 apps by memory',
+      action_terminated: (n, p) => `Ended task ${n} (PID ${p})`,
+      action_folder_ok: 'Opened executable folder in Windows Explorer',
+      action_folder_none: 'Executable path is unavailable for this protected process',
+      reconcile_groups: (g, p) => `${g} groups / ${p} processes`,
       inspect_cpu_trend: 'Live CPU trend',
       action_protected: 'Safely refused: kernel, self, or Realtime process is protected',
       action_denied: 'Access denied — process is elevated or protected by Windows',
@@ -1684,6 +2065,9 @@ dialog[open]:where(:not([data-closing])) {
   const params = new URLSearchParams(window.location.search);
   const store = {
     view: VALID_VIEWS.has(params.get('view')) ? params.get('view') : 'processes',
+    viewMode: 'grouped',
+    category: 'all',
+    expandedGroups: new Set(),
     sortKey: VALID_SORTS.has(params.get('sort')) ? params.get('sort') : 'cpu',
     sortDir: params.get('dir') === 'asc' ? 'ascending' : 'descending',
     lang: detectInitialLang(params),
@@ -1695,9 +2079,10 @@ dialog[open]:where(:not([data-closing])) {
     enforcedRestraints: 0,
     manualRestrainedPids: new Set(),
     inspectHistory: [],
-    modal: { kind: 'none', step: 0, pid: null },
+    modal: { kind: 'none', step: 0, pid: null, creationTime: null },
     lastData: null,
     latestProcs: [],
+    creationTimeMap: new Map(),
     toast: '',
     toastTone: '',
     toastUntil: 0,
@@ -1708,6 +2093,9 @@ dialog[open]:where(:not([data-closing])) {
   let forceRefreshQueued = false;
   let inspectSeq = 0;
   let manualActionSeq = 0;
+  let inspectActionInFlight = false;
+  let inspectTargetAlive = true;
+  let inspectTargetHasPath = false;
   let tabHidden = document.visibilityState === 'hidden';
   const rowCache = new Map();
   const chartDataMap = new Map();
@@ -1953,6 +2341,8 @@ dialog[open]:where(:not([data-closing])) {
         return vi ? `Chuyển gói năng lượng sang ${a.plan_name || 'tùy chỉnh'}` : `Switched power plan to ${a.plan_name || 'custom'}`;
       case 'restore_power_plan':
         return vi ? 'Khôi phục gói năng lượng ban đầu' : 'Restored original power plan';
+      case 'terminate_process':
+        return vi ? 'Kết thúc tiến trình theo yêu cầu người dùng' : 'Ended process at operator request';
       default:
         return String(a.kind || 'event').replace(/_/g, ' ');
     }
@@ -2234,13 +2624,161 @@ dialog[open]:where(:not([data-closing])) {
     }
   }
 
-  function getOrCreateRow(pid) {
-    let trEl = rowCache.get(pid);
-    if (trEl) return trEl;
-    const d = tr();
-    trEl = document.createElement('tr');
+  function buildProcessTreeRows(procs) {
+    const byPid = new Map();
+    for (const p of procs) byPid.set(p.identity.pid, p);
+    const children = new Map();
+    const roots = [];
+    for (const p of procs) {
+      const pid = p.identity.pid;
+      const ppid = p.parent_pid;
+      const parent = (pid !== 0 && ppid !== pid) ? byPid.get(ppid) : null;
+      const valid = parent && (
+        parent.identity.creation_time_100ns === 0 ||
+        p.identity.creation_time_100ns === 0 ||
+        parent.identity.creation_time_100ns <= p.identity.creation_time_100ns
+      );
+      if (valid) {
+        if (!children.has(ppid)) children.set(ppid, []);
+        children.get(ppid).push(p);
+      } else {
+        roots.push(p);
+      }
+    }
+    const subtreeCpu = new Map();
+    const visited = new Set();
+    const calcSub = (p) => {
+      const pid = p.identity.pid;
+      if (visited.has(pid)) return p.cpu_percent || 0;
+      visited.add(pid);
+      let s = p.cpu_percent || 0;
+      for (const c of (children.get(pid) || [])) s += calcSub(c);
+      subtreeCpu.set(pid, s);
+      return s;
+    };
+    for (const r of roots) calcSub(r);
+    roots.sort((a, b) => (subtreeCpu.get(b.identity.pid) || 0) - (subtreeCpu.get(a.identity.pid) || 0) || (b.working_set_bytes || 0) - (a.working_set_bytes || 0));
+    const out = [];
+    const seen = new Set();
+    const walk = (p, depth) => {
+      const pid = p.identity.pid;
+      if (seen.has(pid)) return;
+      seen.add(pid);
+      out.push({ isGroup: false, proc: p, indent: Math.min(depth, 5) });
+      const ch = (children.get(pid) || []).slice().sort((a, b) => (subtreeCpu.get(b.identity.pid) || 0) - (subtreeCpu.get(a.identity.pid) || 0));
+      for (const c of ch) walk(c, depth + 1);
+    };
+    for (const r of roots) walk(r, 0);
+    return out;
+  }
+
+  function buildDisplayEntries(filtered) {
+    const factor = store.sortDir === 'ascending' ? 1 : -1;
+    const isText = store.sortKey === 'name';
+    const sortProcs = (arr) => arr.sort((a, b) => {
+      const av = metricOf(a, store.sortKey), bv = metricOf(b, store.sortKey);
+      const cmp = isText ? collator.compare(av, bv) : (av - bv);
+      if (cmp !== 0) return factor * cmp;
+      return ((b.working_set_bytes || 0) - (a.working_set_bytes || 0))
+        || (a.identity.pid - b.identity.pid);
+    });
+
+    if (store.viewMode === 'flat') {
+      return sortProcs(filtered.slice()).map((p) => ({ isGroup: false, proc: p, indent: 0 }));
+    }
+    if (store.viewMode === 'tree') {
+      return buildProcessTreeRows(filtered);
+    }
+
+    const buckets = new Map();
+    for (const p of filtered) {
+      const key = String(p.name || '').toLowerCase();
+      if (!buckets.has(key)) buckets.set(key, []);
+      buckets.get(key).push(p);
+    }
+    const groups = [];
+    for (const [key, list] of buckets.entries()) {
+      sortProcs(list);
+      const rep = list[0];
+      let cpu = 0, rss = 0, io = 0, fg = false, high = false, res = false;
+      for (const p of list) {
+        cpu += p.cpu_percent || 0;
+        rss += p.working_set_bytes || 0;
+        io += (p.io_read_bytes_per_sec || 0) + (p.io_write_bytes_per_sec || 0);
+        if (p.is_foreground) fg = true;
+        if ((p.cpu_percent || 0) >= 25 || (p.lavd && p.lavd.class === 'batch_hog')) high = true;
+        if (store.manualRestrainedPids.has(p.identity.pid)) res = true;
+      }
+      if (cpu >= 25) high = true;
+      groups.push({
+        key, list, rep, cpu, rss, io, fg, high, res,
+        friendly: friendlyNameOf(rep.name, null),
+      });
+    }
+    groups.sort((a, b) => {
+      let cmp = 0;
+      if (store.sortKey === 'name') cmp = collator.compare(a.friendly, b.friendly);
+      else if (store.sortKey === 'pid') cmp = a.rep.identity.pid - b.rep.identity.pid;
+      else if (store.sortKey === 'rss') cmp = a.rss - b.rss;
+      else if (store.sortKey === 'io') cmp = a.io - b.io;
+      else cmp = a.cpu - b.cpu;
+      if (cmp !== 0) return factor * cmp;
+      return (b.rss - a.rss) || a.key.localeCompare(b.key) || (a.rep.identity.pid - b.rep.identity.pid);
+    });
+    const out = [];
+    for (const g of groups) {
+      if (g.list.length === 1) {
+        out.push({ isGroup: false, proc: g.list[0], indent: 0, inGroupedView: true });
+      } else {
+        const expanded = store.expandedGroups.has(g.key);
+        out.push({ isGroup: true, group: g, expanded, indent: 0 });
+        if (expanded) {
+          for (const child of g.list) out.push({ isGroup: false, proc: child, indent: 1 });
+        }
+      }
+    }
+    return out;
+  }
+
+  function exactCtOf(pid, procObj) {
+    const exact = store.creationTimeMap.get(String(pid));
+    if (exact) return exact;
+    if (procObj && procObj.identity && procObj.identity.creation_time_100ns !== undefined) {
+      return String(procObj.identity.creation_time_100ns);
+    }
+    return '0';
+  }
+
+  function iconUrlFor(pid, ct) {
+    return `/api/icon?pid=${encodeURIComponent(pid)}&ct=${encodeURIComponent(ct || '0')}`;
+  }
+
+  function makeAppIconImg(pid, ct) {
+    const img = document.createElement('img');
+    img.className = 'app-ico';
+    img.alt = '';
+    img.loading = 'lazy';
+    img.decoding = 'async';
+    img.src = iconUrlFor(pid, ct);
+    return img;
+  }
+
+  function entryCacheKey(entry) {
+    if (entry.isGroup) return `g:${entry.group.key}`;
+    const pid = entry.proc.identity.pid;
+    return `p:${pid}:${exactCtOf(pid, entry.proc)}`;
+  }
+
+  function createProcessRow(d) {
+    const trEl = document.createElement('tr');
     trEl.tabIndex = 0;
-    trEl.dataset.pid = String(pid);
+    trEl.addEventListener('click', () => { if (trEl._activate) trEl._activate(); });
+    trEl.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        e.preventDefault();
+        if (trEl._activate) trEl._activate();
+      }
+    });
 
     const thName = document.createElement('th'); thName.scope = 'row';
     const tdPid = document.createElement('td'); tdPid.className = 'cell-num cell-pid'; tdPid.dataset.label = d.col_pid;
@@ -2249,109 +2787,400 @@ dialog[open]:where(:not([data-closing])) {
     const tdIo = document.createElement('td'); tdIo.className = 'cell-num'; tdIo.dataset.label = d.col_disk;
     const tdStatus = document.createElement('td'); tdStatus.className = 'cell-status'; tdStatus.dataset.label = d.col_status;
     const tdChev = document.createElement('td'); tdChev.className = 'cell-chev'; tdChev.setAttribute('aria-hidden', 'true');
+
+    const nameWrap = document.createElement('div');
+    nameWrap.className = 'proc-name-cell';
+    const indentEl = document.createElement('span');
+    indentEl.className = 'tree-indent';
+    indentEl.hidden = true;
+    const disc = document.createElement('span');
+    disc.className = 'proc-disc';
+    const discSvg = svgEl('svg', { width: 12, height: 12, viewBox: '0 0 16 16', class: 'ico ico-sm' });
+    discSvg.appendChild(svgEl('polyline', { points: '6 4 10 8 6 12' }));
+    disc.appendChild(discSvg);
+    const ico = document.createElement('img');
+    ico.className = 'app-ico';
+    ico.alt = '';
+    ico.loading = 'lazy';
+    ico.decoding = 'async';
+    const stack = document.createElement('div');
+    stack.className = 'proc-label-stack';
+    const titleEl = document.createElement('span');
+    titleEl.className = 'proc-friendly';
+    const cntEl = document.createElement('span');
+    cntEl.className = 'proc-count-pill';
+    cntEl.hidden = true;
+    const subEl = document.createElement('span');
+    subEl.className = 'proc-exe-sub';
+    subEl.hidden = true;
+    stack.append(titleEl, cntEl, subEl);
+    nameWrap.append(indentEl, disc, ico, stack);
+    thName.appendChild(nameWrap);
+
+    const cpuWrap = document.createElement('div');
+    cpuWrap.className = 'cpu-cell-wrap';
+    const cpuTxt = document.createElement('span');
+    const cpuTrack = document.createElement('div');
+    cpuTrack.className = 'cpu-hairline';
+    const cpuFill = document.createElement('div');
+    cpuFill.className = 'cpu-hairline-fill';
+    cpuTrack.appendChild(cpuFill);
+    cpuWrap.append(cpuTxt, cpuTrack);
+    tdCpu.appendChild(cpuWrap);
+
+    const statusBadge = document.createElement('span');
+    statusBadge.hidden = true;
+    tdStatus.appendChild(statusBadge);
+
     const chevSvg = svgEl('svg', { width: 14, height: 14, viewBox: '0 0 16 16', class: 'ico ico-sm' });
     chevSvg.appendChild(svgEl('polyline', { points: '6 4 10 8 6 12' }));
     tdChev.appendChild(chevSvg);
 
-    trEl.addEventListener('click', () => openInspector(pid));
-    trEl.addEventListener('keydown', (e) => {
-      if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openInspector(pid); }
-    });
     trEl.append(thName, tdPid, tdCpu, tdMem, tdIo, tdStatus, tdChev);
-    rowCache.set(pid, trEl);
+    trEl._refs = {
+      indentEl, disc, discSvg, ico, titleEl, cntEl, subEl,
+      tdPid, tdCpu, cpuTxt, cpuTrack, cpuFill, tdMem, tdIo, statusBadge, chevSvg,
+    };
     return trEl;
+  }
+
+  function updateProcessRow(trEl, entry, d) {
+    const r = trEl._refs;
+    let cpuVal = 0, rssVal = 0, ioVal = 0, isExc = false, isRes = false, isFg = false;
+
+    if (entry.isGroup) {
+      const g = entry.group;
+      trEl.className = 'proc-group-row';
+      trEl.setAttribute('aria-expanded', entry.expanded ? 'true' : 'false');
+      const gKey = g.key;
+      trEl._activate = () => {
+        if (store.expandedGroups.has(gKey)) store.expandedGroups.delete(gKey);
+        else store.expandedGroups.add(gKey);
+        renderProcessTable();
+      };
+      r.indentEl.hidden = true;
+      r.disc.hidden = false;
+      r.disc.dataset.expanded = entry.expanded ? 'true' : 'false';
+      r.discSvg.style.visibility = 'visible';
+      const iconCt = exactCtOf(g.rep.identity.pid, g.rep);
+      const iconKey = `${g.rep.identity.pid}:${iconCt}`;
+      if (r.ico.dataset.iconKey !== iconKey) {
+        r.ico.dataset.iconKey = iconKey;
+        r.ico.src = iconUrlFor(g.rep.identity.pid, iconCt);
+      }
+      r.titleEl.textContent = g.friendly;
+      r.cntEl.hidden = false;
+      r.cntEl.textContent = String(g.list.length);
+      const showSub = g.friendly.toLowerCase() !== g.rep.name.toLowerCase();
+      r.subEl.hidden = !showSub;
+      if (showSub) r.subEl.textContent = g.rep.name;
+      r.tdPid.textContent = `${g.list.length}×`;
+      r.chevSvg.style.visibility = 'hidden';
+      cpuVal = g.cpu; rssVal = g.rss; ioVal = g.io;
+      isExc = g.high; isRes = g.res; isFg = g.fg;
+    } else {
+      const p = entry.proc;
+      const pid = p.identity.pid;
+      trEl.className = entry.indent > 0 ? 'proc-child-row' : '';
+      trEl.removeAttribute('aria-expanded');
+      trEl._activate = () => openInspector(pid);
+      if (entry.indent > 0) {
+        r.indentEl.hidden = false;
+        r.indentEl.style.marginLeft = `${entry.indent * 16}px`;
+        r.disc.hidden = true;
+      } else if (entry.inGroupedView) {
+        r.indentEl.hidden = true;
+        r.disc.hidden = false;
+        r.disc.dataset.expanded = 'false';
+        r.discSvg.style.visibility = 'hidden';
+      } else {
+        r.indentEl.hidden = true;
+        r.disc.hidden = true;
+      }
+      const iconCt = exactCtOf(pid, p);
+      const iconKey = `${pid}:${iconCt}`;
+      if (r.ico.dataset.iconKey !== iconKey) {
+        r.ico.dataset.iconKey = iconKey;
+        r.ico.src = iconUrlFor(pid, iconCt);
+      }
+      const friendly = friendlyNameOf(p.name, null);
+      r.titleEl.textContent = entry.indent > 0 ? p.name : friendly;
+      r.cntEl.hidden = true;
+      const showSub = entry.indent === 0 && friendly.toLowerCase() !== String(p.name || '').toLowerCase();
+      r.subEl.hidden = !showSub;
+      if (showSub) r.subEl.textContent = p.name;
+      r.tdPid.textContent = String(pid);
+      r.chevSvg.style.visibility = 'visible';
+      cpuVal = p.cpu_percent || 0;
+      rssVal = p.working_set_bytes || 0;
+      ioVal = (p.io_read_bytes_per_sec || 0) + (p.io_write_bytes_per_sec || 0);
+      isExc = cpuVal >= 25 || (p.lavd && p.lavd.class === 'batch_hog');
+      isRes = store.manualRestrainedPids.has(pid);
+      isFg = Boolean(p.is_foreground);
+    }
+
+    r.tdCpu.dataset.hot = isExc ? 'true' : 'false';
+    r.cpuTxt.textContent = `${cpuVal.toFixed(1)}%`;
+    r.cpuTrack.style.visibility = cpuVal >= 0.4 ? 'visible' : 'hidden';
+    r.cpuFill.style.transform = `scaleX(${Math.min(1, Math.max(0.06, cpuVal / 100)).toFixed(3)})`;
+    r.tdMem.textContent = fmtMib(rssVal);
+    r.tdIo.textContent = fmtRate(ioVal);
+
+    if (isRes) {
+      r.statusBadge.hidden = false;
+      r.statusBadge.className = 'restrained-badge';
+      r.statusBadge.textContent = d.badge_restrained;
+    } else if (isExc) {
+      r.statusBadge.hidden = false;
+      r.statusBadge.className = 'exc-badge';
+      r.statusBadge.textContent = d.badge_high_load;
+    } else if (isFg) {
+      r.statusBadge.hidden = false;
+      r.statusBadge.className = 'fg-label';
+      r.statusBadge.textContent = d.badge_active;
+    } else {
+      r.statusBadge.hidden = true;
+      r.statusBadge.textContent = '';
+    }
   }
 
   function renderProcessTable() {
     const d = tr();
     const q = filterInput.value.trim().toLowerCase();
     clearBtn.hidden = !q;
-    const filtered = q
-      ? store.latestProcs.filter((p) => p.name.toLowerCase().includes(q) || String(p.identity.pid).includes(q))
-      : store.latestProcs.slice();
-
-    const factor = store.sortDir === 'ascending' ? 1 : -1;
-    const isText = store.sortKey === 'name';
-    filtered.sort((a, b) => {
-      const av = metricOf(a, store.sortKey), bv = metricOf(b, store.sortKey);
-      const cmp = isText ? collator.compare(av, bv) : (av - bv);
-      if (cmp !== 0) return factor * cmp;
-      return (b.working_set_bytes || 0) - (a.working_set_bytes || 0);
+    const filtered = store.latestProcs.filter((p) => {
+      const cat = classifyProc(p);
+      const isExc = (p.cpu_percent || 0) >= 25 || (p.lavd && p.lavd.class === 'batch_hog');
+      const isRes = store.manualRestrainedPids.has(p.identity.pid);
+      if (store.category === 'apps' && cat !== 'apps') return false;
+      if (store.category === 'background' && cat === 'apps') return false;
+      if (store.category === 'high' && !(isExc || isRes)) return false;
+      if (!q) return true;
+      const friendly = friendlyNameOf(p.name, null).toLowerCase();
+      return String(p.name || '').toLowerCase().includes(q)
+        || friendly.includes(q)
+        || String(p.identity.pid).includes(q);
     });
 
-    const limit = store.showAllRows ? filtered.length : Math.min(25, filtered.length);
-    const visible = filtered.slice(0, limit);
-    $('reconcile-meta').textContent = q
-      ? d.reconcile_match(filtered.length, store.latestProcs.length)
-      : d.reconcile_shown(visible.length, store.latestProcs.length);
+    const entries = buildDisplayEntries(filtered);
+    const limit = (store.showAllRows || q || store.category !== 'all')
+      ? entries.length
+      : Math.min(28, entries.length);
+    const visible = entries.slice(0, limit);
+
+    if (store.viewMode === 'grouped' && !q) {
+      $('reconcile-meta').textContent = d.reconcile_groups(entries.length, store.latestProcs.length);
+    } else if (q) {
+      $('reconcile-meta').textContent = d.reconcile_match(filtered.length, store.latestProcs.length);
+    } else {
+      $('reconcile-meta').textContent = d.reconcile_shown(visible.length, store.latestProcs.length);
+    }
 
     const moreBtn = $('btn-show-more');
-    if (filtered.length > 25) {
+    if (entries.length > 28 && !q && store.category === 'all') {
       moreBtn.hidden = false;
-      moreBtn.textContent = store.showAllRows ? d.show_fewer : d.show_more(filtered.length - 25);
+      moreBtn.textContent = store.showAllRows ? d.show_fewer : d.show_more(entries.length - 28);
     } else {
       moreBtn.hidden = true;
     }
 
-    const keep = new Set(visible.map((p) => p.identity.pid));
-    for (const [pid, row] of rowCache.entries()) {
-      if (!keep.has(pid)) { row.remove(); rowCache.delete(pid); }
+    // Reconcile DOM rows in-place via rowCache so keyboard focus and clicks survive 1s live polls.
+    const focusedRow = procTbody.contains(document.activeElement) ? document.activeElement : null;
+    const nextKeys = new Set();
+    const orderedRows = [];
+    for (const entry of visible) {
+      const key = entryCacheKey(entry);
+      nextKeys.add(key);
+      let trEl = rowCache.get(key);
+      if (!trEl) {
+        trEl = createProcessRow(d);
+        rowCache.set(key, trEl);
+      }
+      updateProcessRow(trEl, entry, d);
+      orderedRows.push(trEl);
+    }
+    for (const [key, row] of rowCache.entries()) {
+      if (!nextKeys.has(key)) {
+        if (row.parentNode === procTbody) row.remove();
+        rowCache.delete(key);
+      }
+    }
+    const canMoveBefore = typeof procTbody.moveBefore === 'function';
+    let cursor = procTbody.firstElementChild;
+    for (const trEl of orderedRows) {
+      if (trEl === cursor) {
+        cursor = cursor.nextElementSibling;
+      } else if (canMoveBefore && trEl.parentNode === procTbody) {
+        procTbody.moveBefore(trEl, cursor);
+      } else {
+        procTbody.insertBefore(trEl, cursor);
+      }
+    }
+    while (cursor) {
+      const next = cursor.nextElementSibling;
+      cursor.remove();
+      cursor = next;
+    }
+    if (!canMoveBefore && focusedRow && document.activeElement !== focusedRow && procTbody.contains(focusedRow)) {
+      focusedRow.focus({ preventScroll: true });
+    }
+  }
+
+  function fmtUptime(secs) {
+    const s = Math.max(0, Number(secs) || 0);
+    const days = Math.floor(s / 86400);
+    const hrs = Math.floor((s % 86400) / 3600);
+    const mins = Math.floor((s % 3600) / 60);
+    if (store.lang === 'vi') {
+      if (days > 0) return `${days} ngày ${hrs}g ${mins}p`;
+      if (hrs > 0) return `${hrs}g ${String(mins).padStart(2, '0')}p`;
+      return `${mins} phút`;
+    }
+    if (days > 0) return `${days}d ${hrs}h ${mins}m`;
+    if (hrs > 0) return `${hrs}h ${String(mins).padStart(2, '0')}m`;
+    return `${mins}m`;
+  }
+
+  function pctSorted(arr, p) {
+    if (!arr.length) return 0;
+    const i = Math.min(arr.length - 1, Math.round((arr.length - 1) * p));
+    return arr[i];
+  }
+
+  function renderPerCore(cores) {
+    const card = $('card-per-core');
+    const grid = $('per-core-grid');
+    if (!cores || !cores.length) {
+      card.hidden = true;
+      return;
+    }
+    card.hidden = false;
+    const peak = Math.max(0, ...cores);
+    $('perf-core-meta').textContent = tr().perf_core_meta(Math.round(peak), cores.length);
+    grid.replaceChildren();
+    cores.slice(0, 32).forEach((val, idx) => {
+      const pct = Math.min(100, Math.max(0, Number(val) || 0));
+      const cell = document.createElement('div'); cell.className = 'core-bar-cell';
+      const track = document.createElement('div'); track.className = 'core-track';
+      const fill = document.createElement('div'); fill.className = 'core-fill';
+      fill.dataset.hot = pct >= 85 ? 'true' : 'false';
+      fill.style.height = `${Math.max(4, Math.round(pct))}%`;
+      track.appendChild(fill);
+      const lbl = document.createElement('div'); lbl.className = 'core-lbl';
+      const k = document.createElement('span'); k.textContent = `C${idx}`;
+      const v = document.createElement('span'); v.textContent = `${Math.round(pct)}%`;
+      lbl.append(k, v);
+      cell.append(track, lbl);
+      grid.appendChild(cell);
+    });
+  }
+
+  function renderAnalytics(data) {
+    const d = tr();
+    const snap = data.snapshot;
+    const s = snap.sample;
+    const hist = data.history || [];
+    const decisions = data.decisions || [];
+
+    $('stat-uptime').textContent = fmtUptime(snap.system_uptime_secs || data.uptime_secs || 0);
+    const avgCpu = hist.length
+      ? hist.reduce((a, x) => a + (x.total_cpu_percent || 0), 0) / hist.length
+      : (s.total_cpu_percent || 0);
+    const peakCpu = hist.length
+      ? Math.max(...hist.map((x) => x.total_cpu_percent || 0))
+      : (s.total_cpu_percent || 0);
+    $('stat-cpu-avg').textContent = `${avgCpu.toFixed(1)}% / ${peakCpu.toFixed(1)}%`;
+
+    const qs = hist.map((x) => x.conformal_latency ? x.conformal_latency.conformal_upper_ms : null)
+      .filter((v) => typeof v === 'number').sort((a, b) => a - b);
+    $('stat-lat-pct').textContent = qs.length
+      ? `${pctSorted(qs, 0.5).toFixed(1)} / ${pctSorted(qs, 0.95).toFixed(1)} / ${pctSorted(qs, 0.99).toFixed(1)} ms`
+      : '—';
+
+    const applied = decisions.filter((x) => x.outcome === 'applied').length;
+    const trimmed = decisions.filter((x) => x.outcome === 'applied' && x.action && x.action.kind === 'trim_working_set')
+      .reduce((a, x) => a + (x.action.rss_bytes || 0), 0);
+    $('stat-actions').textContent = trimmed > 0 ? `${applied}  •  ${fmtMib(trimmed)}` : `${applied} / ${decisions.length}`;
+
+    const totalPhys = Math.max(1, s.total_phys_bytes || 1);
+    const usedPhys = Math.min(totalPhys, s.used_phys_bytes || 0);
+    let appWs = 0, otherWs = 0;
+    for (const p of (snap.processes || [])) {
+      if (classifyProc(p) === 'apps') appWs += (p.working_set_bytes || 0);
+      else otherWs += (p.working_set_bytes || 0);
+    }
+    const sumWs = appWs + otherWs;
+    const appPhys = (sumWs > usedPhys && sumWs > 0)
+      ? Math.round((appWs / sumWs) * usedPhys)
+      : Math.min(usedPhys, appWs);
+    const sysCache = Math.max(0, usedPhys - appPhys);
+    const freePhys = Math.max(0, totalPhys - usedPhys);
+    const gb = (b) => `${(b / 1073741824).toFixed(1)} GB`;
+
+    $('stat-mem-summary').textContent = `${gb(usedPhys)} / ${gb(totalPhys)} (${s.memory_load_percent || 0}%)`;
+    $('mem-seg-active').style.width = `${((appPhys / totalPhys) * 100).toFixed(1)}%`;
+    $('mem-seg-cache').style.width = `${((sysCache / totalPhys) * 100).toFixed(1)}%`;
+
+    const leg = $('stat-mem-legend');
+    leg.replaceChildren();
+    for (const [col, lbl, val] of [
+      ['var(--focus)', d.analytics_mem_active, gb(appPhys)],
+      ['var(--hair-strong)', d.analytics_mem_standby, gb(sysCache)],
+      ['var(--hair)', d.analytics_mem_free, gb(freePhys)],
+    ]) {
+      const it = document.createElement('span'); it.className = 'mem-leg-item';
+      const dot = document.createElement('span'); dot.className = 'mem-dot'; dot.style.background = col;
+      const txt = document.createElement('span'); txt.textContent = `${lbl}: ${val}`;
+      it.append(dot, txt);
+      leg.appendChild(it);
     }
 
-    const canMove = typeof procTbody.moveBefore === 'function';
-    for (const p of visible) {
-      const pid = p.identity.pid;
-      const trEl = getOrCreateRow(pid);
-      const cells = trEl.children;
-      const isExc = (p.cpu_percent || 0) >= 25 || (p.lavd && p.lavd.class === 'batch_hog');
-      const isRestrained = store.manualRestrainedPids.has(pid);
-      const cpuVal = p.cpu_percent || 0;
+    const grouped = new Map();
+    for (const p of (snap.processes || [])) {
+      const key = String(p.name || '').toLowerCase();
+      if (!grouped.has(key)) {
+        grouped.set(key, {
+          friendly: friendlyNameOf(p.name, null),
+          pid: p.identity.pid, ct: exactCtOf(p.identity.pid, p), count: 0, cpu: 0, rss: 0,
+        });
+      }
+      const g = grouped.get(key);
+      g.count += 1;
+      g.cpu += p.cpu_percent || 0;
+      g.rss += p.working_set_bytes || 0;
+    }
+    const apps = Array.from(grouped.values());
+    const topCpu = apps.slice().sort((a, b) => (b.cpu - a.cpu) || (b.rss - a.rss) || a.friendly.localeCompare(b.friendly)).slice(0, 5);
+    const topMem = apps.slice().sort((a, b) => (b.rss - a.rss) || (b.cpu - a.cpu) || a.friendly.localeCompare(b.friendly)).slice(0, 5);
 
-      cells[0].textContent = p.name;
-      cells[1].textContent = String(pid);
-      cells[2].dataset.hot = isExc ? 'true' : 'false';
-      let cpuWrap = cells[2].firstElementChild;
-      if (!cpuWrap) {
-        cpuWrap = document.createElement('div');
-        cpuWrap.className = 'cpu-cell-wrap';
-        const txtSpan = document.createElement('span');
-        const track = document.createElement('div');
-        track.className = 'cpu-hairline';
-        const fill = document.createElement('div');
-        fill.className = 'cpu-hairline-fill';
+    const paintRank = (container, items, isCpu) => {
+      container.replaceChildren();
+      const maxV = items.length ? Math.max(isCpu ? 1 : 1024, isCpu ? items[0].cpu : items[0].rss) : 1;
+      items.forEach((a, idx) => {
+        const row = document.createElement('div'); row.className = 'rank-item';
+        const head = document.createElement('div'); head.className = 'rank-head';
+        const left = document.createElement('span'); left.className = 'rank-name';
+        const nameTxt = document.createElement('span');
+        nameTxt.textContent = a.count > 1 ? `${a.friendly} (${a.count})` : a.friendly;
+        left.append(makeAppIconImg(a.pid, a.ct), nameTxt);
+        const val = document.createElement('span'); val.className = 'rank-val';
+        const hot = isCpu && a.cpu >= 25;
+        val.dataset.hot = hot ? 'true' : 'false';
+        val.textContent = isCpu ? `${a.cpu.toFixed(1)}%` : fmtMib(a.rss);
+        head.append(left, val);
+        const track = document.createElement('div'); track.className = 'rank-track';
+        const fill = document.createElement('div'); fill.className = 'rank-fill';
+        if (idx === 0) fill.dataset.top = 'true';
+        if (hot) fill.dataset.hot = 'true';
+        const cur = isCpu ? a.cpu : a.rss;
+        fill.style.width = `${Math.min(100, Math.max(3, Math.round((cur / maxV) * 100)))}%`;
         track.appendChild(fill);
-        cpuWrap.append(txtSpan, track);
-        cells[2].replaceChildren(cpuWrap);
-      }
-      cpuWrap.children[0].textContent = `${cpuVal.toFixed(1)}%`;
-      const fillEl = cpuWrap.children[1].firstElementChild;
-      cpuWrap.children[1].style.visibility = cpuVal >= 0.4 ? 'visible' : 'hidden';
-      fillEl.style.transform = `scaleX(${Math.min(1, Math.max(0.06, cpuVal / 100)).toFixed(3)})`;
-
-      cells[3].textContent = fmtMib(p.working_set_bytes || 0);
-      cells[4].textContent = fmtRate((p.io_read_bytes_per_sec || 0) + (p.io_write_bytes_per_sec || 0));
-
-      cells[5].replaceChildren();
-      if (isRestrained) {
-        const b = document.createElement('span');
-        b.className = 'restrained-badge';
-        b.textContent = d.badge_restrained;
-        cells[5].appendChild(b);
-      } else if (isExc) {
-        const b = document.createElement('span');
-        b.className = 'exc-badge';
-        b.textContent = d.badge_high_load;
-        cells[5].appendChild(b);
-      } else if (p.is_foreground) {
-        const s = document.createElement('span');
-        s.className = 'fg-label';
-        s.textContent = d.badge_active;
-        cells[5].appendChild(s);
-      }
-
-      if (canMove && trEl.parentNode === procTbody) procTbody.moveBefore(trEl, null);
-      else procTbody.appendChild(trEl);
-    }
+        row.append(head, track);
+        container.appendChild(row);
+      });
+    };
+    paintRank($('rank-top-cpu'), topCpu, true);
+    paintRank($('rank-top-mem'), topMem, false);
   }
 
   function renderActivity(decisions) {
@@ -2451,14 +3280,14 @@ dialog[open]:where(:not([data-closing])) {
   function openWelcome() {
     if (inspectDialog.open) inspectDialog.close();
     welcomeDialog.removeAttribute('data-closing');
-    store.modal = { kind: 'welcome', step: 0, pid: null };
+    store.modal = { kind: 'welcome', step: 0, pid: null, creationTime: null };
     updateWelcomeStepUi();
     if (!welcomeDialog.open) welcomeDialog.showModal();
   }
 
   function finishWelcome() {
     try { localStorage.setItem('taskgov.welcomed', '1'); } catch (_) {}
-    store.modal = { kind: 'none', step: 0, pid: null };
+    store.modal = { kind: 'none', step: 0, pid: null, creationTime: null };
     syncUrl(true);
     closeDialogSmooth(welcomeDialog);
   }
@@ -2493,6 +3322,22 @@ dialog[open]:where(:not([data-closing])) {
     svg.appendChild(svgEl('circle', { cx: lx.toFixed(1), cy: ly.toFixed(1), r: 3, fill: stroke }));
   }
 
+  function setEndConfirmState(armed) {
+    $('btn-inspect-end').hidden = armed;
+    $('btn-inspect-confirm-end').hidden = !armed;
+    $('btn-inspect-cancel-end').hidden = !armed;
+  }
+
+  function applyInspectActionEnablement() {
+    const blocked = inspectActionInFlight || !inspectTargetAlive;
+    $('btn-inspect-restrain').disabled = blocked;
+    $('btn-inspect-trim').disabled = blocked;
+    $('btn-inspect-folder').disabled = blocked || !inspectTargetHasPath;
+    $('btn-inspect-end').disabled = blocked;
+    $('btn-inspect-confirm-end').disabled = blocked;
+    $('btn-inspect-cancel-end').disabled = blocked;
+  }
+
   function syncInspectActionButtons(pid, isRestrained) {
     const d = tr();
     const btn = $('btn-inspect-restrain');
@@ -2501,6 +3346,9 @@ dialog[open]:where(:not([data-closing])) {
     btn.dataset.action = isRestrained ? 'restore' : 'restrain';
     $('lbl-inspect-restrain').textContent = isRestrained ? d.act_restore : d.act_restrain;
     $('btn-inspect-trim').dataset.pid = String(pid);
+    $('btn-inspect-folder').dataset.pid = String(pid);
+    $('btn-inspect-end').dataset.pid = String(pid);
+    $('btn-inspect-confirm-end').dataset.pid = String(pid);
   }
 
   function formatManualActionMsg(out) {
@@ -2515,6 +3363,7 @@ dialog[open]:where(:not([data-closing])) {
     }
     if (out.action === 'restrain') return d.action_restrained(out.process_name, out.pid);
     if (out.action === 'restore') return d.action_restored(out.process_name, out.pid);
+    if (out.action === 'terminate') return d.action_terminated(out.process_name, out.pid);
     if (out.action === 'trim') {
       const before = out.rss_before_bytes || 0;
       const after = out.rss_after_bytes || 0;
@@ -2526,17 +3375,21 @@ dialog[open]:where(:not([data-closing])) {
 
   async function runManualAction(pid, action) {
     const actSeq = ++manualActionSeq;
-    const btnR = $('btn-inspect-restrain');
-    const btnT = $('btn-inspect-trim');
+    const expectedCt = store.modal.creationTime;
     const fb = $('inspect-feedback');
-    const stillViewing = () => actSeq === manualActionSeq && store.modal.kind === 'inspect' && store.modal.pid === pid;
-    btnR.disabled = true;
-    btnT.disabled = true;
+    const stillViewing = () => actSeq === manualActionSeq
+      && store.modal.kind === 'inspect'
+      && store.modal.pid === pid
+      && store.modal.creationTime === expectedCt;
+    inspectActionInFlight = true;
+    applyInspectActionEnablement();
     try {
+      const payload = { pid, action };
+      if (expectedCt) payload.creation_time_str = expectedCt;
       const res = await fetch('/api/process-action', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pid, action }),
+        body: JSON.stringify(payload),
       });
       const out = await res.json();
       const msg = formatManualActionMsg(out);
@@ -2547,10 +3400,23 @@ dialog[open]:where(:not([data-closing])) {
         fb.textContent = msg;
         fb.dataset.ok = out.ok ? 'true' : 'false';
         fb.hidden = false;
+        if (out.code === 'identity_mismatch') {
+          inspectTargetAlive = false;
+          inspectTargetHasPath = false;
+          setEndConfirmState(false);
+        }
         syncInspectActionButtons(pid, store.manualRestrainedPids.has(pid));
       }
       await refreshState(true);
-      if (stillViewing()) {
+      if (out.ok && action === 'terminate') {
+        if (stillViewing()) {
+          inspectTargetAlive = false;
+          setEndConfirmState(false);
+          closeDialogSmooth(inspectDialog);
+        }
+        return;
+      }
+      if (stillViewing() && inspectTargetAlive) {
         await refreshInspectorDetails(pid);
       }
     } catch (err) {
@@ -2562,28 +3428,41 @@ dialog[open]:where(:not([data-closing])) {
       }
     } finally {
       if (stillViewing()) {
-        btnR.disabled = false;
-        btnT.disabled = false;
+        inspectActionInFlight = false;
+        applyInspectActionEnablement();
       }
     }
   }
 
   async function refreshInspectorDetails(pid) {
     const seq = ++inspectSeq;
+    const anchoredCt = store.modal.creationTime;
     try {
       const res = await fetch(`/api/inspect?pid=${encodeURIComponent(pid)}`);
       const data = await res.json();
       if (seq !== inspectSeq || store.modal.kind !== 'inspect' || store.modal.pid !== pid) return;
       const curD = tr();
-      const isRestrained = Boolean(data.is_manually_restrained);
+      const p = data.process;
+      const liveCt = data.creation_time_str || (p ? exactCtOf(pid, p) : null);
+      const identityRecycled = Boolean(anchoredCt && liveCt && liveCt !== anchoredCt);
+      const aliveMatch = Boolean(p) && !identityRecycled && (inspectTargetAlive || !anchoredCt);
+      const isRestrained = aliveMatch && Boolean(data.is_manually_restrained);
       if (isRestrained) store.manualRestrainedPids.add(pid);
       else store.manualRestrainedPids.delete(pid);
       syncInspectActionButtons(pid, isRestrained);
-      const p = data.process;
       const grid = $('inspect-stats');
       grid.replaceChildren();
-      if (p) {
-        $('inspect-title').textContent = `${p.name} (PID ${pid})`;
+      if (aliveMatch && p) {
+        if (!store.modal.creationTime && liveCt) store.modal.creationTime = liveCt;
+        inspectTargetAlive = true;
+        inspectTargetHasPath = Boolean(p.image_path);
+        const ico = $('inspect-icon');
+        const nextSrc = iconUrlFor(pid, liveCt || '0');
+        if (ico.getAttribute('src') !== nextSrc) ico.src = nextSrc;
+        const friendly = friendlyNameOf(p.name, data.file_description);
+        $('inspect-title').textContent = friendly.toLowerCase() === p.name.toLowerCase()
+          ? `${p.name} (PID ${pid})`
+          : `${friendly} • ${p.name} (PID ${pid})`;
         $('inspect-path').textContent = p.image_path || curD.inspect_protected;
         $('inspect-spark-val').textContent = `${(p.cpu_percent || 0).toFixed(1)}%`;
         if (!store.inspectHistory.length) store.inspectHistory.push(p.cpu_percent || 0);
@@ -2604,9 +3483,12 @@ dialog[open]:where(:not([data-closing])) {
           grid.appendChild(box);
         }
       } else {
-        $('inspect-title').textContent = `PID ${pid}`;
-        $('inspect-path').textContent = curD.inspect_exited;
+        inspectTargetAlive = false;
+        inspectTargetHasPath = false;
+        setEndConfirmState(false);
+        if (!p || identityRecycled) $('inspect-path').textContent = curD.inspect_exited;
       }
+      applyInspectActionEnablement();
       const hList = $('inspect-handles');
       hList.replaceChildren();
       if (data.handles && data.handles.by_type && data.handles.by_type.length) {
@@ -2639,13 +3521,20 @@ dialog[open]:where(:not([data-closing])) {
     if (welcomeDialog.open) welcomeDialog.close();
     inspectDialog.removeAttribute('data-closing');
     manualActionSeq++;
-    store.modal = { kind: 'inspect', step: 0, pid };
-    store.inspectHistory = [];
-    $('btn-inspect-restrain').disabled = false;
-    $('btn-inspect-trim').disabled = false;
+    inspectActionInFlight = false;
     const liveProc = store.latestProcs.find((p) => p.identity.pid === pid);
+    const anchoredCt = liveProc ? exactCtOf(pid, liveProc) : null;
+    store.modal = { kind: 'inspect', step: 0, pid, creationTime: anchoredCt };
+    store.inspectHistory = [];
+    inspectTargetAlive = Boolean(liveProc);
+    inspectTargetHasPath = Boolean(liveProc && liveProc.image_path);
+    setEndConfirmState(false);
+    applyInspectActionEnablement();
+    const ico = $('inspect-icon');
+    ico.src = iconUrlFor(pid, anchoredCt || '0');
+    ico.hidden = false;
     if (liveProc) store.inspectHistory.push(liveProc.cpu_percent || 0);
-    $('inspect-title').textContent = liveProc ? `${liveProc.name} (PID ${pid})` : `PID ${pid}`;
+    $('inspect-title').textContent = liveProc ? `${friendlyNameOf(liveProc.name, null)} (PID ${pid})` : `PID ${pid}`;
     $('inspect-path').textContent = d.inspect_loading;
     $('inspect-feedback').hidden = true;
     $('inspect-stats').replaceChildren();
@@ -2819,19 +3708,34 @@ dialog[open]:where(:not([data-closing])) {
     $('perf-net-val').textContent = fmtRate(totalNet);
     $('perf-net-sub').textContent = d.net_sub(fmtRate(s.net_rx_bps || 0), fmtRate(s.net_tx_bps || 0));
     drawLineChart($('chart-net'), 'hover-net', netSeries, Math.max(32, ...netSeries), null, (v) => fmtRate(v * 1024));
+    renderPerCore(data.snapshot.per_core_cpu_percent || []);
 
     store.latestProcs = data.snapshot.processes || [];
+    store.creationTimeMap = new Map(Object.entries(data.creation_times || {}));
     if (store.modal.kind === 'inspect' && store.modal.pid !== null) {
-      const liveP = store.latestProcs.find((p) => p.identity.pid === store.modal.pid);
-      if (liveP) {
+      const mPid = store.modal.pid;
+      const mCt = store.modal.creationTime;
+      const liveP = store.latestProcs.find((p) =>
+        p.identity.pid === mPid && (!mCt || exactCtOf(mPid, p) === mCt)
+      );
+      // Never resurrect an already-dead modal even if Windows later recycles the PID!
+      if (liveP && inspectTargetAlive) {
+        if (!store.modal.creationTime) store.modal.creationTime = exactCtOf(mPid, liveP);
         store.inspectHistory.push(liveP.cpu_percent || 0);
         if (store.inspectHistory.length > 32) store.inspectHistory.shift();
         $('inspect-spark-val').textContent = `${(liveP.cpu_percent || 0).toFixed(1)}%`;
         drawInspectSparkline(store.inspectHistory);
+      } else {
+        inspectTargetAlive = false;
+        inspectTargetHasPath = false;
+        setEndConfirmState(false);
+        $('inspect-path').textContent = d.inspect_exited;
       }
-      syncInspectActionButtons(store.modal.pid, store.manualRestrainedPids.has(store.modal.pid));
+      syncInspectActionButtons(mPid, inspectTargetAlive && store.manualRestrainedPids.has(mPid));
+      applyInspectActionEnablement();
     }
     renderProcessTable();
+    renderAnalytics(data);
     renderActivity(data.decisions || []);
     renderDiagnostics(data);
   }
@@ -2947,12 +3851,84 @@ dialog[open]:where(:not([data-closing])) {
   $('btn-inspect-restrain').addEventListener('click', () => {
     const pid = Number($('btn-inspect-restrain').dataset.pid);
     const action = $('btn-inspect-restrain').dataset.action || 'restrain';
+    setEndConfirmState(false);
     if (Number.isFinite(pid)) runManualAction(pid, action);
   });
   $('btn-inspect-trim').addEventListener('click', () => {
     const pid = Number($('btn-inspect-trim').dataset.pid);
+    setEndConfirmState(false);
     if (Number.isFinite(pid)) runManualAction(pid, 'trim');
   });
+  $('btn-inspect-folder').addEventListener('click', async () => {
+    const pid = Number($('btn-inspect-folder').dataset.pid);
+    if (!Number.isFinite(pid)) return;
+    const actSeq = ++manualActionSeq;
+    const stillViewing = () => actSeq === manualActionSeq && store.modal.kind === 'inspect' && store.modal.pid === pid;
+    setEndConfirmState(false);
+    inspectActionInFlight = true;
+    applyInspectActionEnablement();
+    try {
+      const res = await fetch('/api/open-location', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pid }),
+      });
+      const out = await res.json();
+      const d = tr();
+      const msg = out.ok ? d.action_folder_ok : (out.code === 'no_path' ? d.action_folder_none : (out.error || 'Failed'));
+      setToast(msg, out.ok ? 'ok' : 'err');
+      if (stillViewing()) {
+        const fb = $('inspect-feedback');
+        fb.textContent = msg;
+        fb.dataset.ok = out.ok ? 'true' : 'false';
+        fb.hidden = false;
+      }
+    } catch (err) {
+      setToast(`${err}`, 'err');
+      if (stillViewing()) {
+        const fb = $('inspect-feedback');
+        fb.textContent = `${err}`;
+        fb.dataset.ok = 'false';
+        fb.hidden = false;
+      }
+    } finally {
+      if (stillViewing()) {
+        inspectActionInFlight = false;
+        applyInspectActionEnablement();
+      }
+    }
+  });
+  $('btn-inspect-end').addEventListener('click', () => {
+    setEndConfirmState(true);
+    $('btn-inspect-cancel-end').focus();
+  });
+  $('btn-inspect-cancel-end').addEventListener('click', () => {
+    setEndConfirmState(false);
+  });
+  $('btn-inspect-confirm-end').addEventListener('click', async () => {
+    const pid = Number($('btn-inspect-confirm-end').dataset.pid);
+    setEndConfirmState(false);
+    if (Number.isFinite(pid)) await runManualAction(pid, 'terminate');
+  });
+
+  for (const btn of document.querySelectorAll('#proc-mode-seg .seg-btn')) {
+    btn.addEventListener('click', () => {
+      store.viewMode = btn.dataset.mode || 'grouped';
+      for (const b of document.querySelectorAll('#proc-mode-seg .seg-btn')) {
+        b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+      }
+      renderProcessTable();
+    });
+  }
+  for (const btn of document.querySelectorAll('#proc-cat-pills .pill-btn')) {
+    btn.addEventListener('click', () => {
+      store.category = btn.dataset.cat || 'all';
+      for (const b of document.querySelectorAll('#proc-cat-pills .pill-btn')) {
+        b.setAttribute('aria-pressed', b === btn ? 'true' : 'false');
+      }
+      renderProcessTable();
+    });
+  }
 
   document.addEventListener('keydown', (e) => {
     if (e.ctrlKey || e.metaKey || e.altKey) return;
@@ -2964,8 +3940,8 @@ dialog[open]:where(:not([data-closing])) {
       if (store.view !== 'processes') setView('processes', false, true);
       filterInput.focus();
       filterInput.select();
-    } else if (e.key >= '1' && e.key <= '5') {
-      const views = ['processes', 'performance', 'activity', 'ports', 'diagnostics'];
+    } else if (e.key >= '1' && e.key <= '6') {
+      const views = ['processes', 'performance', 'analytics', 'activity', 'ports', 'diagnostics'];
       setView(views[Number(e.key) - 1], false, true);
     } else if (e.key === 'p' || e.key === 'P') {
       $('btn-pause').click();
@@ -3014,13 +3990,15 @@ dialog[open]:where(:not([data-closing])) {
   });
   welcomeDialog.addEventListener('close', () => {
     try { localStorage.setItem('taskgov.welcomed', '1'); } catch (_) {}
-    if (store.modal.kind === 'welcome') store.modal = { kind: 'none', step: 0, pid: null };
+    if (store.modal.kind === 'welcome') store.modal = { kind: 'none', step: 0, pid: null, creationTime: null };
     syncUrl(true);
   });
   inspectDialog.addEventListener('close', () => {
     inspectSeq++;
     manualActionSeq++;
-    if (store.modal.kind === 'inspect') store.modal = { kind: 'none', step: 0, pid: null };
+    inspectActionInFlight = false;
+    setEndConfirmState(false);
+    if (store.modal.kind === 'inspect') store.modal = { kind: 'none', step: 0, pid: null, creationTime: null };
   });
 
   window.addEventListener('storage', (ev) => {
