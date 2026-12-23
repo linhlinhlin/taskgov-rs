@@ -1,0 +1,57 @@
+name: TaskGov-RS Deterministic CI
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  verify-windows:
+    runs-on: windows-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust Stable (MSVC)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          components: clippy, rustfmt
+
+      - name: Setup Node.js (Web Console JS Tests)
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Cargo Cache
+        uses: Swatinem/rust-cache@v2
+
+      - name: Format Check (rustfmt)
+        run: cargo fmt --all -- --check
+
+      - name: Clippy (-D warnings, all targets, TigerStyle lints)
+        run: cargo clippy --workspace --all-targets -- -D warnings
+
+      - name: Web Console JS Syntax & Pure Domain Unit Tests
+        shell: pwsh
+        run: |
+          Get-ChildItem crates/taskgov-cli/src/web/assets -Include *.js,*.mjs -Recurse | ForEach-Object {
+            node --check $_.FullName
+            if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
+          }
+          node --test crates/taskgov-cli/src/web/assets/domain.test.mjs
+
+      - name: Workspace Tests (Unit + Arch DAG/750-LOC/Wire + Formal BFS + 5000-tick DST + Contracts + Live Win32)
+        run: cargo test --workspace -- --nocapture
+
+      - name: Build release-fast binaries (wtm + TaskGovSetup)
+        run: cargo build --profile release-fast --bin wtm --bin TaskGovSetup
+
+      - name: Smoke Test CLI
+        run: |
+          .\target\release-fast\wtm.exe topology --json | Out-Null
+          .\target\release-fast\wtm.exe config show --json | Out-Null
+          .\target\release-fast\wtm.exe service status --json | Out-Null

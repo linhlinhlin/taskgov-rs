@@ -579,7 +579,7 @@ dependencies = [
 
 [[package]]
 name = "taskgov-cli"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "clap",
  "crossterm",
@@ -593,7 +593,7 @@ dependencies = [
 
 [[package]]
 name = "taskgov-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "taskgov-sys",
@@ -602,7 +602,7 @@ dependencies = [
 
 [[package]]
 name = "taskgov-policy"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde",
  "serde_yaml",
@@ -613,8 +613,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "taskgov-setup"
+version = "1.0.0"
+dependencies = [
+ "windows-sys 0.59.0",
+]
+
+[[package]]
 name = "taskgov-sys"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "thiserror",
  "windows-sys 0.59.0",

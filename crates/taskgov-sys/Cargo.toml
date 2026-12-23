@@ -8,3 +8,15 @@ description = "Isolated unsafe Win32/NT API bindings with RAII handle wrappers f
 [dependencies]
 thiserror.workspace = true
 windows-sys.workspace = true
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+redundant_clone = "warn"
+inefficient_to_string = "warn"
+implicit_clone = "warn"

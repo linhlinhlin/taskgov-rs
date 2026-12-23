@@ -1,0 +1,706 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light dark">
+<script src="/assets/boot.js"></script>
+<title>TaskGov — The Wiii Lab</title>
+<link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 256 256'%3E%3Crect x='8' y='8' width='240' height='240' rx='54' fill='%2317181C'/%3E%3Cg transform='translate(26 58) scale(0.68)'%3E%3Cpath fill='%23666363' d='M28 148C20 104 43 70 82 57c38-13 91-10 125 16 28 22 37 60 25 94-14 42-53 62-105 61-54-1-91-30-99-80Z'/%3E%3Cpath fill='%23F5F0E6' d='M61 133c-7-22-6-53 1-77 5-18 18-25 34-15 21-11 49-14 76-8 10-18 28-18 37 1 10 21 12 52 4 78-8 26-36 42-72 43-36 1-70-7-80-22Z'/%3E%3Cpath fill='%23858080' d='M31 136c31 23 72 38 117 41 33 2 61-7 84-29 3 24-7 47-29 62-23 16-59 22-100 16-43-6-71-31-77-63-2-10 0-19 5-27Z'/%3E%3Cellipse cx='111' cy='103' rx='10' ry='15' fill='%232A2928'/%3E%3Cellipse cx='157' cy='100' rx='10' ry='15' fill='%232A2928'/%3E%3C/g%3E%3Cpath d='M139.6 50.2 A100 100 0 0 1 215.4 150.9' fill='none' stroke='%23E85B3F' stroke-width='10' stroke-linecap='round'/%3E%3Ccircle cx='194.3' cy='85.8' r='14' fill='%23E85B3F'/%3E%3C/svg%3E">
+<link rel="stylesheet" href="/assets/tokens.css">
+<link rel="stylesheet" href="/assets/layout.css">
+<link rel="stylesheet" href="/assets/components.css">
+</head>
+<body>
+<div class="app-shell" id="app-shell" data-enforcing="false" data-paused="false" data-collapsed="false">
+  <aside class="sidebar" aria-label="Primary navigation">
+    <div class="brand-row" id="brand-row">
+      <div class="brand">
+        <svg class="wiii-mark" width="28" height="28" viewBox="0 0 256 256" aria-hidden="true">
+          <g transform="translate(10 48) scale(0.76)">
+            <path fill="var(--neko-tail-back)" d="M28 148C20 104 43 70 82 57c38-13 91-10 125 16 28 22 37 60 25 94-14 42-53 62-105 61-54-1-91-30-99-80Z"/>
+            <path fill="var(--neko-head)" stroke="var(--neko-head-stroke)" stroke-width="4" stroke-linejoin="round" d="M61 133c-7-22-6-53 1-77 5-18 18-25 34-15 21-11 49-14 76-8 10-18 28-18 37 1 10 21 12 52 4 78-8 26-36 42-72 43-36 1-70-7-80-22Z"/>
+            <path fill="var(--neko-tail-front)" d="M31 136c31 23 72 38 117 41 33 2 61-7 84-29 3 24-7 47-29 62-23 16-59 22-100 16-43-6-71-31-77-63-2-10 0-19 5-27Z"/>
+            <ellipse class="neko-eye" cx="111" cy="103" rx="10" ry="15" fill="var(--neko-eye)"/>
+            <ellipse class="neko-eye" cx="157" cy="100" rx="10" ry="15" fill="var(--neko-eye)"/>
+            <path class="neko-nap" d="M100 103 Q111 113 122 103" fill="none" stroke="var(--neko-eye)" stroke-width="6" stroke-linecap="round"/>
+            <path class="neko-nap" d="M146 100 Q157 110 168 100" fill="none" stroke="var(--neko-eye)" stroke-width="6" stroke-linecap="round"/>
+          </g>
+          <path d="M137.1 39.3 A112 112 0 0 1 221.9 151.9" fill="none" stroke="var(--neko-arc)" stroke-width="10" stroke-linecap="round"/>
+          <circle class="neko-node" cx="198.3" cy="79.0" r="14.5" fill="var(--neko-arc)"/>
+        </svg>
+        <span class="brand-name">TaskGov</span>
+      </div>
+      <button type="button" class="sidebar-toggle" id="btn-sidebar-collapse" aria-expanded="true" aria-label="Collapse sidebar" title="Collapse sidebar">
+        <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><rect x="2.2" y="3" width="13.6" height="12" rx="2.6"/><line x1="6.8" y1="3.4" x2="6.8" y2="14.6"/></svg>
+      </button>
+    </div>
+
+    <button type="button" class="sidebar-search" id="btn-sidebar-search" aria-label="Open command palette">
+      <span class="sidebar-search-left">
+        <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="5"/><line x1="12" y1="12" x2="15.5" y2="15.5"/></svg>
+        <span class="sidebar-search-txt" data-i18n="sidebar_search">Search...</span>
+      </span>
+      <kbd class="kbd-pill">Ctrl+K</kbd>
+    </button>
+
+    <nav class="nav-list" id="nav-list">
+      <span class="nav-indicator" id="nav-indicator" aria-hidden="true"></span>
+      <div class="nav-section" data-i18n="nav_section_monitor">Monitor</div>
+      <button type="button" class="nav-item" data-view="processes" aria-current="page" title="Processes">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="3.5" cy="4.5" r="1" fill="currentColor" stroke="none"/><line x1="7" y1="4.5" x2="15" y2="4.5"/><circle cx="3.5" cy="9" r="1" fill="currentColor" stroke="none"/><line x1="7" y1="9" x2="15" y2="9"/><circle cx="3.5" cy="13.5" r="1" fill="currentColor" stroke="none"/><line x1="7" y1="13.5" x2="15" y2="13.5"/></svg>
+          <span class="nav-label" data-i18n="nav_processes">Processes</span>
+        </span>
+      </button>
+      <button type="button" class="nav-item" data-view="performance" title="Performance">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><polyline points="2 10.5 5 10.5 7.2 4.5 10.5 13.5 12.8 8 16 8"/></svg>
+          <span class="nav-label" data-i18n="nav_performance">Performance</span>
+        </span>
+      </button>
+      <button type="button" class="nav-item" data-view="analytics" title="Analytics">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><line x1="4" y1="14.5" x2="4" y2="9.5"/><line x1="9" y1="14.5" x2="9" y2="6.2"/><line x1="14" y1="14.5" x2="14" y2="3.5"/><line x1="2" y1="15" x2="16" y2="15"/></svg>
+          <span class="nav-label" data-i18n="nav_analytics">Analytics</span>
+        </span>
+      </button>
+
+      <div class="nav-divider-compact" aria-hidden="true"></div>
+      <div class="nav-section" data-i18n="nav_section_system">System</div>
+      <button type="button" class="nav-item" data-view="wait_chains" title="Wait Chains">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="4.5" cy="5" r="2.1"/><circle cx="13.5" cy="9" r="2.1"/><circle cx="4.5" cy="13" r="2.1"/><line x1="6.4" y1="5.9" x2="11.5" y2="8.1"/><line x1="11.5" y1="9.9" x2="6.4" y2="12.1"/></svg>
+          <span class="nav-label" data-i18n="nav_wait_chains">Wait Chains</span>
+        </span>
+        <span class="nav-count" id="nav-deadlock-count"></span>
+      </button>
+      <button type="button" class="nav-item" data-view="startup" title="Startup">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><line x1="9" y1="13" x2="9" y2="3.5"/><polyline points="5.2 7.2 9 3.4 12.8 7.2"/><line x1="3.5" y1="15" x2="14.5" y2="15"/></svg>
+          <span class="nav-label" data-i18n="nav_startup">Startup</span>
+        </span>
+      </button>
+      <button type="button" class="nav-item" data-view="services" title="Services">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="3.8"/><circle cx="9" cy="9" r="1.2" fill="currentColor" stroke="none"/><line x1="9" y1="2.2" x2="9" y2="4.4"/><line x1="9" y1="13.6" x2="9" y2="15.8"/><line x1="2.2" y1="9" x2="4.4" y2="9"/><line x1="13.6" y1="9" x2="15.8" y2="9"/></svg>
+          <span class="nav-label" data-i18n="nav_services">Services</span>
+        </span>
+      </button>
+      <button type="button" class="nav-item" data-view="activity" title="Activity">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.2 14.5 4.4v4.4c0 3.3-2.3 5.8-5.5 7-3.2-1.2-5.5-3.7-5.5-7V4.4L9 2.2Z"/><polyline points="6.6 9.1 8.3 10.8 11.7 7.3"/></svg>
+          <span class="nav-label" data-i18n="nav_activity">Activity</span>
+        </span>
+        <span class="nav-count" id="nav-activity-count"></span>
+      </button>
+      <button type="button" class="nav-item" data-view="ports" title="Ports">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="4" r="2"/><circle cx="4" cy="14" r="2"/><circle cx="14" cy="14" r="2"/><line x1="9" y1="6" x2="5.1" y2="12.2"/><line x1="9" y1="6" x2="12.9" y2="12.2"/></svg>
+          <span class="nav-label" data-i18n="nav_ports">Ports</span>
+        </span>
+      </button>
+      <button type="button" class="nav-item" data-view="diagnostics" title="Diagnostics">
+        <span class="nav-item-main">
+          <svg class="ico" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5"/><circle cx="9" cy="9" r="1.6" fill="currentColor" stroke="none"/><line x1="9" y1="9" x2="13" y2="5.2"/></svg>
+          <span class="nav-label" data-i18n="nav_diagnostics">Diagnostics</span>
+        </span>
+      </button>
+    </nav>
+
+    <div class="sidebar-foot">
+      <div class="pulse-card" id="sidebar-pulse-card" aria-label="Live governor pulse">
+        <div class="pulse-head">
+          <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.5 10.6 7.4 15.5 9 10.6 10.6 9 15.5 7.4 10.6 2.5 9 7.4 7.4Z"/></svg>
+          <span data-i18n="sidebar_pulse_title">Governor Pulse</span>
+        </div>
+        <ul class="pulse-list">
+          <li id="pulse-latency">—</li>
+          <li id="pulse-restraints">—</li>
+          <li id="pulse-footprint">—</li>
+        </ul>
+      </div>
+
+      <button type="button" class="sidebar-util-btn" id="btn-open-welcome" title="Welcome guide">
+        <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5"/><path d="M7.2 7.2a1.9 1.9 0 0 1 3.6.7c0 1.2-1.8 1.4-1.8 2.6"/><circle cx="9" cy="13.2" r="0.7" fill="currentColor" stroke="none"/></svg>
+        <span class="util-lbl" data-i18n="welcome_guide">Welcome guide</span>
+      </button>
+
+      <div class="lab-dock" id="conn-status" data-state="connecting">
+        <div class="lab-dock-head">
+          <span class="lab-dock-title">
+            <span class="conn-dot" aria-hidden="true"></span>
+            <span>The Wiii Lab</span>
+          </span>
+          <span class="lab-dock-mode" id="conn-status-text" data-i18n="conn_connecting">Connecting…</span>
+        </div>
+        <div class="lab-dock-actions">
+          <button type="button" class="dock-pill" id="btn-theme" aria-label="Toggle color theme" title="Toggle theme">
+            <svg class="ico ico-sm" id="ico-theme" viewBox="0 0 18 18" aria-hidden="true"></svg>
+            <span id="lbl-theme">Light</span>
+          </button>
+          <button type="button" class="dock-pill" id="btn-lang" aria-label="Switch language" title="Switch language">
+            <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5"/><ellipse cx="9" cy="9" rx="3" ry="6.5"/><line x1="2.5" y1="9" x2="15.5" y2="9"/></svg>
+            <span id="lbl-lang">EN</span>
+          </button>
+        </div>
+      </div>
+    </div>
+  </aside>
+
+  <main class="main-pane">
+    <header class="top-header">
+      <div class="header-titles">
+        <h1 class="view-title" id="view-title" tabindex="-1">Processes</h1>
+        <p class="view-sub" id="view-sub" role="status" aria-live="polite"></p>
+      </div>
+      <div class="header-actions">
+        <button type="button" class="btn" id="btn-restore" hidden>
+          <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><path d="M3.5 9a5.5 5.5 0 1 0 1.6-3.9L3.5 6.7"/><polyline points="3.5 3.3 3.5 6.7 6.9 6.7"/></svg>
+          <span data-i18n="restore_defaults">Restore defaults</span>
+        </button>
+        <button type="button" class="btn" id="btn-pause">
+          <svg class="ico ico-sm" id="ico-pause" viewBox="0 0 18 18" aria-hidden="true"></svg>
+          <span id="lbl-pause">Pause</span>
+        </button>
+        <button type="button" class="btn btn-primary" id="btn-mode" data-enforcing="false">
+          <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><path d="M9 2.2 14.5 4.4v4.4c0 3.3-2.3 5.8-5.5 7-3.2-1.2-5.5-3.7-5.5-7V4.4L9 2.2Z"/></svg>
+          <span id="lbl-mode">Enable protection</span>
+        </button>
+      </div>
+    </header>
+
+    <section class="view-panel" id="panel-processes">
+      <div class="summary-strip" aria-label="System summary">
+        <div class="summary-cell">
+          <span class="summary-label" data-i18n="metric_cpu">CPU</span>
+          <span class="summary-value" id="sum-cpu">—</span>
+          <div class="summary-track" aria-hidden="true"><div class="summary-fill" id="bar-cpu"></div></div>
+        </div>
+        <div class="summary-cell">
+          <span class="summary-label" data-i18n="metric_memory">Memory</span>
+          <span class="summary-value" id="sum-mem">—</span>
+          <div class="summary-track" aria-hidden="true"><div class="summary-fill" id="bar-mem"></div></div>
+        </div>
+        <div class="summary-cell">
+          <span class="summary-label" data-i18n="metric_gpu">GPU</span>
+          <span class="summary-value" id="sum-gpu">—</span>
+          <div class="summary-track" aria-hidden="true"><div class="summary-fill" id="bar-gpu"></div></div>
+        </div>
+        <div class="summary-cell" id="cell-resp">
+          <span class="summary-label" data-i18n="metric_response">Response time</span>
+          <span class="summary-value" id="sum-resp">—</span>
+          <div class="summary-track" aria-hidden="true"><div class="summary-fill" id="bar-resp"></div></div>
+        </div>
+      </div>
+
+      <div class="proc-section mt-18">
+        <div class="proc-toolbar">
+          <div class="search-group">
+            <label class="sr-only" for="proc-filter" data-i18n="filter_placeholder">Filter by process name or PID</label>
+            <div class="search-box">
+              <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="5"/><line x1="12" y1="12" x2="15.5" y2="15.5"/></svg>
+              <input type="search" id="proc-filter" class="search-input" placeholder="Filter by process name or PID">
+            </div>
+            <button type="button" class="btn" id="btn-clear-filter" hidden data-i18n="clear">Clear</button>
+          </div>
+          <div class="toolbar-right">
+            <div class="segmented" role="group" aria-label="Process layout mode" id="proc-mode-seg">
+              <button type="button" class="seg-btn" data-mode="grouped" aria-pressed="true" data-i18n="mode_grouped">Grouped</button>
+              <button type="button" class="seg-btn" data-mode="flat" aria-pressed="false" data-i18n="mode_flat">Flat</button>
+              <button type="button" class="seg-btn" data-mode="tree" aria-pressed="false" data-i18n="mode_tree">Tree</button>
+            </div>
+            <label class="mobile-sort-wrap">
+              <span data-i18n="sort_lbl">Sort</span>
+              <select id="mobile-sort" class="mobile-sort-select" aria-label="Sort processes">
+                <option value="cpu" data-i18n="col_cpu">CPU</option>
+                <option value="rss" data-i18n="col_memory">Memory</option>
+                <option value="io" data-i18n="col_disk">Disk</option>
+                <option value="pid" data-i18n="col_pid">PID</option>
+                <option value="name" data-i18n="col_process">Process</option>
+              </select>
+            </label>
+          </div>
+        </div>
+        <div class="filter-pills-bar">
+          <div class="filter-pills" role="group" aria-label="Process category" id="proc-cat-pills">
+            <button type="button" class="pill-btn" data-cat="all" aria-pressed="true" data-i18n="cat_all">All</button>
+            <button type="button" class="pill-btn" data-cat="apps" aria-pressed="false" data-i18n="cat_apps">Apps</button>
+            <button type="button" class="pill-btn" data-cat="background" aria-pressed="false" data-i18n="cat_bg">Background</button>
+            <button type="button" class="pill-btn" data-cat="high" aria-pressed="false" data-i18n="cat_high">High load</button>
+          </div>
+          <span class="reconcile-text" id="reconcile-meta"></span>
+        </div>
+
+        <span class="sr-only" id="sort-status" role="status" aria-live="polite"></span>
+        <div class="table-wrap">
+          <table class="data-table" id="proc-table">
+            <thead>
+              <tr>
+                <th scope="col" data-key="name">
+                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort" data-i18n="col_process">Process</button>
+                </th>
+                <th scope="col" class="col-pid" data-key="pid">
+                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort" data-i18n="col_pid">PID</button>
+                </th>
+                <th scope="col" class="col-cpu" data-key="cpu" aria-sort="descending">
+                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort" data-i18n="col_cpu">CPU</button>
+                </th>
+                <th scope="col" class="col-mem" data-key="rss">
+                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort" data-i18n="col_memory">Memory</button>
+                </th>
+                <th scope="col" class="col-io" data-key="io">
+                  <button type="button" class="sort-btn" commandfor="proc-table" command="--sort" data-i18n="col_disk">Disk</button>
+                </th>
+                <th scope="col" class="col-status" data-i18n="col_status">Status</th>
+                <th scope="col" class="col-chev"><span class="sr-only" data-i18n="inspect">Inspect</span></th>
+              </tr>
+            </thead>
+            <tbody id="proc-tbody"></tbody>
+          </table>
+        </div>
+        <div class="show-more-row">
+          <button type="button" class="btn" id="btn-show-more" hidden></button>
+        </div>
+      </div>
+    </section>
+
+    <section class="view-panel" id="panel-performance" hidden>
+      <div class="charts-grid">
+        <article class="per-core-card span-2" id="card-per-core" hidden>
+          <div class="chart-head">
+            <span class="chart-title" data-i18n="perf_per_core_title">Live per-logical-core CPU utilization</span>
+            <span class="reconcile-text" id="perf-core-meta"></span>
+          </div>
+          <div class="per-core-grid" id="per-core-grid"></div>
+        </article>
+        <article class="chart-card" id="card-cpu">
+          <div class="chart-head">
+            <span class="chart-title" data-i18n="metric_cpu">CPU</span>
+            <span class="chart-readout">
+              <span class="chart-hover-tag" id="hover-cpu" hidden></span>
+              <span class="chart-value" id="perf-cpu-val">—</span>
+            </span>
+          </div>
+          <div class="chart-sub" id="perf-cpu-sub"></div>
+          <svg class="chart-svg" id="chart-cpu" viewBox="0 0 420 114" preserveAspectRatio="none" role="img" aria-label="CPU usage history"></svg>
+        </article>
+        <article class="chart-card" id="card-mem">
+          <div class="chart-head">
+            <span class="chart-title" data-i18n="metric_memory">Memory</span>
+            <span class="chart-readout">
+              <span class="chart-hover-tag" id="hover-mem" hidden></span>
+              <span class="chart-value" id="perf-mem-val">—</span>
+            </span>
+          </div>
+          <div class="chart-sub" id="perf-mem-sub"></div>
+          <svg class="chart-svg" id="chart-mem" viewBox="0 0 420 114" preserveAspectRatio="none" role="img" aria-label="Memory usage history"></svg>
+        </article>
+        <article class="chart-card" id="card-gpu">
+          <div class="chart-head">
+            <span class="chart-title" data-i18n="metric_gpu">GPU</span>
+            <span class="chart-readout">
+              <span class="chart-hover-tag" id="hover-gpu" hidden></span>
+              <span class="chart-value" id="perf-gpu-val">—</span>
+            </span>
+          </div>
+          <div class="chart-sub" id="perf-gpu-sub"></div>
+          <svg class="chart-svg" id="chart-gpu" viewBox="0 0 420 114" preserveAspectRatio="none" role="img" aria-label="GPU usage history"></svg>
+        </article>
+        <article class="chart-card" id="card-disk">
+          <div class="chart-head">
+            <span class="chart-title" data-i18n="metric_disk">Disk</span>
+            <span class="chart-readout">
+              <span class="chart-hover-tag" id="hover-disk" hidden></span>
+              <span class="chart-value" id="perf-disk-val">—</span>
+            </span>
+          </div>
+          <div class="chart-sub" id="perf-disk-sub"></div>
+          <svg class="chart-svg" id="chart-disk" viewBox="0 0 420 114" preserveAspectRatio="none" role="img" aria-label="Disk throughput history"></svg>
+        </article>
+        <article class="chart-card span-2" id="card-net">
+          <div class="chart-head">
+            <span class="chart-title" data-i18n="metric_network">Network</span>
+            <span class="chart-readout">
+              <span class="chart-hover-tag" id="hover-net" hidden></span>
+              <span class="chart-value" id="perf-net-val">—</span>
+            </span>
+          </div>
+          <div class="chart-sub" id="perf-net-sub"></div>
+          <svg class="chart-svg" id="chart-net" viewBox="0 0 860 114" preserveAspectRatio="none" role="img" aria-label="Network throughput history"></svg>
+        </article>
+      </div>
+    </section>
+
+    <section class="view-panel" id="panel-analytics" hidden>
+      <div class="analytics-stack">
+        <div class="summary-strip" aria-label="Session statistics">
+          <div class="summary-cell">
+            <span class="summary-label" data-i18n="analytics_uptime">System uptime</span>
+            <span class="summary-value" id="stat-uptime">—</span>
+          </div>
+          <div class="summary-cell">
+            <span class="summary-label" data-i18n="analytics_cpu_stats">Avg / peak CPU</span>
+            <span class="summary-value" id="stat-cpu-avg">—</span>
+          </div>
+          <div class="summary-cell">
+            <span class="summary-label" data-i18n="analytics_latency_pct">Latency p50 / p95 / p99</span>
+            <span class="summary-value" id="stat-lat-pct">—</span>
+          </div>
+          <div class="summary-cell">
+            <span class="summary-label" data-i18n="analytics_interventions">Actions &amp; trimmed RAM</span>
+            <span class="summary-value" id="stat-actions">—</span>
+          </div>
+        </div>
+
+        <article class="analytics-card">
+          <div class="chart-head">
+            <span class="chart-title" data-i18n="analytics_mem_comp">Physical memory composition</span>
+            <span class="reconcile-text" id="stat-mem-summary">—</span>
+          </div>
+          <div class="mem-bar-track" aria-hidden="true">
+            <div class="mem-seg-active seg-init" id="mem-seg-active"></div>
+            <div class="mem-seg-cache seg-init" id="mem-seg-cache"></div>
+          </div>
+          <div class="mem-legend" id="stat-mem-legend"></div>
+        </article>
+
+        <div class="analytics-split">
+          <article class="analytics-card">
+            <div class="chart-head">
+              <span class="chart-title" data-i18n="analytics_top_cpu">Top 5 apps by CPU</span>
+            </div>
+            <div class="rank-list" id="rank-top-cpu"></div>
+          </article>
+          <article class="analytics-card">
+            <div class="chart-head">
+              <span class="chart-title" data-i18n="analytics_top_mem">Top 5 apps by memory</span>
+            </div>
+            <div class="rank-list" id="rank-top-mem"></div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="view-panel" id="panel-wait_chains" hidden>
+      <div class="wait-stack">
+        <article class="analytics-card">
+          <div class="chart-head">
+            <span class="chart-title" id="wait-summary-title" data-i18n="wait_states_title">All Windows thread states &amp; wait queues</span>
+            <button type="button" class="btn" id="btn-wait-refresh">
+              <span data-i18n="refresh">Refresh</span>
+            </button>
+          </div>
+          <div class="thread-bar-track" id="thread-state-bar" aria-hidden="true"></div>
+          <div class="thread-legend" id="thread-state-legend"></div>
+        </article>
+        <div class="wait-grid">
+          <article class="analytics-card">
+            <div class="chart-head">
+              <span class="chart-title" data-i18n="wait_proc_list">Processes by wait queue</span>
+            </div>
+            <div class="wait-list" id="wait-proc-list"></div>
+          </article>
+          <article class="analytics-card">
+            <div class="chart-head">
+              <span class="chart-title" id="wait-detail-title">—</span>
+              <span class="reconcile-text" id="wait-detail-meta"></span>
+            </div>
+            <div class="affinity-row" id="wait-affinity-row"></div>
+            <div class="handles-heading" data-i18n="wait_chains_heading">Live lock wait chains (WCT)</div>
+            <div class="chain-list" id="wait-chain-list"></div>
+            <div class="table-wrap scroll-260">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th class="num col-w-70">TID</th>
+                    <th data-i18n="wait_col_state">State</th>
+                    <th data-i18n="wait_col_reason">Wait Reason</th>
+                    <th class="num col-w-54">Prio</th>
+                    <th class="num col-w-82">CtxSw</th>
+                  </tr>
+                </thead>
+                <tbody id="wait-threads-tbody"></tbody>
+              </table>
+            </div>
+          </article>
+        </div>
+      </div>
+    </section>
+
+    <section class="view-panel" id="panel-startup" hidden>
+      <div class="ports-toolbar">
+        <span class="reconcile-text" id="startup-meta">—</span>
+        <button type="button" class="btn" id="btn-startup-refresh">
+          <span data-i18n="refresh">Refresh</span>
+        </button>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th data-i18n="col_process">App</th>
+              <th class="col-w-130" data-i18n="startup_col_loc">Location</th>
+              <th class="col-w-84" data-i18n="startup_col_impact">Impact</th>
+              <th class="col-w-128" data-i18n="col_status">Status</th>
+            </tr>
+          </thead>
+          <tbody id="startup-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="view-panel" id="panel-services" hidden>
+      <div class="ports-toolbar">
+        <div class="flex-row-gap">
+          <div class="pill-group" id="svc-filter-pills">
+            <button type="button" class="pill-btn" data-flt="all" aria-pressed="true" data-i18n="cat_all">All</button>
+            <button type="button" class="pill-btn" data-flt="running" aria-pressed="false" data-i18n="svc_running">Running</button>
+            <button type="button" class="pill-btn" data-flt="stopped" aria-pressed="false" data-i18n="svc_stopped">Stopped</button>
+          </div>
+          <input type="search" id="svc-filter-input" class="search-input svc-search-input" placeholder="Filter services…">
+          <span class="reconcile-text" id="services-meta"></span>
+        </div>
+        <button type="button" class="btn" id="btn-services-refresh">
+          <span data-i18n="refresh">Refresh</span>
+        </button>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th data-i18n="svc_col_name">Service</th>
+              <th data-i18n="svc_col_desc">Description</th>
+              <th class="num col-w-72" data-i18n="col_pid">PID</th>
+              <th class="col-w-94" data-i18n="col_status">Status</th>
+              <th class="col-w-146" data-i18n="svc_col_actions">Actions</th>
+            </tr>
+          </thead>
+          <tbody id="services-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="view-panel" id="panel-activity" hidden>
+      <div class="empty-state" id="activity-empty">
+        <svg width="28" height="28" viewBox="0 0 18 18" class="ico ico-muted" aria-hidden="true"><path d="M9 2.2 14.5 4.4v4.4c0 3.3-2.3 5.8-5.5 7-3.2-1.2-5.5-3.7-5.5-7V4.4L9 2.2Z"/><polyline points="6.6 9.1 8.3 10.8 11.7 7.3"/></svg>
+        <div class="empty-title" data-i18n="activity_empty_title">No protection actions recorded yet</div>
+        <div class="empty-desc" data-i18n="activity_empty_desc">System load is within your response-time target.</div>
+      </div>
+      <ul class="activity-list" id="activity-list" hidden></ul>
+    </section>
+
+    <section class="view-panel" id="panel-ports" hidden>
+      <div class="ports-toolbar">
+        <span class="reconcile-text" id="ports-meta" data-i18n="ports_loading">Loading network endpoints…</span>
+        <div class="ports-actions">
+          <button type="button" class="btn btn-active" id="btn-ports-listen" data-i18n="listening_only">Listening only</button>
+          <button type="button" class="btn" id="btn-ports-refresh">
+            <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><path d="M14.5 9a5.5 5.5 0 1 1-1.6-3.9l1.6 1.6"/><polyline points="14.5 3.3 14.5 6.7 11.1 6.7"/></svg>
+            <span data-i18n="refresh">Refresh</span>
+          </button>
+        </div>
+      </div>
+      <div class="table-wrap">
+        <table class="data-table ports-table">
+          <thead>
+            <tr>
+              <th class="col-w-72" data-i18n="port_proto">Protocol</th>
+              <th data-i18n="port_local">Local address</th>
+              <th data-i18n="port_remote">Remote address</th>
+              <th class="col-w-112" data-i18n="port_state">State</th>
+              <th class="num col-w-78" data-i18n="col_pid">PID</th>
+              <th data-i18n="col_process">Process</th>
+            </tr>
+          </thead>
+          <tbody id="ports-tbody"></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="view-panel" id="panel-diagnostics" hidden>
+      <div class="diag-gate">
+        <div class="diag-gate-head">
+          <span class="diag-gate-title" data-i18n="diag_gate_title">Conformal latency gate</span>
+          <span class="diag-gate-val" id="diag-qhat">—</span>
+        </div>
+        <svg class="ruler-svg" id="diag-ruler" viewBox="0 0 600 22" preserveAspectRatio="none" role="img" aria-label="Latency budget ruler"></svg>
+        <div class="diag-gate-foot" id="diag-gate-foot">—</div>
+      </div>
+      <div class="diag-rows" id="diag-rows"></div>
+    </section>
+  </main>
+</div>
+
+<dialog id="welcome-dialog" class="welcome-modal" closedby="any" data-enforcing="false" data-paused="false" aria-labelledby="welcome-heading">
+  <div class="welcome-banner">
+    <div class="welcome-quick-prefs">
+      <button type="button" class="btn btn-chip" id="btn-welcome-theme" aria-label="Toggle color theme">
+        <svg class="ico ico-sm" id="ico-welcome-theme" viewBox="0 0 18 18" aria-hidden="true"></svg>
+      </button>
+      <button type="button" class="btn btn-chip" id="btn-welcome-lang" aria-label="Switch language">
+        <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="9" cy="9" r="6.5"/><ellipse cx="9" cy="9" rx="3" ry="6.5"/><line x1="2.5" y1="9" x2="15.5" y2="9"/></svg>
+        <span id="lbl-welcome-lang">EN</span>
+      </button>
+    </div>
+    <div class="welcome-brand-stack">
+      <svg class="wiii-mark" width="60" height="60" viewBox="0 0 256 256" aria-hidden="true">
+        <g transform="translate(10 48) scale(0.76)">
+          <path fill="var(--neko-tail-back)" d="M28 148C20 104 43 70 82 57c38-13 91-10 125 16 28 22 37 60 25 94-14 42-53 62-105 61-54-1-91-30-99-80Z"/>
+          <path fill="var(--neko-head)" stroke="var(--neko-head-stroke)" stroke-width="4" stroke-linejoin="round" d="M61 133c-7-22-6-53 1-77 5-18 18-25 34-15 21-11 49-14 76-8 10-18 28-18 37 1 10 21 12 52 4 78-8 26-36 42-72 43-36 1-70-7-80-22Z"/>
+          <path fill="var(--neko-tail-front)" d="M31 136c31 23 72 38 117 41 33 2 61-7 84-29 3 24-7 47-29 62-23 16-59 22-100 16-43-6-71-31-77-63-2-10 0-19 5-27Z"/>
+          <ellipse class="neko-eye" cx="111" cy="103" rx="10" ry="15" fill="var(--neko-eye)"/>
+          <ellipse class="neko-eye" cx="157" cy="100" rx="10" ry="15" fill="var(--neko-eye)"/>
+          <path class="neko-nap" d="M100 103 Q111 113 122 103" fill="none" stroke="var(--neko-eye)" stroke-width="6" stroke-linecap="round"/>
+          <path class="neko-nap" d="M146 100 Q157 110 168 100" fill="none" stroke="var(--neko-eye)" stroke-width="6" stroke-linecap="round"/>
+        </g>
+        <path d="M137.1 39.3 A112 112 0 0 1 221.9 151.9" fill="none" stroke="var(--neko-arc)" stroke-width="10" stroke-linecap="round"/>
+        <circle class="neko-node" cx="198.3" cy="79.0" r="14.5" fill="var(--neko-arc)"/>
+      </svg>
+      <span class="brand-lab">The Wiii Lab</span>
+    </div>
+  </div>
+
+  <div class="welcome-body" id="welcome-step-0">
+    <div class="welcome-head">
+      <h2 id="welcome-heading" data-i18n="welcome_title_1">Welcome to TaskGov</h2>
+      <p data-i18n="welcome_desc_1">Keeps your active window responsive when background builds, video exports, or updates saturate your CPU — with automatic full restoration on exit.</p>
+    </div>
+    <div class="welcome-facts">
+      <div>
+        <div class="fact-label" data-i18n="fact_processor">Processor</div>
+        <div class="fact-value" id="fact-cpu">—</div>
+      </div>
+      <div>
+        <div class="fact-label" data-i18n="fact_memory">Memory</div>
+        <div class="fact-value" id="fact-ram">—</div>
+      </div>
+      <div>
+        <div class="fact-label" data-i18n="fact_engine">Engine</div>
+        <div class="fact-value" id="fact-engine">—</div>
+      </div>
+    </div>
+  </div>
+
+  <div class="welcome-body" id="welcome-step-1" hidden>
+    <div class="welcome-head">
+      <h2 data-i18n="welcome_title_2">Choose how TaskGov runs</h2>
+      <p data-i18n="welcome_desc_2">You can switch modes or restore default priorities at any time.</p>
+    </div>
+    <div class="setup-rows">
+      <div class="setup-row">
+        <div>
+          <div class="setup-row-title" data-i18n="setup_prot_title">Background protection</div>
+          <div class="setup-row-desc" data-i18n="setup_prot_desc">Lower heavy background tasks automatically when active apps need CPU.</div>
+        </div>
+        <button type="button" class="btn w-full" id="btn-welcome-mode">Observe only</button>
+      </div>
+      <div class="setup-row">
+        <div>
+          <div class="setup-row-title" data-i18n="setup_svc_title">Background service</div>
+          <div class="setup-row-desc" id="welcome-svc-desc" data-i18n="conn_connecting">Checking local service connection…</div>
+        </div>
+        <span class="status-chip" id="welcome-svc-chip" data-ok="false">Standalone</span>
+      </div>
+    </div>
+  </div>
+
+  <div class="welcome-footer">
+    <div class="welcome-footer-left">
+      <button type="button" class="btn" id="btn-welcome-left">Skip</button>
+    </div>
+    <div class="step-dots" aria-hidden="true">
+      <span class="step-dot" id="dot-0" data-active="true"></span>
+      <span class="step-dot" id="dot-1" data-active="false"></span>
+    </div>
+    <div class="welcome-footer-right">
+      <button type="button" class="btn btn-primary" id="btn-welcome-right">Continue</button>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="inspect-dialog" class="inspect-modal" closedby="any" aria-labelledby="inspect-title">
+  <div class="inspect-head">
+    <div class="flex-head-brand">
+      <img class="app-ico-lg" id="inspect-icon" src="" alt="" hidden>
+      <div class="min-w-0">
+        <h2 class="inspect-title" id="inspect-title">Process</h2>
+        <p class="inspect-path" id="inspect-path"></p>
+      </div>
+    </div>
+    <button type="button" class="btn" id="btn-close-inspect">
+      <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><line x1="4.5" y1="4.5" x2="13.5" y2="13.5"/><line x1="13.5" y1="4.5" x2="4.5" y2="13.5"/></svg>
+      <span data-i18n="close">Close</span>
+    </button>
+  </div>
+  <div class="inspect-body">
+    <div class="inspect-actions" id="inspect-actions">
+      <button type="button" class="btn btn-primary" id="btn-inspect-restrain" data-enforcing="false">
+        <span id="lbl-inspect-restrain" data-i18n="act_restrain">Lower priority</span>
+      </button>
+      <button type="button" class="btn" id="btn-inspect-trim">
+        <span data-i18n="act_trim">Trim memory</span>
+      </button>
+      <button type="button" class="btn" id="btn-inspect-folder">
+        <span data-i18n="act_open_folder">Open folder</span>
+      </button>
+      <button type="button" class="btn" id="btn-inspect-dump">
+        <span data-i18n="act_dump">Dump</span>
+      </button>
+      <button type="button" class="btn" id="btn-inspect-end">
+        <span data-i18n="act_end_task">End task</span>
+      </button>
+      <button type="button" class="btn btn-danger" id="btn-inspect-confirm-end" hidden>
+        <span data-i18n="act_confirm_end">End process</span>
+      </button>
+      <button type="button" class="btn btn-danger" id="btn-inspect-confirm-tree" hidden>
+        <span data-i18n="act_end_tree">End tree</span>
+      </button>
+      <button type="button" class="btn" id="btn-inspect-cancel-end" hidden>
+        <span data-i18n="act_cancel">Cancel</span>
+      </button>
+    </div>
+    <div class="inspect-feedback" id="inspect-feedback" role="status" aria-live="polite" hidden></div>
+    <div class="inspect-tablist" role="tablist" aria-label="Inspector sections">
+      <button type="button" class="inspect-tab" id="tab-inspect-overview" role="tab" aria-selected="true" data-i18n="inspect_tab_overview">Overview &amp; Handles</button>
+      <button type="button" class="inspect-tab" id="tab-inspect-wait" role="tab" aria-selected="false" data-i18n="inspect_tab_wait">Wait Chain &amp; Affinity</button>
+    </div>
+    <div id="tabpanel-inspect-overview" class="stack-14" role="tabpanel" aria-labelledby="tab-inspect-overview">
+      <div class="inspect-stats" id="inspect-stats"></div>
+      <div class="inspect-spark-wrap">
+        <div class="inspect-spark-head">
+          <span data-i18n="inspect_cpu_trend">Live CPU trend</span>
+          <span class="inspect-spark-val" id="inspect-spark-val">—</span>
+        </div>
+        <svg class="inspect-spark" id="inspect-spark" viewBox="0 0 420 54" preserveAspectRatio="none" role="img" aria-label="Live process CPU history"></svg>
+      </div>
+      <div>
+        <div class="handles-heading" data-i18n="kernel_handles">Kernel handle types</div>
+        <div class="handles-list" id="inspect-handles"></div>
+      </div>
+    </div>
+    <div id="tabpanel-inspect-wait" role="tabpanel" aria-labelledby="tab-inspect-wait" hidden>
+      <div class="affinity-row" id="inspect-affinity-row"></div>
+      <div class="handles-heading" data-i18n="wait_chains_heading">Live lock wait chains (WCT)</div>
+      <div class="chain-list" id="inspect-chains"></div>
+      <div class="handles-list" id="inspect-threads"></div>
+    </div>
+  </div>
+</dialog>
+
+<dialog id="cmd-dialog" class="cmd-modal" closedby="any" aria-label="Command palette">
+  <div class="cmd-head">
+    <svg class="ico ico-sm" viewBox="0 0 18 18" aria-hidden="true"><circle cx="8" cy="8" r="5"/><line x1="12" y1="12" x2="15.5" y2="15.5"/></svg>
+    <input type="search" id="cmd-input" class="cmd-input" autocomplete="off" spellcheck="false" autofocus placeholder="Jump to view, command, or live process…">
+    <kbd class="kbd-pill">Esc</kbd>
+  </div>
+  <ul class="cmd-list" id="cmd-list" role="listbox" aria-label="Commands and live processes"></ul>
+  <div class="cmd-foot">
+    <span data-i18n="cmd_hint_nav">↑↓ Navigate · Enter Run · Esc Close</span>
+    <span id="cmd-count"></span>
+  </div>
+</dialog>
+
+<script type="module" src="/assets/app.js"></script>
+</body>
+</html>

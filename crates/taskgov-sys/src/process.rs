@@ -51,6 +51,22 @@ pub struct RawProcessEntry {
     pub write_ops: u64,
     pub read_bytes: u64,
     pub write_bytes: u64,
+    /// Zero-allocation sum of `SYSTEM_THREAD_INFORMATION.ContextSwitches` across all threads.
+    pub total_context_switches: u64,
+    /// Count of threads currently in NT `Running` state (`ThreadState == 2`).
+    pub running_threads: u32,
+    /// Count of threads currently in NT `Ready` / `Standby` / `DeferredReady` state (`1 | 3 | 7`).
+    pub ready_threads: u32,
+    /// Count of threads currently in NT `Waiting` state (`ThreadState == 5`).
+    pub waiting_threads: u32,
+    /// Count of threads waiting on synchronization/IPC primitives (for zero-syscall `WinLAVD`).
+    pub sync_wait_threads: u32,
+    /// Count of threads sleeping on timer/delay (`DelayExecution` / `WrDelayExecution`).
+    pub waiting_delay_threads: u32,
+    /// Count of threads waiting on page/memory/I/O queues (`FreePage/PageIn/WrQueue/VirtualMemory/PageOut`).
+    pub waiting_io_threads: u32,
+    /// Count of suspended threads (`Suspended` / `WrSuspended`).
+    pub suspended_threads: u32,
     pub threads: Vec<RawThreadEntry>,
 }
 
@@ -68,11 +84,27 @@ pub fn query_processes_with_options(
     scratch: &mut Vec<u8>,
     include_threads: bool,
 ) -> SysResult<Vec<RawProcessEntry>> {
+    query_processes_filtered_threads(scratch, include_threads, None)
+}
+
+/// Queries all running processes in a single `NtQuerySystemInformation` call, decoding
+/// `SYSTEM_THREAD_INFORMATION` entries only when `include_all_threads` is `true` OR
+/// when `thread_pid_filter == Some(pid)` (avoids decoding ~4,000 non-foreground threads
+/// on steady-state governor ticks).
+pub fn query_processes_filtered_threads(
+    scratch: &mut Vec<u8>,
+    include_all_threads: bool,
+    thread_pid_filter: Option<u32>,
+) -> SysResult<Vec<RawProcessEntry>> {
+    const MAX_NT_RETRIES: usize = 8;
+    const MAX_NT_BUFFER_BYTES: usize = 64 * 1024 * 1024;
+
     if scratch.len() < 512 * 1024 {
         scratch.resize(512 * 1024, 0);
     }
 
-    loop {
+    let mut valid_len: Option<usize> = None;
+    for _ in 0..MAX_NT_RETRIES {
         let mut return_len: u32 = 0;
         let status = unsafe {
             NtQuerySystemInformation(
@@ -84,9 +116,19 @@ pub fn query_processes_with_options(
         };
 
         if status == STATUS_INFO_LENGTH_MISMATCH {
-            let next_size = (return_len as usize)
-                .saturating_add(128 * 1024)
-                .max(scratch.len().saturating_mul(2));
+            // Size tightly to kernel-reported `return_len + 64 KiB` (avoiding 2× memory overshoot!).
+            let next_size = if return_len as usize > scratch.len() {
+                (return_len as usize).saturating_add(64 * 1024)
+            } else {
+                scratch.len().saturating_add(256 * 1024)
+            };
+            if next_size > MAX_NT_BUFFER_BYTES {
+                return Err(SysError::BufferLimitExceeded {
+                    api: "NtQuerySystemInformation(SystemProcessInformation)",
+                    requested: next_size,
+                    max: MAX_NT_BUFFER_BYTES,
+                });
+            }
             scratch.resize(next_size, 0);
             continue;
         }
@@ -98,16 +140,38 @@ pub fn query_processes_with_options(
             });
         }
 
+        let filled = if return_len > 0 {
+            (return_len as usize).min(scratch.len())
+        } else {
+            scratch.len()
+        };
+        valid_len = Some(filled);
         break;
     }
 
-    let mut processes = Vec::with_capacity(256);
+    let Some(buf_len) = valid_len else {
+        return Err(SysError::BufferLimitExceeded {
+            api: "NtQuerySystemInformation(SystemProcessInformation:retries)",
+            requested: scratch.len(),
+            max: MAX_NT_BUFFER_BYTES,
+        });
+    };
+
+    let mut processes = Vec::with_capacity(384);
     let mut offset: usize = 0;
-    let buf_len = scratch.len();
 
     while offset + core::mem::size_of::<SystemProcessInformation>() <= buf_len {
         let info = unsafe {
-            &*(scratch.as_ptr().add(offset) as *const SystemProcessInformation)
+            core::ptr::read_unaligned(
+                scratch.as_ptr().add(offset) as *const SystemProcessInformation
+            )
+        };
+        let entry_end = if info.next_entry_offset != 0 {
+            offset
+                .saturating_add(info.next_entry_offset as usize)
+                .min(buf_len)
+        } else {
+            buf_len
         };
 
         let pid = info.unique_process_id as u32;
@@ -124,19 +188,59 @@ pub fn query_processes_with_options(
         };
 
         let thread_count = info.number_of_threads;
-        let threads = if include_threads {
-            let threads_offset = offset + core::mem::size_of::<SystemProcessInformation>();
-            let thread_struct_size = core::mem::size_of::<SystemThreadInformation>();
-            let mut list = Vec::with_capacity(thread_count as usize);
+        let decode_threads = include_all_threads || thread_pid_filter == Some(pid);
+        let threads_offset = offset + core::mem::size_of::<SystemProcessInformation>();
+        let thread_struct_size = core::mem::size_of::<SystemThreadInformation>();
+        let mut total_context_switches: u64 = 0;
+        let mut running_threads: u32 = 0;
+        let mut ready_threads: u32 = 0;
+        let mut waiting_threads: u32 = 0;
+        let mut sync_wait_threads: u32 = 0;
+        let mut waiting_delay_threads: u32 = 0;
+        let mut waiting_io_threads: u32 = 0;
+        let mut suspended_threads: u32 = 0;
+        let mut threads = if decode_threads {
+            Vec::with_capacity(thread_count as usize)
+        } else {
+            Vec::new()
+        };
 
-            for i in 0..(thread_count as usize) {
-                let t_off = threads_offset + i * thread_struct_size;
-                if t_off + thread_struct_size > buf_len {
-                    break;
+        // Zero-allocation aggregate scan over the already-fetched `SystemThreadInformation`
+        // buffer: gives every process exact context-switch & all-state thread counts for `WinLAVD`
+        // and the live All-Thread States / Wait Queue monitor with ZERO extra syscalls.
+        for i in 0..(thread_count as usize) {
+            let t_off = threads_offset + i * thread_struct_size;
+            if t_off + thread_struct_size > entry_end {
+                break;
+            }
+            let t = unsafe {
+                core::ptr::read_unaligned(
+                    scratch.as_ptr().add(t_off) as *const SystemThreadInformation
+                )
+            };
+            total_context_switches =
+                total_context_switches.saturating_add(t.context_switches as u64);
+            match t.thread_state {
+                2 => running_threads = running_threads.saturating_add(1),
+                1 | 3 | 7 => ready_threads = ready_threads.saturating_add(1),
+                5 => {
+                    waiting_threads = waiting_threads.saturating_add(1);
+                    // Executive(0), UserRequest(6), EventPair(14), LpcReceive/Reply(16,17),
+                    // WrResource(27), WrPushLock(28), WrMutex(29): sync/IPC/event-driven waits.
+                    if matches!(t.wait_reason, 0 | 6 | 14 | 16 | 17 | 27 | 28 | 29) {
+                        sync_wait_threads = sync_wait_threads.saturating_add(1);
+                    } else if matches!(t.wait_reason, 4 | 11) {
+                        waiting_delay_threads = waiting_delay_threads.saturating_add(1);
+                    } else if matches!(t.wait_reason, 5 | 12) {
+                        suspended_threads = suspended_threads.saturating_add(1);
+                    } else if matches!(t.wait_reason, 1 | 2 | 8 | 9 | 15 | 18 | 19) {
+                        waiting_io_threads = waiting_io_threads.saturating_add(1);
+                    }
                 }
-                let t =
-                    unsafe { &*(scratch.as_ptr().add(t_off) as *const SystemThreadInformation) };
-                list.push(RawThreadEntry {
+                _ => {}
+            }
+            if decode_threads {
+                threads.push(RawThreadEntry {
                     tid: t.client_id.unique_thread as u32,
                     pid: t.client_id.unique_process as u32,
                     kernel_time_100ns: t.kernel_time.max(0) as u64,
@@ -149,10 +253,7 @@ pub fn query_processes_with_options(
                     wait_reason: t.wait_reason,
                 });
             }
-            list
-        } else {
-            Vec::new()
-        };
+        }
 
         processes.push(RawProcessEntry {
             pid,
@@ -174,6 +275,14 @@ pub fn query_processes_with_options(
             write_ops: info.write_operation_count.max(0) as u64,
             read_bytes: info.read_transfer_count.max(0) as u64,
             write_bytes: info.write_transfer_count.max(0) as u64,
+            total_context_switches,
+            running_threads,
+            ready_threads,
+            waiting_threads,
+            sync_wait_threads,
+            waiting_delay_threads,
+            waiting_io_threads,
+            suspended_threads,
             threads,
         });
 
@@ -184,6 +293,17 @@ pub fn query_processes_with_options(
     }
 
     Ok(processes)
+}
+
+/// On-demand single-process thread enumeration (avoids holding all ~4,000 threads on every tick).
+pub fn query_process_threads_only(pid: u32) -> SysResult<Vec<RawThreadEntry>> {
+    let mut scratch = Vec::with_capacity(512 * 1024);
+    let procs = query_processes_filtered_threads(&mut scratch, false, Some(pid))?;
+    Ok(procs
+        .into_iter()
+        .find(|p| p.pid == pid)
+        .map(|p| p.threads)
+        .unwrap_or_default())
 }
 
 /// Queries the full Win32 executable path for a PID using `PROCESS_QUERY_LIMITED_INFORMATION`.

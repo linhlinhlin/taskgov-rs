@@ -9,6 +9,7 @@
 use core::ffi::c_void;
 
 pub const SYSTEM_PROCESS_INFORMATION_CLASS: u32 = 5;
+pub const SYSTEM_PROCESSOR_PERFORMANCE_INFORMATION_CLASS: u32 = 8;
 pub const SYSTEM_EXTENDED_HANDLE_INFORMATION_CLASS: u32 = 64;
 pub const PROCESS_HANDLE_INFORMATION_CLASS: u32 = 51;
 pub const OBJECT_TYPES_INFORMATION_CLASS: u32 = 3;
@@ -157,9 +158,22 @@ pub struct ObjectTypeInformation {
     pub default_non_paged_pool_charge: u32,
 }
 
+#[repr(C)]
+#[derive(Clone, Copy)]
+pub struct SystemProcessorPerformanceInformation {
+    pub idle_time: i64,
+    pub kernel_time: i64,
+    pub user_time: i64,
+    pub dpc_time: i64,
+    pub interrupt_time: i64,
+    pub interrupt_count: u32,
+    pub reserved: u32,
+}
+
 #[cfg(target_pointer_width = "64")]
 const _: () = {
     assert!(core::mem::size_of::<UnicodeString>() == 16);
+    assert!(core::mem::size_of::<SystemProcessorPerformanceInformation>() == 48);
     assert!(core::mem::size_of::<SystemThreadInformation>() == 80);
     assert!(core::mem::size_of::<SystemProcessInformation>() == 256);
     assert!(core::mem::size_of::<SystemHandleTableEntryInfoEx>() == 40);

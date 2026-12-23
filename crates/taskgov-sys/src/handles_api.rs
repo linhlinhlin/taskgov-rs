@@ -35,9 +35,12 @@ fn align_up(value: usize, align: usize) -> usize {
 ///
 /// Intended to be called once and cached for the lifetime of the collector.
 pub fn query_object_type_names() -> SysResult<HashMap<u16, String>> {
+    const MAX_RETRIES: usize = 8;
+    const MAX_BUF_BYTES: usize = 16 * 1024 * 1024;
     let mut buf: Vec<u8> = vec![0u8; 32 * 1024];
 
-    loop {
+    let mut ok = false;
+    for _ in 0..MAX_RETRIES {
         let mut return_len: u32 = 0;
         let status = unsafe {
             NtQueryObject(
@@ -56,6 +59,13 @@ pub fn query_object_type_names() -> SysResult<HashMap<u16, String>> {
             let next_size = (return_len as usize)
                 .saturating_add(8 * 1024)
                 .max(buf.len().saturating_mul(2));
+            if next_size > MAX_BUF_BYTES {
+                return Err(SysError::BufferLimitExceeded {
+                    api: "NtQueryObject(ObjectTypesInformation)",
+                    requested: next_size,
+                    max: MAX_BUF_BYTES,
+                });
+            }
             buf.resize(next_size, 0);
             continue;
         }
@@ -67,7 +77,15 @@ pub fn query_object_type_names() -> SysResult<HashMap<u16, String>> {
             });
         }
 
+        ok = true;
         break;
+    }
+    if !ok {
+        return Err(SysError::BufferLimitExceeded {
+            api: "NtQueryObject(ObjectTypesInformation:retries)",
+            requested: buf.len(),
+            max: MAX_BUF_BYTES,
+        });
     }
 
     let header_size = size_of::<ObjectTypesInformationHeader>();
@@ -142,8 +160,11 @@ fn enumerate_process_handles_fast(pid: u32) -> SysResult<Vec<RawHandleEntry>> {
         ptr
     };
 
+    const MAX_RETRIES: usize = 8;
+    const MAX_PROC_HANDLES_BUF: usize = 32 * 1024 * 1024;
     let mut buf: Vec<u8> = vec![0u8; 64 * 1024];
-    loop {
+    let mut ok = false;
+    for _ in 0..MAX_RETRIES {
         let mut return_len: u32 = 0;
         let status = unsafe {
             NtQueryInformationProcess(
@@ -159,6 +180,14 @@ fn enumerate_process_handles_fast(pid: u32) -> SysResult<Vec<RawHandleEntry>> {
             let next_size = (return_len as usize)
                 .saturating_add(32 * 1024)
                 .max(buf.len().saturating_mul(2));
+            if next_size > MAX_PROC_HANDLES_BUF {
+                drop(owned_handle);
+                return Err(SysError::BufferLimitExceeded {
+                    api: "NtQueryInformationProcess(ProcessHandleInformation)",
+                    requested: next_size,
+                    max: MAX_PROC_HANDLES_BUF,
+                });
+            }
             buf.resize(next_size, 0);
             continue;
         }
@@ -170,9 +199,17 @@ fn enumerate_process_handles_fast(pid: u32) -> SysResult<Vec<RawHandleEntry>> {
                 status,
             });
         }
+        ok = true;
         break;
     }
     drop(owned_handle);
+    if !ok {
+        return Err(SysError::BufferLimitExceeded {
+            api: "NtQueryInformationProcess(ProcessHandleInformation:retries)",
+            requested: buf.len(),
+            max: MAX_PROC_HANDLES_BUF,
+        });
+    }
 
     let header_size = core::mem::size_of::<ProcessHandleSnapshotHeader>();
     let entry_size = core::mem::size_of::<ProcessHandleTableEntryInfo>();
@@ -187,8 +224,7 @@ fn enumerate_process_handles_fast(pid: u32) -> SysResult<Vec<RawHandleEntry>> {
 
     for i in 0..count {
         let entry = unsafe {
-            &*(buf.as_ptr().add(header_size + i * entry_size)
-                as *const ProcessHandleTableEntryInfo)
+            &*(buf.as_ptr().add(header_size + i * entry_size) as *const ProcessHandleTableEntryInfo)
         };
         result.push(RawHandleEntry {
             pid,
@@ -214,9 +250,12 @@ pub fn enumerate_handles(filter_pid: Option<u32>) -> SysResult<Vec<RawHandleEntr
         }
     }
 
+    const MAX_RETRIES: usize = 8;
+    const MAX_SYS_HANDLES_BUF: usize = 64 * 1024 * 1024;
     let mut buf: Vec<u8> = vec![0u8; 4 * 1024 * 1024];
 
-    loop {
+    let mut ok = false;
+    for _ in 0..MAX_RETRIES {
         let mut return_len: u32 = 0;
         let status = unsafe {
             NtQuerySystemInformation(
@@ -231,6 +270,13 @@ pub fn enumerate_handles(filter_pid: Option<u32>) -> SysResult<Vec<RawHandleEntr
             let next_size = (return_len as usize)
                 .saturating_add(1024 * 1024)
                 .max(buf.len().saturating_mul(2));
+            if next_size > MAX_SYS_HANDLES_BUF {
+                return Err(SysError::BufferLimitExceeded {
+                    api: "NtQuerySystemInformation(SystemExtendedHandleInformation)",
+                    requested: next_size,
+                    max: MAX_SYS_HANDLES_BUF,
+                });
+            }
             buf.resize(next_size, 0);
             continue;
         }
@@ -242,7 +288,15 @@ pub fn enumerate_handles(filter_pid: Option<u32>) -> SysResult<Vec<RawHandleEntr
             });
         }
 
+        ok = true;
         break;
+    }
+    if !ok {
+        return Err(SysError::BufferLimitExceeded {
+            api: "NtQuerySystemInformation(SystemExtendedHandleInformation:retries)",
+            requested: buf.len(),
+            max: MAX_SYS_HANDLES_BUF,
+        });
     }
 
     let header_size = core::mem::size_of::<SystemHandleInformationExHeader>();

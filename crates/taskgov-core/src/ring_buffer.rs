@@ -17,7 +17,10 @@ impl<T> RingBuffer<T> {
     /// # Panics
     /// Panics if `capacity == 0`.
     pub fn with_capacity(capacity: usize) -> Self {
-        assert!(capacity > 0, "RingBuffer capacity must be greater than zero");
+        assert!(
+            capacity > 0,
+            "RingBuffer capacity must be greater than zero"
+        );
         Self {
             buf: Vec::with_capacity(capacity),
             capacity,

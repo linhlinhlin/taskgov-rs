@@ -1,5 +1,6 @@
 # Cargo build artifacts & debug symbols
 /target/
+/dist/
 **/*.rs.bk
 *.pdb
 

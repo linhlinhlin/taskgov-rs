@@ -9,3 +9,6 @@ description = "Safe Rust telemetry collector, process tree, and fixed-size ring 
 serde.workspace = true
 thiserror.workspace = true
 taskgov-sys = { path = "../taskgov-sys" }
+
+[lints]
+workspace = true

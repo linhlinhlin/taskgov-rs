@@ -3,7 +3,11 @@
 use std::borrow::Cow;
 
 use serde::{Deserialize, Serialize};
-use taskgov_sys::{CoreTier, PortProtocol, TcpState};
+use taskgov_sys::{CoreTier, PartitionMode, PortProtocol, TcpState};
+
+use crate::conformal::ConformalLatencySnapshot;
+use crate::lavd::LavdTelemetry;
+use crate::wct_graph::WctDependencyGraph;
 
 /// Unique identity of a Windows process instance.
 ///
@@ -26,24 +30,112 @@ pub struct ThreadSnapshot {
     pub cpu_time_ms: u64,
 }
 
+/// Zero-syscall aggregate count of Windows NT thread states & wait queues.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ThreadStateSummary {
+    pub total: u32,
+    pub running: u32,
+    pub ready: u32,
+    pub waiting_sync: u32,
+    pub waiting_delay: u32,
+    pub waiting_io: u32,
+    pub suspended: u32,
+    pub other: u32,
+}
+
+impl ThreadStateSummary {
+    pub fn accumulate(&mut self, other: Self) {
+        self.total = self.total.saturating_add(other.total);
+        self.running = self.running.saturating_add(other.running);
+        self.ready = self.ready.saturating_add(other.ready);
+        self.waiting_sync = self.waiting_sync.saturating_add(other.waiting_sync);
+        self.waiting_delay = self.waiting_delay.saturating_add(other.waiting_delay);
+        self.waiting_io = self.waiting_io.saturating_add(other.waiting_io);
+        self.suspended = self.suspended.saturating_add(other.suspended);
+        self.other = self.other.saturating_add(other.other);
+    }
+}
+
+/// Utilization of a single GPU engine class (`3D`, `Copy`, `VideoDecode`, `Compute`, ...).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct GpuEngineUsage {
+    pub name: String,
+    pub utilization_percent: f32,
+}
+
+/// On-demand full Thread-State, Wait-Chain, and CPU Affinity diagnostic snapshot for one process.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ProcessWaitDetail {
+    pub pid: u32,
+    pub process_name: String,
+    pub state_summary: ThreadStateSummary,
+    pub threads: Vec<ThreadSnapshot>,
+    pub wait_chains: Vec<WaitChainReport>,
+    pub deadlock_count: usize,
+    pub blocked_count: usize,
+    pub affinity_mask: Option<u64>,
+    pub system_affinity_mask: Option<u64>,
+    #[serde(default)]
+    pub affinity_mask_hex: Option<String>,
+    #[serde(default)]
+    pub system_affinity_mask_hex: Option<String>,
+}
+
+/// Serializable Windows Startup application entry (Registry Run + Startup folders).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StartupAppEntry {
+    pub name: String,
+    pub command: String,
+    pub scope: String,
+    pub location: String,
+    pub enabled: bool,
+    pub impact_hint: String,
+}
+
+/// Serializable Windows Service Control Manager (SCM) row.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct WindowsServiceEntry {
+    pub service_name: String,
+    pub display_name: String,
+    pub state: String,
+    pub pid: Option<u32>,
+    pub can_stop: bool,
+    pub protected: bool,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProcessSnapshot {
     pub identity: ProcessIdentity,
     pub parent_pid: u32,
     pub name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_path: Option<String>,
     pub session_id: u32,
     pub base_priority: i32,
     pub cpu_percent: f32,
+    #[serde(default)]
+    pub gpu_percent: f32,
+    #[serde(default)]
+    pub gpu_dedicated_bytes: u64,
+    #[serde(default)]
+    pub gpu_shared_bytes: u64,
     pub working_set_bytes: u64,
     pub peak_working_set_bytes: u64,
     pub private_bytes: u64,
     pub page_fault_count: u32,
+    #[serde(default)]
+    pub page_fault_rate_per_sec: f64,
     pub handle_count: u32,
     pub thread_count: u32,
+    #[serde(default)]
+    pub thread_states: ThreadStateSummary,
     pub io_read_bytes_per_sec: u64,
     pub io_write_bytes_per_sec: u64,
     pub is_foreground: bool,
+    /// Zero-syscall `WinLAVD` latency-criticality classification inferred from kernel thread counters.
+    #[serde(default)]
+    pub lavd: LavdTelemetry,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub threads: Vec<ThreadSnapshot>,
 }
 
@@ -144,12 +236,38 @@ pub struct LogicalCoreDto {
     pub tier: CoreTierDto,
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum PartitionModeDto {
+    HybridPE,
+    UniformSmtReserve,
+    SingleCoreNone,
+}
+
+impl From<PartitionMode> for PartitionModeDto {
+    fn from(value: PartitionMode) -> Self {
+        match value {
+            PartitionMode::HybridPE => Self::HybridPE,
+            PartitionMode::UniformSmtReserve => Self::UniformSmtReserve,
+            PartitionMode::SingleCoreNone => Self::SingleCoreNone,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TopologyPartitionDto {
+    pub mode: PartitionModeDto,
+    pub physical_core_count: usize,
+    pub interactive_core_ids: Vec<u32>,
+    pub background_pool_ids: Vec<u32>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct CpuTopologySnapshot {
     pub logical_count: usize,
     pub is_hybrid: bool,
     pub performance_core_count: usize,
     pub efficiency_core_count: usize,
+    pub partition: TopologyPartitionDto,
     pub cores: Vec<LogicalCoreDto>,
 }
 
@@ -183,6 +301,8 @@ pub struct SystemTelemetrySample {
     pub thread_count: usize,
     pub handle_count: u64,
     pub foreground_pid: Option<u32>,
+    #[serde(default)]
+    pub conformal_latency: Option<ConformalLatencySnapshot>,
     pub self_kpi: SelfKpiSnapshot,
 }
 
@@ -191,7 +311,17 @@ pub struct SystemTelemetrySample {
 pub struct SystemSnapshot {
     pub sample: SystemTelemetrySample,
     pub logical_cpu_count: usize,
+    #[serde(default)]
+    pub per_core_cpu_percent: Vec<f32>,
+    #[serde(default)]
+    pub gpu_engines: Vec<GpuEngineUsage>,
+    #[serde(default)]
+    pub thread_states: ThreadStateSummary,
+    #[serde(default)]
+    pub system_uptime_secs: u64,
     pub processes: Vec<ProcessSnapshot>,
+    #[serde(default)]
+    pub wct_dependency: WctDependencyGraph,
 }
 
 pub fn format_protocol(proto: PortProtocol) -> &'static str {
@@ -258,15 +388,25 @@ pub fn wait_reason_name(reason: u32) -> &'static str {
         18 => "WrVirtualMemory",
         19 => "WrPageOut",
         20 => "WrRendezvous",
-        23 => "WrPushLock",
-        24 => "WrMutex",
-        25 => "WrQuantumEnd",
-        26 => "WrDispatchInt",
-        27 => "WrPreempted",
-        28 => "WrYieldExecution",
-        29 => "WrFastMutex",
-        30 => "WrGuardedMutex",
-        31 => "WrRundown",
+        21 => "WrKeyedEvent",
+        22 => "WrTerminated",
+        23 => "WrProcessInSwap",
+        24 => "WrCpuRateControl",
+        25 => "WrCalloutStack",
+        26 => "WrKernel",
+        27 => "WrResource",
+        28 => "WrPushLock",
+        29 => "WrMutex",
+        30 => "WrQuantumEnd",
+        31 => "WrDispatchInt",
+        32 => "WrPreempted",
+        33 => "WrYieldExecution",
+        34 => "WrFastMutex",
+        35 => "WrGuardedMutex",
+        36 => "WrRundown",
+        37 => "WrAlertByThreadId",
+        38 => "WrDeferredPreempt",
+        39 => "WrPhysicalFault",
         _ => "Other",
     }
 }

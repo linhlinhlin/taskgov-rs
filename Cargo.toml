@@ -5,12 +5,28 @@ members = [
     "crates/taskgov-core",
     "crates/taskgov-policy",
     "crates/taskgov-cli",
+    "crates/taskgov-setup",
 ]
 
 [workspace.package]
-version = "0.1.0"
+version = "1.0.0"
 edition = "2021"
 license = "MIT"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+unwrap_used = "deny"
+expect_used = "deny"
+panic = "deny"
+dbg_macro = "deny"
+todo = "deny"
+unimplemented = "deny"
+redundant_clone = "warn"
+inefficient_to_string = "warn"
+implicit_clone = "warn"
 
 [workspace.dependencies]
 serde = { version = "1.0", features = ["derive"] }
@@ -23,24 +39,49 @@ crossterm = "0.28"
 clap = { version = "4.5", default-features = false, features = ["std", "derive", "help", "usage", "error-context", "suggestions"] }
 windows-sys = { version = "0.59", features = [
     "Win32_Foundation",
+    "Win32_Globalization",
+    "Win32_Graphics_Dwm",
+    "Win32_Graphics_Gdi",
+    "Win32_Graphics_GdiPlus",
     "Win32_Networking_WinSock",
     "Win32_NetworkManagement_IpHelper",
     "Win32_NetworkManagement_Ndis",
     "Win32_Security",
+    "Win32_Security_Authorization",
+    "Win32_Storage_FileSystem",
+    "Win32_System_Console",
     "Win32_System_Diagnostics_Debug",
+    "Win32_System_IO",
+    "Win32_System_JobObjects",
+    "Win32_System_LibraryLoader",
     "Win32_System_Performance",
+    "Win32_System_Pipes",
     "Win32_System_Power",
     "Win32_System_ProcessStatus",
     "Win32_System_Registry",
+    "Win32_System_Services",
     "Win32_System_SystemInformation",
     "Win32_System_Threading",
+    "Win32_UI_Accessibility",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input_KeyboardAndMouse",
     "Win32_UI_WindowsAndMessaging",
 ] }
 
-# Tuned for x86_64-pc-windows-msvc: maximum runtime speed & minimal binary/RSS footprint
+# Production release profile: thin-LTO & stripped binary for minimal RSS footprint.
+# Keep `panic = "unwind"` so RAII `RestoreGuard` / `TuiApp::drop` ALWAYS run OS restoration on unwind (`B7`).
 [profile.release]
 opt-level = 3
-lto = "fat"
+lto = "thin"
 codegen-units = 1
 strip = true
-panic = "abort"
+panic = "unwind"
+
+# Fast inner-loop release profile for local benchmarks & rapid verified iteration
+[profile.release-fast]
+inherits = "release"
+lto = false
+codegen-units = 16
+incremental = true
+strip = "none"
+panic = "unwind"

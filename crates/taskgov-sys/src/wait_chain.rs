@@ -3,6 +3,7 @@
 use core::ffi::c_void;
 use core::mem::MaybeUninit;
 use core::ptr;
+use std::sync::Mutex;
 use windows_sys::Win32::Foundation::{GetLastError, BOOL};
 use windows_sys::Win32::System::Diagnostics::Debug::{
     CloseThreadWaitChainSession, GetThreadWaitChain, OpenThreadWaitChainSession,
@@ -11,6 +12,16 @@ use windows_sys::Win32::System::Diagnostics::Debug::{
 };
 
 use crate::{SysError, SysResult};
+
+/// Process-wide mutex serializing ALL Windows `advapi32.dll` Wait Chain Traversal calls
+/// (`OpenThreadWaitChainSession`, `GetThreadWaitChain`, and `CloseThreadWaitChainSession`).
+///
+/// Disassembly of `advapi32.dll` (Windows 11 Build 26300) confirms that `GetThreadWaitChain`
+/// lazily loads `ws2_32.dll` into unlocked process-global slots (`g_hWs2_32` published before
+/// function pointers are populated) while `CloseThreadWaitChainSession` unconditionally calls
+/// `WSACleanup` + `FreeLibrary(g_hWs2_32)` with no session reference count. Serializing all
+/// three entry points eliminates both query-vs-close and concurrent-query `0xc0000005` crashes.
+static WCT_API_LOCK: Mutex<()> = Mutex::new(());
 
 /// Opaque Windows Wait Chain Traversal session handle (`HWCT`).
 pub type Hwct = *mut c_void;
@@ -22,8 +33,11 @@ pub struct OwnedWctSession {
 }
 
 impl OwnedWctSession {
-    /// Opens a synchronous WCT session.
+    /// Opens a synchronous WCT session (serialized against process-global `advapi32` WCT state).
     pub fn open() -> SysResult<Self> {
+        let _guard = WCT_API_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
         let raw = unsafe { OpenThreadWaitChainSession(0, None) };
         if raw.is_null() {
             return Err(SysError::Win32 {
@@ -43,6 +57,9 @@ impl OwnedWctSession {
 impl Drop for OwnedWctSession {
     fn drop(&mut self) {
         if !self.raw.is_null() {
+            let _guard = WCT_API_LOCK
+                .lock()
+                .unwrap_or_else(|poisoned| poisoned.into_inner());
             unsafe {
                 CloseThreadWaitChainSession(self.raw);
             }
@@ -105,34 +122,66 @@ fn wct_object_status_name(val: i32) -> &'static str {
     }
 }
 
-/// Queries the wait chain for `tid` using an open [`OwnedWctSession`].
+/// Queries the full wait chain for `tid` (including out-of-proc COM & CS; for deep `wtm inspect`).
 pub fn query_thread_wait_chain(
     session: &OwnedWctSession,
     tid: u32,
+) -> SysResult<RawWaitChainReport> {
+    query_thread_wait_chain_with_flags(
+        session,
+        tid,
+        WCT_OUT_OF_PROC_FLAG | WCT_OUT_OF_PROC_COM_FLAG | WCT_OUT_OF_PROC_CS_FLAG,
+    )
+}
+
+/// Fast, non-COM cross-process Wait Chain Traversal (`WCT_OUT_OF_PROC_FLAG` only).
+///
+/// Traces kernel Mutex, ALPC, SendMessage, ThreadWait, and ProcessWait chains across
+/// processes without synchronous cross-process COM RPC calls that can stall under 100% CPU.
+pub fn query_thread_wait_chain_fast(
+    session: &OwnedWctSession,
+    tid: u32,
+) -> SysResult<RawWaitChainReport> {
+    query_thread_wait_chain_with_flags(session, tid, WCT_OUT_OF_PROC_FLAG)
+}
+
+fn query_thread_wait_chain_with_flags(
+    session: &OwnedWctSession,
+    tid: u32,
+    flags: u32,
 ) -> SysResult<RawWaitChainReport> {
     let mut node_count: u32 = WCT_MAX_NODE_COUNT;
     let mut nodes: [MaybeUninit<WAITCHAIN_NODE_INFO>; 16] =
         unsafe { MaybeUninit::uninit().assume_init() };
     let mut is_cycle: BOOL = 0;
 
-    let flags = WCT_OUT_OF_PROC_FLAG | WCT_OUT_OF_PROC_COM_FLAG | WCT_OUT_OF_PROC_CS_FLAG;
-
-    let ok = unsafe {
-        GetThreadWaitChain(
-            session.as_raw(),
-            0,
-            flags,
-            tid,
-            &mut node_count,
-            nodes.as_mut_ptr() as *mut WAITCHAIN_NODE_INFO,
-            &mut is_cycle,
-        )
+    let (ok, err_code) = {
+        let _guard = WCT_API_LOCK
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner());
+        let rc = unsafe {
+            GetThreadWaitChain(
+                session.as_raw(),
+                0,
+                flags,
+                tid,
+                &mut node_count,
+                nodes.as_mut_ptr() as *mut WAITCHAIN_NODE_INFO,
+                &mut is_cycle,
+            )
+        };
+        let err = if rc == 0 {
+            unsafe { GetLastError() }
+        } else {
+            0
+        };
+        (rc, err)
     };
 
     if ok == 0 {
         return Err(SysError::Win32 {
             api: "GetThreadWaitChain",
-            code: unsafe { GetLastError() },
+            code: err_code,
         });
     }
 
@@ -185,4 +234,32 @@ pub fn query_thread_wait_chain(
         is_deadlock_cycle: is_cycle != 0,
         nodes: parsed,
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{query_thread_wait_chain_fast, OwnedWctSession};
+    use windows_sys::Win32::System::Threading::GetCurrentThreadId;
+
+    #[test]
+    fn concurrent_wct_open_query_and_close_is_memory_safe() {
+        let handles: Vec<_> = (0..4)
+            .map(|_| {
+                std::thread::spawn(|| {
+                    let tid = unsafe { GetCurrentThreadId() };
+                    for _ in 0..8 {
+                        if let Ok(s) = OwnedWctSession::open() {
+                            let _ = query_thread_wait_chain_fast(&s, tid);
+                            std::thread::sleep(std::time::Duration::from_millis(3));
+                            let _ = query_thread_wait_chain_fast(&s, tid);
+                            drop(s);
+                        }
+                    }
+                })
+            })
+            .collect();
+        for h in handles {
+            h.join().expect("wct thread panicked");
+        }
+    }
 }

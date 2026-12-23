@@ -12,3 +12,6 @@ thiserror.workspace = true
 toml.workspace = true
 taskgov-core = { path = "../taskgov-core" }
 taskgov-sys = { path = "../taskgov-sys" }
+
+[lints]
+workspace = true

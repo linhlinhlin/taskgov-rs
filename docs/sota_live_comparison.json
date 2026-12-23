@@ -1,0 +1,25 @@
+﻿{
+    "timestamp":  "2026-12-23T13:09:17.8894726+07:00",
+    "logical_cpus":  8,
+    "taskmgr_live":  {
+                         "process":  "Taskmgr.exe",
+                         "window_secs":  20.19,
+                         "avg_cpu_percent":  4.392,
+                         "peak_rss_mib":  196.5,
+                         "peak_private_mib":  96.88,
+                         "handles_start":  1242,
+                         "handles_end":  1240,
+                         "handles_delta":  -2
+                     },
+    "ipc_and_footprint":  {
+                              "cli_ping_roundtrip_ms":  20.49,
+                              "wtm_binary_kib":  5201.5,
+                              "setup_binary_kib":  410
+                          },
+    "wtm_watch_4hz":  {
+                          "avg_cpu_percent":  0.209,
+                          "peak_rss_mib":  9.2,
+                          "handles_start":  128,
+                          "handles_end":  128
+                      }
+}
