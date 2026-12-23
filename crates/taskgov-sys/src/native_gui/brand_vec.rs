@@ -67,6 +67,8 @@ pub(super) struct BrandSprite {
     pub(super) size: u32,
     pub(super) is_dark: bool,
     pub(super) armed: bool,
+    pub(super) paused: bool,
+    pub(super) load_step: u8,
     /// Straight-alpha `0xAA_RR_GG_BB` pixels for linear-light blending onto arbitrary surfaces.
     pub(super) rgba: Vec<u32>,
 }
@@ -163,13 +165,21 @@ fn over_lin(acc: &mut [f32; 4], rgb: Rgb, sa: f32, lut: &BlendLut) {
 /// Renders The Wiii Lab × TaskGov `Neko Peek` emblem into a straight-alpha `BrandSprite` using
 /// 4×4 uniform supersampling (16× SSAA). When `with_tile` is true, mounts inside the canonical
 /// obsidian rounded squircle (`taskgov-app-icon.svg`) for OS taskbar / titlebar icons.
+///
+/// Living telemetry states (`BRAND_SYSTEM.md §6`):
+/// - `paused == true`: calm `Nap` pose (curved closed eyelids, beacon resting at `-62°`).
+/// - `paused == false`: `Peek` pose with the Persimmon equilibrium beacon gliding continuously
+///   along the calibrated orbital arc (`-68°` idle -> `-6°` saturation) via quantized `load_step`.
 pub(super) fn render_taskgov_brand_sprite(
     size: u32,
     is_dark: bool,
     armed: bool,
+    paused: bool,
+    load_step: u8,
     with_tile: bool,
 ) -> BrandSprite {
     let sz = size.clamp(8, 256);
+    let step = load_step.min(16);
     let scale_256 = sz as f32 / 256.0;
     let (ntx, nty, nsc, arc_cx, arc_cy, arc_r, node_r) = if with_tile {
         (26.0, 58.0, 0.68, 115.5, 147.5, 100.0, 14.0)
@@ -183,15 +193,23 @@ pub(super) fn render_taskgov_brand_sprite(
 
     let eye_l = (ntx + 111.0 * nsc, nty + 103.0 * nsc, 10.0 * nsc, 15.0 * nsc);
     let eye_r = (ntx + 157.0 * nsc, nty + 100.0 * nsc, 10.0 * nsc, 15.0 * nsc);
+    let nap_a0 = (26.0_f32).to_radians();
+    let nap_a1 = (154.0_f32).to_radians();
+    let nap_r = 12.0 * nsc;
+    let nap_half_w = (3.4 * nsc).max(2.2);
 
     let a0 = (-76.0_f32).to_radians();
     let a1 = (2.0_f32).to_radians();
-    // Canonical BRAND.md angle: -38° resting / -28° armed (+10° along arc).
-    let node_ang = if armed {
-        (-28.0_f32).to_radians()
+    let node_deg = if with_tile {
+        -38.0_f32
+    } else if paused {
+        -62.0_f32
     } else {
-        (-38.0_f32).to_radians()
+        let t = step as f32 / 16.0;
+        let base = -68.0 + t * 60.0;
+        (base + if armed { 4.0 } else { 0.0 }).clamp(-68.0, -4.0)
     };
+    let node_ang = node_deg.to_radians();
     let node_x = arc_cx + arc_r * node_ang.cos();
     let node_y = arc_cy + arc_r * node_ang.sin();
     let arc_half_w = if sz <= 24 { 7.0 } else { 5.2 };
@@ -267,10 +285,20 @@ pub(super) fn render_taskgov_brand_sprite(
                     if point_in_poly(sx, sy, &tail_front_poly) {
                         over_lin(&mut s, col_tail_front, 1.0, lut);
                     }
-                    let dl = ((sx - eye_l.0) / eye_l.2).hypot((sy - eye_l.1) / eye_l.3);
-                    let dr = ((sx - eye_r.0) / eye_r.2).hypot((sy - eye_r.1) / eye_r.3);
-                    if dl <= 1.0 || dr <= 1.0 {
-                        over_lin(&mut s, col_eye, 1.0, lut);
+                    if paused {
+                        let nl =
+                            dist_arc(sx, sy, eye_l.0, eye_l.1 - 3.5 * nsc, nap_r, nap_a0, nap_a1);
+                        let nr =
+                            dist_arc(sx, sy, eye_r.0, eye_r.1 - 3.5 * nsc, nap_r, nap_a0, nap_a1);
+                        if nl <= nap_half_w || nr <= nap_half_w {
+                            over_lin(&mut s, col_eye, 1.0, lut);
+                        }
+                    } else {
+                        let dl = ((sx - eye_l.0) / eye_l.2).hypot((sy - eye_l.1) / eye_l.3);
+                        let dr = ((sx - eye_r.0) / eye_r.2).hypot((sy - eye_r.1) / eye_r.3);
+                        if dl <= 1.0 || dr <= 1.0 {
+                            over_lin(&mut s, col_eye, 1.0, lut);
+                        }
                     }
                     if dist_arc(sx, sy, arc_cx, arc_cy, arc_r, a0, a1) <= arc_half_w
                         || (sx - node_x).hypot(sy - node_y) <= node_r
@@ -305,6 +333,8 @@ pub(super) fn render_taskgov_brand_sprite(
         size: sz,
         is_dark,
         armed,
+        paused,
+        load_step: step,
         rgba,
     }
 }
@@ -312,7 +342,7 @@ pub(super) fn render_taskgov_brand_sprite(
 /// Renders a premultiplied-alpha `BGRA` Windows taskbar/titlebar icon bitmap (`size x size`)
 /// matching canonical `taskgov-app-icon.svg` (node at `-38°`).
 pub(super) fn render_taskgov_icon_premul_bgra(size: u32) -> Vec<u32> {
-    let sp = render_taskgov_brand_sprite(size, true, false, true);
+    let sp = render_taskgov_brand_sprite(size, true, false, false, 8, true);
     sp.rgba
         .into_iter()
         .map(|p| {
@@ -348,7 +378,7 @@ mod tests {
 
     #[test]
     fn brand_sprite_renders_neko_ivory_and_persimmon_arc_cleanly() {
-        let sp = render_taskgov_brand_sprite(48, true, true, false);
+        let sp = render_taskgov_brand_sprite(48, true, true, false, 12, false);
         assert_eq!(sp.rgba.len(), 48 * 48);
         let has_ivory = sp.rgba.iter().any(|&p| {
             let (a, r, g, b) = (
@@ -370,6 +400,15 @@ mod tests {
         });
         assert!(has_ivory, "Neko Peek ivory head must be present");
         assert!(has_persimmon, "Persimmon governor arc must be present");
+
+        // Verify live orbital load motion and paused Nap pose visibly change pixels.
+        let sp_idle = render_taskgov_brand_sprite(48, true, false, false, 1, false);
+        let sp_nap = render_taskgov_brand_sprite(48, true, false, true, 1, false);
+        assert_ne!(sp.rgba, sp_idle.rgba, "orbital beacon must track live load");
+        assert_ne!(
+            sp_idle.rgba, sp_nap.rgba,
+            "paused Nap pose must differ from Peek"
+        );
 
         let ico32 = render_taskgov_icon_premul_bgra(32);
         assert_eq!(ico32.len(), 32 * 32);

@@ -114,6 +114,7 @@ pub enum CliGuiView {
     Processes,
     Performance,
     Activity,
+    Ports,
     Diagnostics,
 }
 

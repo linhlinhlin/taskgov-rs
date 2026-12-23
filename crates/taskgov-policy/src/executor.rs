@@ -2,14 +2,15 @@
 //! to `taskgov-sys` identity-verified Win32 actuators, with bounded audit history and
 //! confirmation-gated state transitions (`B1`-`B6`, `M1`, `M5`).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use taskgov_core::{CoreTierDto, CpuTopologySnapshot, ProcessIdentity, RingBuffer, SystemSnapshot};
 use taskgov_sys::{
     apply_verified_controls, get_active_power_scheme, restore_verified_controls,
-    set_active_power_scheme, trim_verified_working_set, EcoQosState, IoPriorityHint,
-    MemoryPriorityLevel, PowerSchemeGuid, PowerThrottlingRaw, PriorityClass, ProcessControlPatch,
-    ResourceRestoreMask, SavedProcessState, SysError, SysResult,
+    restore_verified_controls_preserving_realtime, set_active_power_scheme,
+    trim_verified_working_set, EcoQosState, IoPriorityHint, MemoryPriorityLevel, PowerSchemeGuid,
+    PowerThrottlingRaw, PriorityClass, ProcessControlPatch, ResourceRestoreMask, SavedProcessState,
+    SysError, SysResult,
 };
 
 use crate::config::{CoreTierTarget, EcoQosTarget, GovernorConfig, PriorityTarget};
@@ -18,6 +19,9 @@ use crate::engine::{
     RuleSource,
 };
 use crate::fsm::{ResourceOwnership, SavedProcessSnapshot};
+use crate::manual::{
+    is_process_gone_or_recycled, restore_action_from_record, ManualRestraintRecord,
+};
 
 #[derive(Debug, Clone)]
 pub struct TickSummary {
@@ -28,8 +32,9 @@ pub struct TickSummary {
 }
 
 pub struct GovernorRuntime {
-    engine: GovernorEngine,
-    decision_log: RingBuffer<GovernorDecision>,
+    pub(crate) engine: GovernorEngine,
+    pub(crate) decision_log: RingBuffer<GovernorDecision>,
+    pub(crate) manual_restraints: HashMap<ProcessIdentity, ManualRestraintRecord>,
     p_core_ids: Vec<u32>,
     e_core_ids: Vec<u32>,
     background_pool_ids: Vec<u32>,
@@ -58,6 +63,7 @@ impl GovernorRuntime {
         Self {
             engine: GovernorEngine::new(config),
             decision_log: RingBuffer::with_capacity(log_capacity.max(16)),
+            manual_restraints: HashMap::new(),
             p_core_ids,
             e_core_ids,
             background_pool_ids: topology.partition.background_pool_ids.clone(),
@@ -94,19 +100,35 @@ impl GovernorRuntime {
     }
 
     pub fn active_restraint_count(&self) -> usize {
-        self.engine.active_restraint_count()
+        self.engine
+            .active_restraint_count()
+            .saturating_add(self.manual_restraints.len())
     }
 
     pub fn enforced_restraint_count(&self) -> usize {
-        self.engine.enforced_restraint_count()
+        self.engine
+            .enforced_restraint_count()
+            .saturating_add(self.manual_restraints.len())
     }
 
     pub fn has_any_enforced_os_state(&self) -> bool {
-        self.engine.has_any_enforced_os_state()
+        self.engine.has_any_enforced_os_state() || !self.manual_restraints.is_empty()
     }
 
     pub fn has_any_active_governance(&self) -> bool {
-        self.engine.has_any_active_governance()
+        self.engine.has_any_active_governance() || !self.manual_restraints.is_empty()
+    }
+
+    /// Sorted list of live PIDs currently held under an explicit manual operator restraint.
+    pub fn manual_restrained_pids(&self) -> Vec<u32> {
+        let mut pids: Vec<u32> = self.manual_restraints.keys().map(|id| id.pid).collect();
+        pids.sort_unstable();
+        pids.dedup();
+        pids
+    }
+
+    pub fn is_manually_restrained_pid(&self, pid: u32) -> bool {
+        self.manual_restraints.keys().any(|id| id.pid == pid)
     }
 
     pub fn process_tick(
@@ -114,11 +136,18 @@ impl GovernorRuntime {
         snapshot: &SystemSnapshot,
         topology: &CpuTopologySnapshot,
     ) -> TickSummary {
+        // Prune exited processes from manual restraints so 24/7 uptime never retains stale entries.
+        if !self.manual_restraints.is_empty() {
+            let live_ids: HashSet<ProcessIdentity> =
+                snapshot.processes.iter().map(|p| p.identity).collect();
+            self.manual_restraints.retain(|id, _| live_ids.contains(id));
+        }
         let mut decisions = self.engine.evaluate(snapshot, topology);
         let dry_run = self.engine.config().dry_run;
         let mut halted_ids: HashSet<ProcessIdentity> = HashSet::new();
 
         for decision in &mut decisions {
+            let mut record_in_log = true;
             if matches!(
                 decision.action,
                 GovernorAction::RefaultBackoff { .. } | GovernorAction::ReportDeadlockCycle { .. }
@@ -128,11 +157,20 @@ impl GovernorRuntime {
                 decision.outcome = DecisionOutcome::DryRunLogged;
             } else if let Some(id) = Self::resolve_identity(decision, snapshot) {
                 let is_restore = matches!(decision.action, GovernorAction::RestoreProcess { .. });
-                // B1 + B5: Once ANY action for `id` fails/denies OR enters `PendingRestore`
-                // mid-tick (e.g., `PartialRollbackFailed`), NEVER execute subsequent non-restore
-                // mutations for `id` in the same tick!
-                if !is_restore && (halted_ids.contains(&id) || self.engine.has_pending_restore(id))
+                if !is_restore && self.manual_restraints.contains_key(&id) {
+                    if matches!(decision.action, GovernorAction::RestrainProcess { .. }) {
+                        self.engine.rollback_failed_restraint(id);
+                    }
+                    decision.outcome = DecisionOutcome::DiagnosticOnly;
+                    // Suppress redundant 1–2 Hz automatic decisions on processes currently owned
+                    // by an explicit manual operator restraint so the audit ring never floods.
+                    record_in_log = false;
+                } else if !is_restore
+                    && (halted_ids.contains(&id) || self.engine.has_pending_restore(id))
                 {
+                    // B1 + B5: Once ANY action for `id` fails/denies OR enters `PendingRestore`
+                    // mid-tick (e.g., `PartialRollbackFailed`), NEVER execute subsequent non-restore
+                    // mutations for `id` in the same tick!
                     if matches!(decision.action, GovernorAction::RestrainProcess { .. }) {
                         self.engine.rollback_failed_restraint(id);
                     }
@@ -153,19 +191,22 @@ impl GovernorRuntime {
             } else {
                 decision.outcome = self.execute_decision(decision, snapshot);
             }
-            self.decision_log.push(decision.clone());
+            if record_in_log {
+                self.decision_log.push(decision.clone());
+            }
         }
 
         TickSummary {
             decisions,
-            active_restraints: self.engine.active_restraint_count(),
-            enforced_restraints: self.engine.enforced_restraint_count(),
+            active_restraints: self.active_restraint_count(),
+            enforced_restraints: self.enforced_restraint_count(),
             dry_run,
         }
     }
 
-    /// Restores every process modified on the OS and any switched Windows Power Plan,
-    /// clearing tracked engine state ONLY for restorations confirmed on the OS (`B4`, `B6`).
+    /// Restores every process modified on the OS (both automatic engine restraints AND explicit
+    /// manual operator restraints) plus any switched Windows Power Plan, clearing tracked state
+    /// ONLY for restorations confirmed on the OS (`B4`, `B6`).
     pub fn restore_all(&mut self, now_ms: u64) -> Vec<GovernorDecision> {
         let mut decisions = self.engine.build_shutdown_restore_decisions(now_ms);
 
@@ -176,6 +217,45 @@ impl GovernorRuntime {
                 decision.outcome = self.execute_restore_only(decision);
             }
             self.decision_log.push(decision.clone());
+        }
+
+        let manual_entries: Vec<(ProcessIdentity, ManualRestraintRecord)> = self
+            .manual_restraints
+            .iter()
+            .map(|(k, v)| (*k, v.clone()))
+            .collect();
+        for (id, rec) in manual_entries {
+            let restore_action = restore_action_from_record(&rec);
+            let outcome = match restore_verified_controls_preserving_realtime(
+                rec.identity.pid,
+                rec.identity.creation_time_100ns,
+                &rec.saved,
+                rec.mask,
+            ) {
+                Ok(()) => {
+                    self.manual_restraints.remove(&id);
+                    DecisionOutcome::Applied
+                }
+                Err(err) if is_process_gone_or_recycled(&err) => {
+                    self.manual_restraints.remove(&id);
+                    DecisionOutcome::IdentityMismatchSkipped
+                }
+                Err(err) if err.is_access_denied() => DecisionOutcome::AccessDeniedBackoff,
+                Err(err) => DecisionOutcome::Failed(err.to_string()),
+            };
+            let decision = GovernorDecision {
+                timestamp_unix_ms: now_ms,
+                pid: Some(id.pid),
+                identity: Some(id),
+                process_name: rec.process_name,
+                source: RuleSource::ShutdownRestore,
+                reason: "Restoring manually restrained process to saved OS state".into(),
+                action: restore_action,
+                dry_run: false,
+                outcome,
+            };
+            self.decision_log.push(decision.clone());
+            decisions.push(decision);
         }
         decisions
     }
@@ -531,7 +611,7 @@ fn sys_mask_from_ownership(m: ResourceOwnership) -> ResourceRestoreMask {
     }
 }
 
-fn ownership_from_sys_mask(m: ResourceRestoreMask) -> ResourceOwnership {
+pub(crate) fn ownership_from_sys_mask(m: ResourceRestoreMask) -> ResourceOwnership {
     ResourceOwnership {
         priority: m.priority,
         cores: m.cores,
@@ -541,7 +621,7 @@ fn ownership_from_sys_mask(m: ResourceRestoreMask) -> ResourceOwnership {
     }
 }
 
-fn snapshot_from_sys(saved: SavedProcessState) -> SavedProcessSnapshot {
+pub(crate) fn snapshot_from_sys(saved: SavedProcessState) -> SavedProcessSnapshot {
     SavedProcessSnapshot {
         priority: PriorityTarget::from(saved.priority),
         default_cpu_sets: saved.default_cpu_sets,

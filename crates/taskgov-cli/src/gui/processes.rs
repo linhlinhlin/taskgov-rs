@@ -1,8 +1,5 @@
-//! Primary `Processes` view & inline Process Inspector drawer for `wtm gui`
-//! (`#![forbid(unsafe_code)]`).
-//!
-//! Separated from [`super::draw`] so every Rust source file stays comfortably under the 900 LOC
-//! architectural hygiene gate.
+//! Primary `Processes` view, live filter bar, spring gauges, and interactive Process Inspector
+//! drawer for `wtm gui` (`#![forbid(unsafe_code)]`).
 
 use taskgov_core::{LatencyClass, ProcessSnapshot};
 use taskgov_sys::{DrawOp, FontTier};
@@ -10,7 +7,7 @@ use taskgov_sys::{DrawOp, FontTier};
 use super::charts::{push_text, push_text_centered};
 use super::draw::draw_button;
 use super::i18n::{strings, Locale};
-use super::icons::{draw_chevron_right, draw_sort_arrow};
+use super::icons::{draw_chevron_right, draw_search_icon, draw_sort_arrow};
 use super::theme::{GuiSort, HitRect, HitTarget};
 use super::GuiApp;
 use crate::format::{fmt_mib, fmt_rate, truncate_str};
@@ -44,35 +41,46 @@ impl GuiApp {
             })
             .unwrap_or_else(|| ("—".into(), false));
 
+        // 1. Borderless 4-metric live summary strip with closed-form spring hairline gauges.
         let metrics = [
             (
                 t.metric_cpu,
                 format!("{:.1}%", s.total_cpu_percent),
                 s.total_cpu_percent >= 80.0,
+                self.motion.cpu_bar.value(),
                 (w * 18) / 100,
             ),
             (
                 t.metric_memory,
                 format!("{ram_used:.1} / {ram_tot:.1} GB"),
                 s.memory_load_percent >= 85,
+                self.motion.mem_bar.value(),
                 (w * 34) / 100,
             ),
             (
                 t.metric_gpu,
                 gpu_txt,
                 s.gpu_percent.unwrap_or(0.0) >= 80.0,
+                self.motion.gpu_bar.value(),
                 (w * 24) / 100,
             ),
-            (t.metric_response, resp_txt, resp_alert, w - (w * 76) / 100),
+            (
+                t.metric_response,
+                resp_txt,
+                resp_alert,
+                self.motion.resp_bar.value(),
+                w - (w * 76) / 100,
+            ),
         ];
         let mut mx = x;
-        for (lbl, val, alert, cw) in &metrics {
+        for (lbl, val, alert, frac, cw) in &metrics {
+            let cell_w = cw - 16;
             push_text(
                 ops,
                 mx,
                 y,
-                cw - 12,
-                18,
+                cell_w,
+                16,
                 lbl,
                 pal.ink_muted,
                 false,
@@ -83,9 +91,9 @@ impl GuiApp {
             push_text(
                 ops,
                 mx,
-                y + 20,
-                cw - 12,
-                30,
+                y + 18,
+                cell_w,
+                28,
                 val,
                 if *alert {
                     pal.signal_red
@@ -97,8 +105,169 @@ impl GuiApp {
                 FontTier::Title,
                 false,
             );
+            let bar_w = cell_w.clamp(40, 180);
+            ops.push(DrawOp::RoundRect {
+                x: mx,
+                y: y + 50,
+                w: bar_w,
+                h: 3,
+                radius: 1,
+                fill: Some(pal.border_hair),
+                stroke: None,
+            });
+            let fw = (frac.clamp(0.0, 1.0) * bar_w as f64).round() as i32;
+            if fw > 0 {
+                ops.push(DrawOp::RoundRect {
+                    x: mx,
+                    y: y + 50,
+                    w: fw.max(3).min(bar_w),
+                    h: 3,
+                    radius: 1,
+                    fill: Some(if *alert {
+                        pal.signal_red
+                    } else {
+                        pal.ink_secondary
+                    }),
+                    stroke: None,
+                });
+            }
             mx += *cw;
         }
+
+        // 2. Live search / filter bar (`WM_CHAR` + `/` shortcut + click clear).
+        let sorted = self.sorted_processes();
+        let search_y = y + 66;
+        let search_w = (w - 220).clamp(240, 380);
+        ops.push(DrawOp::RoundRect {
+            x,
+            y: search_y,
+            w: search_w,
+            h: 30,
+            radius: 8,
+            fill: Some(pal.bg_surface),
+            stroke: Some(if self.search_focused {
+                pal.accent_focus
+            } else {
+                pal.border_hair
+            }),
+        });
+        draw_search_icon(
+            ops,
+            x + 10,
+            search_y + 9,
+            if self.search_focused {
+                pal.accent_focus
+            } else {
+                pal.ink_muted
+            },
+        );
+        let has_query = !self.search_query.is_empty();
+        let query_disp = if has_query {
+            if self.search_focused {
+                format!("{}|", self.search_query)
+            } else {
+                self.search_query.clone()
+            }
+        } else if self.search_focused {
+            "|".into()
+        } else {
+            t.search_placeholder.into()
+        };
+        push_text(
+            ops,
+            x + 28,
+            search_y + 5,
+            search_w - if has_query { 58 } else { 36 },
+            20,
+            &query_disp,
+            if has_query || self.search_focused {
+                pal.ink_primary
+            } else {
+                pal.ink_muted
+            },
+            false,
+            false,
+            FontTier::Small,
+            false,
+        );
+        hits.push(HitRect {
+            x,
+            y: search_y,
+            w: search_w - if has_query { 28 } else { 0 },
+            h: 30,
+            target: HitTarget::FocusSearch,
+        });
+        if has_query {
+            let clr_x = x + search_w - 26;
+            push_text_centered(
+                ops,
+                clr_x,
+                search_y + 4,
+                22,
+                22,
+                "×",
+                pal.ink_muted,
+                true,
+                FontTier::Body,
+            );
+            hits.push(HitRect {
+                x: clr_x,
+                y: search_y,
+                w: 26,
+                h: 30,
+                target: HitTarget::ClearSearch,
+            });
+        }
+
+        let count_lbl = match self.prefs.locale {
+            Locale::Vi => {
+                if has_query {
+                    format!(
+                        "{} / {} tiến trình",
+                        sorted.len(),
+                        self.snapshot.processes.len()
+                    )
+                } else if self.enforced_restraints > 0 {
+                    format!(
+                        "{} tiến trình  •  {} đang kìm hãm",
+                        sorted.len(),
+                        self.enforced_restraints
+                    )
+                } else {
+                    format!("{} tiến trình", sorted.len())
+                }
+            }
+            Locale::En => {
+                if has_query {
+                    format!(
+                        "{} / {} processes",
+                        sorted.len(),
+                        self.snapshot.processes.len()
+                    )
+                } else if self.enforced_restraints > 0 {
+                    format!(
+                        "{} processes  •  {} restrained",
+                        sorted.len(),
+                        self.enforced_restraints
+                    )
+                } else {
+                    format!("{} processes", sorted.len())
+                }
+            }
+        };
+        push_text(
+            ops,
+            x + search_w + 16,
+            search_y + 6,
+            w - search_w - 16,
+            18,
+            &count_lbl,
+            pal.ink_muted,
+            false,
+            true,
+            FontTier::Small,
+            true,
+        );
 
         let inspected_proc = self.overlay.inspected_pid().and_then(|pid| {
             self.snapshot
@@ -107,22 +276,22 @@ impl GuiApp {
                 .find(|p| p.identity.pid == pid)
         });
         let inspected = inspected_proc.map(|p| p.identity.pid);
-        let tbl_y = y + 66;
-        let drawer_h = if inspected_proc.is_some() { 84 } else { 0 };
-        let tbl_h = (h - 66 - drawer_h - if drawer_h > 0 { 12 } else { 0 }).max(180);
+        let tbl_y = search_y + 38;
+        let drawer_h = if inspected_proc.is_some() { 184 } else { 0 };
+        let tbl_h = (h - (tbl_y - y) - drawer_h - if drawer_h > 0 { 12 } else { 0 }).max(150);
 
         let col_chev_w = 22;
-        let col_status_w = 94;
-        let col_disk_w = 96;
-        let col_mem_w = 92;
-        let col_cpu_w = 72;
-        let col_pid_w = 68;
+        let col_status_w = 104;
+        let col_disk_w = 94;
+        let col_mem_w = 90;
+        let col_cpu_w = 74;
+        let col_pid_w = 66;
         let col_chev_x = x + w - col_chev_w;
         let col_status_x = col_chev_x - 8 - col_status_w;
-        let col_disk_x = col_status_x - 12 - col_disk_w;
-        let col_mem_x = col_disk_x - 12 - col_mem_w;
-        let col_cpu_x = col_mem_x - 12 - col_cpu_w;
-        let col_pid_x = col_cpu_x - 12 - col_pid_w;
+        let col_disk_x = col_status_x - 10 - col_disk_w;
+        let col_mem_x = col_disk_x - 10 - col_mem_w;
+        let col_cpu_x = col_mem_x - 10 - col_cpu_w;
+        let col_pid_x = col_cpu_x - 10 - col_pid_w;
         let col_name_x = x + 12;
         let col_name_w = (col_pid_x - 14 - col_name_x).max(120);
 
@@ -194,13 +363,12 @@ impl GuiApp {
             color: pal.border_hair,
         });
 
-        let sorted = self.sorted_processes();
-        let cap = if self.show_all_rows {
+        let cap = if self.show_all_rows || has_query {
             sorted.len()
         } else {
             25.min(sorted.len())
         };
-        let show_more_h = if !self.show_all_rows && sorted.len() > cap {
+        let show_more_h = if !self.show_all_rows && !has_query && sorted.len() > cap {
             34
         } else {
             0
@@ -208,6 +376,22 @@ impl GuiApp {
         let row_h = 30;
         let max_vis = ((tbl_h - 36 - show_more_h) / row_h).max(1) as usize;
         let start = self.proc_scroll.min(cap.saturating_sub(1));
+
+        if sorted.is_empty() {
+            push_text(
+                ops,
+                col_name_x,
+                tbl_y + 48,
+                w - 24,
+                22,
+                t.search_no_match,
+                pal.ink_muted,
+                false,
+                false,
+                FontTier::Body,
+                false,
+            );
+        }
 
         for (i, p) in sorted
             .iter()
@@ -251,6 +435,7 @@ impl GuiApp {
             });
 
             let is_exc = p.cpu_percent >= 25.0 || p.lavd.class == LatencyClass::BatchHog;
+            let is_restrained = self.is_manually_restrained(p.identity.pid);
             let io_bps = p
                 .io_read_bytes_per_sec
                 .saturating_add(p.io_write_bytes_per_sec);
@@ -284,9 +469,9 @@ impl GuiApp {
             push_text(
                 ops,
                 col_cpu_x,
-                ry + 4,
+                ry + 3,
                 col_cpu_w,
-                20,
+                19,
                 &format!("{:.1}%", p.cpu_percent),
                 if is_exc {
                     pal.signal_red
@@ -298,6 +483,24 @@ impl GuiApp {
                 FontTier::Body,
                 true,
             );
+            // Subtle inline per-row CPU utilization hairline inside the CPU column.
+            if p.cpu_percent >= 0.4 {
+                let frac = (p.cpu_percent as f64 / 100.0).clamp(0.06, 1.0);
+                let bw = (frac * (col_cpu_w - 8) as f64).round() as i32;
+                ops.push(DrawOp::RoundRect {
+                    x: col_cpu_x + col_cpu_w - bw,
+                    y: ry + 23,
+                    w: bw.max(4),
+                    h: 2,
+                    radius: 1,
+                    fill: Some(if is_exc {
+                        pal.signal_red
+                    } else {
+                        pal.border_strong
+                    }),
+                    stroke: None,
+                });
+            }
             push_text(
                 ops,
                 col_mem_x,
@@ -325,11 +528,11 @@ impl GuiApp {
                 true,
             );
 
-            if is_exc {
+            if is_restrained {
                 ops.push(DrawOp::RoundRect {
-                    x: col_status_x + 10,
+                    x: col_status_x + 4,
                     y: ry + 4,
-                    w: col_status_w - 10,
+                    w: col_status_w - 4,
                     h: 20,
                     radius: 5,
                     fill: Some(pal.signal_red_bg),
@@ -337,9 +540,30 @@ impl GuiApp {
                 });
                 push_text_centered(
                     ops,
-                    col_status_x + 10,
+                    col_status_x + 4,
                     ry + 4,
-                    col_status_w - 10,
+                    col_status_w - 4,
+                    20,
+                    t.badge_restrained,
+                    pal.signal_red,
+                    true,
+                    FontTier::Small,
+                );
+            } else if is_exc {
+                ops.push(DrawOp::RoundRect {
+                    x: col_status_x + 12,
+                    y: ry + 4,
+                    w: col_status_w - 12,
+                    h: 20,
+                    radius: 5,
+                    fill: Some(pal.signal_red_bg),
+                    stroke: None,
+                });
+                push_text_centered(
+                    ops,
+                    col_status_x + 12,
+                    ry + 4,
+                    col_status_w - 12,
                     20,
                     t.badge_high_load,
                     pal.signal_red,
@@ -393,89 +617,25 @@ impl GuiApp {
 
         if let Some(p) = inspected_proc {
             let dy = tbl_y + tbl_h + 12;
-            ops.push(DrawOp::RoundRect {
-                x,
-                y: dy,
-                w,
-                h: drawer_h,
-                radius: 10,
-                fill: Some(pal.bg_surface),
-                stroke: Some(pal.accent_focus),
-            });
-            push_text(
-                ops,
-                x + 18,
-                dy + 12,
-                w - 130,
-                22,
-                &format!("{}  (PID {})", p.name, p.identity.pid),
-                pal.ink_primary,
-                true,
-                false,
-                FontTier::Body,
-                false,
-            );
-            let path_str = p.image_path.as_deref().unwrap_or(t.protected_process);
-            push_text(
-                ops,
-                x + 18,
-                dy + 36,
-                w - 130,
-                18,
-                &truncate_str(path_str, 84),
-                pal.ink_muted,
-                false,
-                true,
-                FontTier::Small,
-                false,
-            );
-            let detail_line = match self.prefs.locale {
-                Locale::Vi => format!(
-                    "Luồng {}   Handle {}   Lỗi trang {:.0}/s   Bộ nhớ riêng {}",
-                    p.thread_count,
-                    p.handle_count,
-                    p.page_fault_rate_per_sec,
-                    fmt_mib(p.private_bytes)
-                ),
-                Locale::En => format!(
-                    "Threads {}   Handles {}   Page faults {:.0}/s   Private {}",
-                    p.thread_count,
-                    p.handle_count,
-                    p.page_fault_rate_per_sec,
-                    fmt_mib(p.private_bytes)
-                ),
-            };
-            push_text(
-                ops,
-                x + 18,
-                dy + 56,
-                w - 130,
-                18,
-                &detail_line,
-                pal.ink_secondary,
-                false,
-                true,
-                FontTier::Small,
-                false,
-            );
-            draw_button(
-                ops,
-                hits,
-                x + w - 82,
-                dy + 12,
-                66,
-                28,
-                t.close,
-                pal.bg_surface,
-                pal.border_hair,
-                pal.ink_secondary,
-                HitTarget::CloseInspector,
-            );
+            self.draw_inspector_drawer(ops, hits, p, x, dy, w, drawer_h);
         }
     }
 
     pub(super) fn sorted_processes(&self) -> Vec<&ProcessSnapshot> {
-        let mut sorted: Vec<&ProcessSnapshot> = self.snapshot.processes.iter().collect();
+        let q = self.search_query.trim().to_ascii_lowercase();
+        let mut sorted: Vec<&ProcessSnapshot> = self
+            .snapshot
+            .processes
+            .iter()
+            .filter(|p| {
+                if q.is_empty() {
+                    true
+                } else {
+                    p.name.to_ascii_lowercase().contains(&q)
+                        || p.identity.pid.to_string().contains(&q)
+                }
+            })
+            .collect();
         match self.sort_by {
             GuiSort::Cpu => sorted.sort_by(|a, b| {
                 b.cpu_percent

@@ -441,26 +441,37 @@ pub(super) fn create_gdi_font(
     OwnedFont(raw)
 }
 
-/// Tiny FIFO sprite cache for rasterized Wiii Lab × TaskGov emblems (`<= 6` slots).
+/// Bounded FIFO sprite cache for rasterized living Wiii Lab × TaskGov emblems (`<= 12` slots).
 #[derive(Default)]
 pub(super) struct BrandCache {
     entries: Vec<BrandSprite>,
 }
 
 impl BrandCache {
-    pub(super) fn get_or_render(&mut self, size: u32, is_dark: bool, armed: bool) -> &BrandSprite {
-        if let Some(pos) = self
-            .entries
-            .iter()
-            .position(|e| e.size == size && e.is_dark == is_dark && e.armed == armed)
-        {
+    pub(super) fn get_or_render(
+        &mut self,
+        size: u32,
+        is_dark: bool,
+        armed: bool,
+        paused: bool,
+        load_step: u8,
+    ) -> &BrandSprite {
+        let step = load_step.min(16);
+        if let Some(pos) = self.entries.iter().position(|e| {
+            e.size == size
+                && e.is_dark == is_dark
+                && e.armed == armed
+                && e.paused == paused
+                && e.load_step == step
+        }) {
             return &self.entries[pos];
         }
-        if self.entries.len() >= 6 {
+        if self.entries.len() >= 12 {
             self.entries.remove(0);
         }
-        self.entries
-            .push(render_taskgov_brand_sprite(size, is_dark, armed, false));
+        self.entries.push(render_taskgov_brand_sprite(
+            size, is_dark, armed, paused, step, false,
+        ));
         // Just pushed, guaranteed non-empty.
         &self.entries[self.entries.len() - 1]
     }
@@ -667,9 +678,12 @@ pub(super) fn paint_draw_ops_hybrid(
                         size,
                         is_dark,
                         armed,
+                        load_norm,
+                        paused,
                     } => {
                         let phys_sz = si(*size).clamp(12, 256) as u32;
-                        let sprite = brands.get_or_render(phys_sz, *is_dark, *armed);
+                        let step = (load_norm.clamp(0.0, 1.0) * 16.0).round() as u8;
+                        let sprite = brands.get_or_render(phys_sz, *is_dark, *armed, *paused, step);
                         surf.blit_rgba_sprite(si(*x), si(*y), sprite);
                     }
                     DrawOp::Text { .. } => {}

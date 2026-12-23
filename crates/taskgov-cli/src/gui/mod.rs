@@ -2,46 +2,51 @@
 //!
 //! Attaches as a thin client to a running `wtm service` over Named Pipe IPC (or runs standalone),
 //! renders a perceptual OKLCH Light/Dark Windows 11 desktop shell with bilingual VI/EN copy,
-//! geometric vector iconography, an exclusive typed modal state machine ([`GuiOverlay`]), and
-//! event-driven closed-form spring physics (`0%` extra idle CPU, `10 -> 10` constant GDI handles).
+//! living Wiii Lab × TaskGov `Neko Peek` brand telemetry, real live search, Ports inspector,
+//! interactive Zero-TOCTOU process controls, and closed-form spring physics (`0%` extra idle CPU).
 
 mod charts;
 mod draw;
 mod i18n;
 mod icons;
+mod inspector;
 mod palette;
 mod processes;
+mod runner;
 mod spring;
+mod state;
 mod theme;
 mod views;
 mod welcome;
 
 use std::borrow::Cow;
-use std::fs;
+use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use taskgov_core::{
-    CpuTopologySnapshot, SampleOptions, SystemCollector, SystemSnapshot, SystemTelemetrySample,
+    CpuTopologySnapshot, HandleSummary, PortEntry, SampleOptions, SystemCollector, SystemSnapshot,
+    SystemTelemetrySample,
 };
-use taskgov_policy::{GovernorConfig, GovernorDecision, GovernorRuntime};
-use taskgov_sys::{
-    current_gdi_object_count, detect_windows_light_theme, detect_windows_ui_vietnamese,
-    query_self_metrics, GuiEvent, NativeWindow,
-};
+use taskgov_policy::{GovernorConfig, GovernorDecision, GovernorRuntime, ManualActionKind};
+use taskgov_sys::{current_gdi_object_count, query_self_metrics};
 
 pub use self::i18n::Locale;
 pub use self::palette::ThemeMode;
+pub use self::runner::run_gui;
 pub use self::theme::GuiView;
 
-use self::i18n::strings;
+use self::i18n::{format_manual_action_toast, strings};
 use self::palette::ThemePalette;
-use self::spring::{Spring1D, SpringConfig};
+use self::state::{mark_onboarding_complete, should_show_welcome, GuiMotion, UiPrefs};
 use self::theme::{GuiOverlay, GuiSort, HitRect, HitTarget, WelcomeStage};
 use crate::format::unix_now_ms;
 use crate::service_ipc::{
-    fetch_tui_state, probe_service_pipe, request_restore_all, request_set_dry_run,
+    fetch_inspect_handles, fetch_ports, fetch_tui_state, probe_service_pipe,
+    request_process_action, request_restore_all, request_set_dry_run,
 };
+
+const INSPECTOR_SPARK_CAP: usize = 32;
 
 /// Startup options for `wtm gui`.
 #[derive(Debug, Clone)]
@@ -58,127 +63,6 @@ pub struct GuiOptions {
     pub initial_view: GuiView,
     pub theme_override: Option<ThemeMode>,
     pub lang_override: Option<Locale>,
-}
-
-/// Persisted user appearance & language preferences (`%LOCALAPPDATA%\TaskGov\prefs.ini`).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-struct UiPrefs {
-    theme: ThemeMode,
-    locale: Locale,
-}
-
-impl UiPrefs {
-    fn path() -> Option<PathBuf> {
-        std::env::var("LOCALAPPDATA")
-            .ok()
-            .filter(|s| !s.trim().is_empty())
-            .map(PathBuf::from)
-            .map(|d| d.join("TaskGov").join("prefs.ini"))
-    }
-
-    fn load_with_overrides(
-        theme_override: Option<ThemeMode>,
-        lang_override: Option<Locale>,
-    ) -> Self {
-        let mut theme = if detect_windows_light_theme() {
-            ThemeMode::Light
-        } else {
-            ThemeMode::Dark
-        };
-        let mut locale = if detect_windows_ui_vietnamese() {
-            Locale::Vi
-        } else {
-            Locale::En
-        };
-        const MAX_PREFS_BYTES: u64 = 4_096;
-        if let Some(p) = Self::path() {
-            if fs::metadata(&p)
-                .map(|m| m.len() <= MAX_PREFS_BYTES)
-                .unwrap_or(false)
-            {
-                if let Ok(raw) = fs::read_to_string(&p) {
-                    let parsed = Self::parse_ini(&raw);
-                    if let Some(t) = parsed.0 {
-                        theme = t;
-                    }
-                    if let Some(l) = parsed.1 {
-                        locale = l;
-                    }
-                }
-            }
-        }
-        Self {
-            theme: theme_override.unwrap_or(theme),
-            locale: lang_override.unwrap_or(locale),
-        }
-    }
-
-    fn parse_ini(raw: &str) -> (Option<ThemeMode>, Option<Locale>) {
-        let mut theme = None;
-        let mut locale = None;
-        let cleaned = raw.strip_prefix('\u{feff}').unwrap_or(raw);
-        for line in cleaned.lines() {
-            if let Some((k, v)) = line.split_once('=') {
-                match k.trim() {
-                    "theme" => theme = ThemeMode::parse(v),
-                    "lang" => locale = Locale::parse(v),
-                    _ => {}
-                }
-            }
-        }
-        (theme, locale)
-    }
-
-    fn encode_ini(self) -> String {
-        format!(
-            "theme={}\nlang={}\n",
-            self.theme.as_str(),
-            self.locale.code()
-        )
-    }
-
-    fn save(self) {
-        if let Some(p) = Self::path() {
-            if let Some(parent) = p.parent() {
-                let _ = fs::create_dir_all(parent);
-            }
-            let _ = fs::write(&p, self.encode_ini());
-        }
-    }
-}
-
-/// Analytical spring physics channels for event-driven 60 Hz UI motion.
-struct GuiMotion {
-    nav_pill_y: Spring1D,
-    welcome_slide: Spring1D,
-    ruler_q_hat: Spring1D,
-    hover_blend: Spring1D,
-}
-
-impl GuiMotion {
-    fn new(initial_view: GuiView, initial_q_hat: f64) -> Self {
-        Self {
-            nav_pill_y: Spring1D::settled(initial_view.nav_pill_y(), SpringConfig::SNAPPY),
-            welcome_slide: Spring1D::settled(0.0, SpringConfig::CALM),
-            ruler_q_hat: Spring1D::settled(initial_q_hat, SpringConfig::CALM),
-            hover_blend: Spring1D::settled(0.0, SpringConfig::HOVER),
-        }
-    }
-
-    fn is_active(&self) -> bool {
-        !self.nav_pill_y.is_settled()
-            || !self.welcome_slide.is_settled()
-            || !self.ruler_q_hat.is_settled()
-            || !self.hover_blend.is_settled()
-    }
-
-    fn step(&mut self, dt_secs: f64) -> bool {
-        let a = self.nav_pill_y.advance(dt_secs);
-        let b = self.welcome_slide.advance(dt_secs);
-        let c = self.ruler_q_hat.advance(dt_secs);
-        let d = self.hover_blend.advance(dt_secs);
-        a || b || c || d
-    }
 }
 
 enum GuiBackend {
@@ -203,12 +87,21 @@ struct GuiApp {
     snapshot: SystemSnapshot,
     active_restraints: usize,
     enforced_restraints: usize,
+    manual_restrained_pids: Vec<u32>,
     ui_rss_bytes: u64,
     ui_handles: u32,
     ui_gdi_objects: u32,
     active_view: GuiView,
     sort_by: GuiSort,
     proc_scroll: usize,
+    search_query: String,
+    search_focused: bool,
+    ports_cache: Vec<PortEntry>,
+    ports_listen_only: bool,
+    ports_scroll: usize,
+    last_ports_poll: Option<Instant>,
+    inspector_handles: Option<(u32, Option<HandleSummary>)>,
+    inspector_cpu_history: VecDeque<f64>,
     overlay: GuiOverlay,
     show_all_rows: bool,
     paused: bool,
@@ -217,36 +110,21 @@ struct GuiApp {
     cursor_pos: Option<(i32, i32)>,
     motion: GuiMotion,
     toast: String,
+    toast_ok: bool,
+    toast_expires_at: Option<Instant>,
     theme_dirty: bool,
 }
 
-fn onboarding_marker_path() -> Option<PathBuf> {
-    std::env::var("LOCALAPPDATA")
-        .ok()
-        .filter(|s| !s.trim().is_empty())
-        .map(PathBuf::from)
-        .map(|d| d.join("TaskGov").join("onboarding.done"))
-}
-
-fn mark_onboarding_complete() {
-    if let Some(p) = onboarding_marker_path() {
-        if let Some(parent) = p.parent() {
-            let _ = fs::create_dir_all(parent);
-        }
-        let _ = fs::write(&p, "1");
-    }
-}
-
-fn should_show_welcome(opts: &GuiOptions) -> bool {
-    if opts.welcome {
-        return true;
-    }
-    if opts.headless_ticks > 0 || opts.screenshot.is_some() {
-        return false;
-    }
-    onboarding_marker_path()
-        .map(|p| !p.is_file())
-        .unwrap_or(false)
+fn live_gauge_norms(snap: &SystemSnapshot) -> (f64, f64, f64, f64) {
+    let s = snap.sample;
+    let cpu = (s.total_cpu_percent as f64 / 100.0).clamp(0.0, 1.0);
+    let mem = (s.memory_load_percent as f64 / 100.0).clamp(0.0, 1.0);
+    let gpu = (s.gpu_percent.unwrap_or(0.0) as f64 / 100.0).clamp(0.0, 1.0);
+    let resp = s
+        .conformal_latency
+        .map(|c| (c.conformal_upper_ms / (c.budget_ms.max(0.5) * 1.5)).clamp(0.0, 1.0))
+        .unwrap_or(0.0);
+    (cpu, mem, gpu, resp)
 }
 
 impl GuiApp {
@@ -262,7 +140,8 @@ impl GuiApp {
         };
         let prefs = UiPrefs::load_with_overrides(opts.theme_override, opts.lang_override);
 
-        if !opts.standalone && opts.config.is_none() && probe_service_pipe(&opts.pipe) {
+        let mut app = if !opts.standalone && opts.config.is_none() && probe_service_pipe(&opts.pipe)
+        {
             if let Ok(mut st) = fetch_tui_state(&opts.pipe) {
                 if opts.enforce && st.dry_run && request_set_dry_run(&opts.pipe, false).is_ok() {
                     st.dry_run = false;
@@ -273,7 +152,8 @@ impl GuiApp {
                     .conformal_latency
                     .map(|c| c.conformal_upper_ms)
                     .unwrap_or(0.0);
-                return Ok(Self {
+                let (c0, m0, g0, r0) = live_gauge_norms(&st.snapshot);
+                Some(Self {
                     backend: GuiBackend::ServiceClient {
                         pipe: opts.pipe.clone(),
                         topology: st.topology,
@@ -286,71 +166,106 @@ impl GuiApp {
                     snapshot: st.snapshot,
                     active_restraints: st.active_restraints,
                     enforced_restraints: st.enforced_restraints,
+                    manual_restrained_pids: st.manual_restrained_pids,
                     ui_rss_bytes,
                     ui_handles,
                     ui_gdi_objects,
                     active_view: opts.initial_view,
                     sort_by: GuiSort::Cpu,
                     proc_scroll: 0,
+                    search_query: String::new(),
+                    search_focused: false,
+                    ports_cache: Vec::new(),
+                    ports_listen_only: false,
+                    ports_scroll: 0,
+                    last_ports_poll: None,
+                    inspector_handles: None,
+                    inspector_cpu_history: VecDeque::with_capacity(INSPECTOR_SPARK_CAP),
                     overlay,
                     show_all_rows: false,
                     paused: false,
                     prefs,
                     hovered_target: None,
                     cursor_pos: None,
-                    motion: GuiMotion::new(opts.initial_view, q0),
+                    motion: GuiMotion::new(opts.initial_view, q0, c0, m0, g0, r0),
                     toast: String::new(),
+                    toast_ok: true,
+                    toast_expires_at: None,
                     theme_dirty: true,
-                });
+                })
+            } else {
+                None
             }
-        }
-
-        let mut cfg = match &opts.config {
-            Some(p) => GovernorConfig::load_from_file(p)?,
-            None => GovernorConfig::default_recommended(),
+        } else {
+            None
         };
-        if opts.enforce {
-            cfg.dry_run = false;
-        }
-        let mut collector = SystemCollector::new(120)?;
-        collector.set_conformal_budget_ms(cfg.probalance.latency_budget_ms);
-        let topo = collector.cpu_topology().clone();
-        let runtime = GovernorRuntime::new(cfg, &topo, 128);
-        let sample_opts = SampleOptions::governor_diagnostic(!opts.no_gpu, false);
-        let _ = collector.sample_with_options(sample_opts)?;
-        std::thread::sleep(Duration::from_millis(120));
-        let snapshot = collector.sample_with_options(sample_opts)?;
-        let q0 = snapshot
-            .sample
-            .conformal_latency
-            .map(|c| c.conformal_upper_ms)
-            .unwrap_or(0.0);
 
-        Ok(Self {
-            backend: GuiBackend::Standalone {
-                collector: Box::new(collector),
-                runtime: Box::new(runtime),
-                sample_opts,
-            },
-            snapshot,
-            active_restraints: 0,
-            enforced_restraints: 0,
-            ui_rss_bytes,
-            ui_handles,
-            ui_gdi_objects,
-            active_view: opts.initial_view,
-            sort_by: GuiSort::Cpu,
-            proc_scroll: 0,
-            overlay,
-            show_all_rows: false,
-            paused: false,
-            prefs,
-            hovered_target: None,
-            cursor_pos: None,
-            motion: GuiMotion::new(opts.initial_view, q0),
-            toast: String::new(),
-            theme_dirty: true,
-        })
+        if app.is_none() {
+            let mut cfg = match &opts.config {
+                Some(p) => GovernorConfig::load_from_file(p)?,
+                None => GovernorConfig::default_recommended(),
+            };
+            if opts.enforce {
+                cfg.dry_run = false;
+            }
+            let mut collector = SystemCollector::new(120)?;
+            collector.set_conformal_budget_ms(cfg.probalance.latency_budget_ms);
+            let topo = collector.cpu_topology().clone();
+            let runtime = GovernorRuntime::new(cfg, &topo, 128);
+            let sample_opts = SampleOptions::governor_diagnostic(!opts.no_gpu, false);
+            let _ = collector.sample_with_options(sample_opts)?;
+            std::thread::sleep(Duration::from_millis(120));
+            let snapshot = collector.sample_with_options(sample_opts)?;
+            let q0 = snapshot
+                .sample
+                .conformal_latency
+                .map(|c| c.conformal_upper_ms)
+                .unwrap_or(0.0);
+            let (c0, m0, g0, r0) = live_gauge_norms(&snapshot);
+
+            app = Some(Self {
+                backend: GuiBackend::Standalone {
+                    collector: Box::new(collector),
+                    runtime: Box::new(runtime),
+                    sample_opts,
+                },
+                snapshot,
+                active_restraints: 0,
+                enforced_restraints: 0,
+                manual_restrained_pids: Vec::new(),
+                ui_rss_bytes,
+                ui_handles,
+                ui_gdi_objects,
+                active_view: opts.initial_view,
+                sort_by: GuiSort::Cpu,
+                proc_scroll: 0,
+                search_query: String::new(),
+                search_focused: false,
+                ports_cache: Vec::new(),
+                ports_listen_only: false,
+                ports_scroll: 0,
+                last_ports_poll: None,
+                inspector_handles: None,
+                inspector_cpu_history: VecDeque::with_capacity(INSPECTOR_SPARK_CAP),
+                overlay,
+                show_all_rows: false,
+                paused: false,
+                prefs,
+                hovered_target: None,
+                cursor_pos: None,
+                motion: GuiMotion::new(opts.initial_view, q0, c0, m0, g0, r0),
+                toast: String::new(),
+                toast_ok: true,
+                toast_expires_at: None,
+                theme_dirty: true,
+            });
+        }
+
+        let mut app = app.ok_or("failed to initialize GuiApp")?;
+        if app.active_view == GuiView::Ports {
+            app.refresh_ports_now();
+        }
+        Ok(app)
     }
 
     pub(super) fn palette(&self) -> ThemePalette {
@@ -366,6 +281,10 @@ impl GuiApp {
             GuiBackend::ServiceClient { dry_run, .. } => *dry_run,
             GuiBackend::Standalone { runtime, .. } => runtime.config().dry_run,
         }
+    }
+
+    pub(super) fn is_manually_restrained(&self, pid: u32) -> bool {
+        self.manual_restrained_pids.contains(&pid)
     }
 
     pub(super) fn topology_logical_count(&self) -> usize {
@@ -402,6 +321,105 @@ impl GuiApp {
         }
     }
 
+    pub(super) fn filtered_ports(&self) -> Vec<&PortEntry> {
+        self.ports_cache
+            .iter()
+            .filter(|p| {
+                !self.ports_listen_only
+                    || p.state
+                        .as_deref()
+                        .is_some_and(|s| s.eq_ignore_ascii_case("LISTEN"))
+            })
+            .collect()
+    }
+
+    fn set_toast(&mut self, msg: impl Into<String>, ok: bool) {
+        self.toast = msg.into();
+        self.toast_ok = ok;
+        self.toast_expires_at = if self.toast.is_empty() {
+            None
+        } else {
+            Some(Instant::now() + Duration::from_secs(6))
+        };
+    }
+
+    fn open_inspector_for_pid(&mut self, pid: u32) {
+        self.active_view = GuiView::Processes;
+        self.motion
+            .nav_pill_y
+            .set_target(GuiView::Processes.nav_pill_y());
+        self.search_focused = false;
+        self.overlay = GuiOverlay::Inspector(pid);
+        self.inspector_cpu_history.clear();
+        if let Some(p) = self
+            .snapshot
+            .processes
+            .iter()
+            .find(|p| p.identity.pid == pid)
+        {
+            self.inspector_cpu_history.push_back(p.cpu_percent as f64);
+        }
+        self.inspector_handles = None;
+        self.refresh_inspector_handles(pid);
+    }
+
+    fn refresh_inspector_handles(&mut self, pid: u32) {
+        let fetched = match &mut self.backend {
+            GuiBackend::ServiceClient { pipe, .. } => fetch_inspect_handles(pipe, pid).ok(),
+            GuiBackend::Standalone { collector, .. } => {
+                collector.inspect_process_handles(pid, 8).ok()
+            }
+        };
+        self.inspector_handles = Some((pid, fetched));
+    }
+
+    fn refresh_ports_now(&mut self) {
+        let fetched = match &mut self.backend {
+            GuiBackend::ServiceClient { pipe, .. } => fetch_ports(pipe).ok(),
+            GuiBackend::Standalone { collector, .. } => {
+                collector.snapshot_ports(&self.snapshot.processes).ok()
+            }
+        };
+        if let Some(mut ports) = fetched {
+            ports.truncate(1500);
+            self.ports_cache = ports;
+            self.last_ports_poll = Some(Instant::now());
+        }
+    }
+
+    fn execute_manual_action(&mut self, pid: u32, action: ManualActionKind) {
+        let locale = self.prefs.locale;
+        let res = match &mut self.backend {
+            GuiBackend::ServiceClient { pipe, .. } => request_process_action(pipe, pid, action),
+            GuiBackend::Standalone { runtime, .. } => {
+                let r =
+                    runtime.execute_manual_action(pid, action, Some(&self.snapshot), unix_now_ms());
+                self.active_restraints = runtime.active_restraint_count();
+                self.enforced_restraints = runtime.enforced_restraint_count();
+                self.manual_restrained_pids = runtime.manual_restrained_pids();
+                Ok(r)
+            }
+        };
+        match res {
+            Ok(outcome) => {
+                let msg = format_manual_action_toast(&outcome, locale);
+                self.set_toast(msg, outcome.ok);
+                if outcome.manually_restrained {
+                    if !self.manual_restrained_pids.contains(&pid) {
+                        self.manual_restrained_pids.push(pid);
+                    }
+                } else {
+                    self.manual_restrained_pids.retain(|&p| p != pid);
+                }
+                let _ = self.refresh();
+                if self.overlay.inspected_pid() == Some(pid) {
+                    self.refresh_inspector_handles(pid);
+                }
+            }
+            Err(err) => self.set_toast(err, false),
+        }
+    }
+
     /// Refreshes telemetry; returns `true` when visible data changed (enables zero-waste redraws).
     fn refresh(&mut self) -> bool {
         if let Ok(m) = query_self_metrics() {
@@ -424,7 +442,9 @@ impl GuiApp {
                     let was_connected = *connected;
                     let is_new = !was_connected
                         || st.tick_count != *last_tick_count
-                        || st.dry_run != *dry_run;
+                        || st.dry_run != *dry_run
+                        || st.manual_restrained_pids != self.manual_restrained_pids
+                        || st.decisions.len() != decisions.len();
                     *topology = st.topology;
                     *dry_run = st.dry_run;
                     *last_tick_count = st.tick_count;
@@ -433,12 +453,16 @@ impl GuiApp {
                     *connected = true;
                     self.active_restraints = st.active_restraints;
                     self.enforced_restraints = st.enforced_restraints;
+                    self.manual_restrained_pids = st.manual_restrained_pids;
                     self.snapshot = st.snapshot;
                     is_new
                 }
                 Err(err) => {
                     *connected = false;
-                    self.toast = format!("{}: {err}", strings(self.prefs.locale).conn_disconnected);
+                    self.set_toast(
+                        format!("{}: {err}", strings(self.prefs.locale).conn_disconnected),
+                        false,
+                    );
                     true
                 }
             },
@@ -456,6 +480,7 @@ impl GuiApp {
                     let sum = runtime.process_tick(&snap, &topo);
                     self.active_restraints = sum.active_restraints;
                     self.enforced_restraints = sum.enforced_restraints;
+                    self.manual_restrained_pids = runtime.manual_restrained_pids();
                     self.snapshot = snap;
                     true
                 } else {
@@ -465,19 +490,56 @@ impl GuiApp {
         };
 
         if let Some(c) = self.snapshot.sample.conformal_latency {
-            if self.active_view == GuiView::Diagnostics {
-                self.motion.ruler_q_hat.set_target(c.conformal_upper_ms);
+            if self.active_view == GuiView::Diagnostics && !self.overlay.is_welcome() {
+                if (self.motion.ruler_q_hat.value() - c.conformal_upper_ms).abs() >= 0.03 {
+                    self.motion.ruler_q_hat.set_target(c.conformal_upper_ms);
+                }
             } else {
                 self.motion.ruler_q_hat.snap(c.conformal_upper_ms);
             }
+        }
+        let (c_n, m_n, g_n, r_n) = live_gauge_norms(&self.snapshot);
+        self.motion.update_live_gauges(
+            self.active_view == GuiView::Processes && !self.overlay.is_welcome(),
+            c_n,
+            m_n,
+            g_n,
+            r_n,
+        );
+
+        if let Some(pid) = self.overlay.inspected_pid() {
+            if let Some(p) = self
+                .snapshot
+                .processes
+                .iter()
+                .find(|p| p.identity.pid == pid)
+            {
+                if self.inspector_cpu_history.len() >= INSPECTOR_SPARK_CAP {
+                    self.inspector_cpu_history.pop_front();
+                }
+                self.inspector_cpu_history.push_back(p.cpu_percent as f64);
+            }
+        }
+
+        if self.active_view == GuiView::Ports
+            && self
+                .last_ports_poll
+                .is_none_or(|ts| ts.elapsed() >= Duration::from_secs(3))
+        {
+            self.refresh_ports_now();
+            return true;
         }
         changed
     }
 
     fn select_view(&mut self, v: GuiView) {
         self.active_view = v;
+        self.search_focused = false;
         self.motion.nav_pill_y.set_target(v.nav_pill_y());
-        self.toast.clear();
+        if v == GuiView::Ports {
+            self.ports_scroll = 0;
+            self.refresh_ports_now();
+        }
     }
 
     fn toggle_theme(&mut self) {
@@ -490,6 +552,7 @@ impl GuiApp {
         self.prefs.locale = self.prefs.locale.toggle();
         self.prefs.save();
         self.toast.clear();
+        self.toast_expires_at = None;
     }
 
     fn toggle_mode(&mut self) {
@@ -500,22 +563,28 @@ impl GuiApp {
                 match request_set_dry_run(pipe, next_dry) {
                     Ok(()) => {
                         *dry_run = next_dry;
-                        self.toast = if next_dry {
-                            t.toast_protection_paused.into()
-                        } else {
-                            t.toast_protection_enabled.into()
-                        };
+                        self.set_toast(
+                            if next_dry {
+                                t.toast_protection_paused
+                            } else {
+                                t.toast_protection_enabled
+                            },
+                            true,
+                        );
                     }
-                    Err(e) => self.toast = e.to_string(),
+                    Err(e) => self.set_toast(e, false),
                 }
             }
             GuiBackend::Standalone { runtime, .. } => {
                 runtime.set_dry_run(next_dry);
-                self.toast = if next_dry {
-                    t.toast_protection_paused.into()
-                } else {
-                    t.toast_protection_enabled.into()
-                };
+                self.set_toast(
+                    if next_dry {
+                        t.toast_protection_paused
+                    } else {
+                        t.toast_protection_enabled
+                    },
+                    true,
+                );
             }
         }
     }
@@ -524,26 +593,42 @@ impl GuiApp {
         let t = strings(self.prefs.locale);
         match &mut self.backend {
             GuiBackend::ServiceClient { pipe, .. } => match request_restore_all(pipe) {
-                Ok(()) => self.toast = t.toast_restored_defaults.into(),
-                Err(e) => self.toast = e.to_string(),
+                Ok(()) => {
+                    self.manual_restrained_pids.clear();
+                    self.set_toast(t.toast_restored_defaults, true);
+                }
+                Err(e) => self.set_toast(e, false),
             },
             GuiBackend::Standalone { runtime, .. } => {
                 let _ = runtime.restore_all(unix_now_ms());
                 self.active_restraints = runtime.active_restraint_count();
                 self.enforced_restraints = runtime.enforced_restraint_count();
-                self.toast = t.toast_restored_defaults.into();
+                self.manual_restrained_pids = runtime.manual_restrained_pids();
+                self.set_toast(t.toast_restored_defaults, true);
             }
         }
     }
 
-    fn scroll_rows(&mut self, delta: isize) {
-        let cap = if self.show_all_rows {
-            self.snapshot.processes.len()
-        } else {
-            25.min(self.snapshot.processes.len())
-        };
-        let max_idx = cap.saturating_sub(1);
-        self.proc_scroll = (self.proc_scroll as isize + delta).clamp(0, max_idx as isize) as usize;
+    fn scroll_active_list(&mut self, delta: isize) {
+        match self.active_view {
+            GuiView::Processes => {
+                let total = self.sorted_processes().len();
+                let cap = if self.show_all_rows || !self.search_query.is_empty() {
+                    total
+                } else {
+                    25.min(total)
+                };
+                let max_idx = cap.saturating_sub(1);
+                self.proc_scroll =
+                    (self.proc_scroll as isize + delta).clamp(0, max_idx as isize) as usize;
+            }
+            GuiView::Ports => {
+                let max_idx = self.filtered_ports().len().saturating_sub(1);
+                self.ports_scroll =
+                    (self.ports_scroll as isize + delta).clamp(0, max_idx as isize) as usize;
+            }
+            _ => {}
+        }
     }
 
     fn handle_hover(&mut self, x: i32, y: i32, hits: &[HitRect]) -> bool {
@@ -569,8 +654,15 @@ impl GuiApp {
 
     fn handle_click(&mut self, x: i32, y: i32, hits: &[HitRect]) -> bool {
         let Some(hit) = hits.iter().rev().find(|r| r.contains(x, y)) else {
+            if self.search_focused {
+                self.search_focused = false;
+                return true;
+            }
             return false;
         };
+        if !matches!(hit.target, HitTarget::FocusSearch | HitTarget::ClearSearch) {
+            self.search_focused = false;
+        }
         match hit.target {
             HitTarget::SelectView(v) => self.select_view(v),
             HitTarget::ToggleMode => self.toggle_mode(),
@@ -579,11 +671,12 @@ impl GuiApp {
             HitTarget::ToggleLocale => self.toggle_locale(),
             HitTarget::TogglePause => {
                 self.paused = !self.paused;
-                self.toast = if self.paused {
-                    strings(self.prefs.locale).toast_sampling_paused.into()
+                if self.paused {
+                    self.set_toast(strings(self.prefs.locale).toast_sampling_paused, true);
                 } else {
-                    String::new()
-                };
+                    self.toast.clear();
+                    self.toast_expires_at = None;
+                }
             }
             HitTarget::OpenWelcome => {
                 self.overlay = GuiOverlay::Welcome(WelcomeStage::Intro);
@@ -593,18 +686,31 @@ impl GuiApp {
                 self.sort_by = sort;
                 self.proc_scroll = 0;
             }
+            HitTarget::FocusSearch => {
+                self.search_focused = true;
+            }
+            HitTarget::ClearSearch => {
+                self.search_query.clear();
+                self.proc_scroll = 0;
+            }
             HitTarget::SelectProcessRow(idx) => {
-                if let Some(p) = self.sorted_processes().get(idx) {
-                    let pid = p.identity.pid;
-                    self.overlay = if self.overlay.inspected_pid() == Some(pid) {
-                        GuiOverlay::None
+                if let Some(pid) = self.sorted_processes().get(idx).map(|p| p.identity.pid) {
+                    if self.overlay.inspected_pid() == Some(pid) {
+                        self.overlay = GuiOverlay::None;
                     } else {
-                        GuiOverlay::Inspector(pid)
-                    };
+                        self.open_inspector_for_pid(pid);
+                    }
                 }
             }
+            HitTarget::InspectRow { pid, .. } => self.open_inspector_for_pid(pid),
+            HitTarget::ManualAction(pid, action) => self.execute_manual_action(pid, action),
             HitTarget::CloseInspector => self.overlay = GuiOverlay::None,
             HitTarget::ToggleShowMore => self.show_all_rows = !self.show_all_rows,
+            HitTarget::TogglePortsListen => {
+                self.ports_listen_only = !self.ports_listen_only;
+                self.ports_scroll = 0;
+            }
+            HitTarget::RefreshPorts => self.refresh_ports_now(),
             HitTarget::WelcomeNext => {
                 self.overlay = GuiOverlay::Welcome(WelcomeStage::Setup);
                 self.motion.welcome_slide.set_target(1.0);
@@ -630,242 +736,5 @@ impl Drop for GuiApp {
                 let _ = runtime.restore_all(unix_now_ms());
             }
         }
-    }
-}
-
-/// Runs the lightweight native Win32 desktop console (`wtm gui`).
-pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
-    let mut app = GuiApp::new(&opts)?;
-    let visible = opts.headless_ticks == 0 && opts.screenshot.is_none();
-    let mut win = NativeWindow::create("TaskGov", 1240, 790, false)?;
-    let pal0 = app.palette();
-    win.set_theme_chrome(pal0.is_dark, pal0.bg_canvas);
-    app.theme_dirty = false;
-    let tick_rate = Duration::from_millis(opts.interval_ms.max(100));
-
-    if visible {
-        win.show();
-    }
-    let _ = win.poll_events();
-    let (w0, h0) = win.client_size();
-    let (ops0, mut hits) = app.build_frame(w0, h0);
-    win.render_ops(&ops0)?;
-
-    if opts.headless_ticks > 0 || opts.screenshot.is_some() {
-        let ticks = opts
-            .headless_ticks
-            .max(if opts.screenshot.is_some() { 3 } else { 0 });
-        let gdi_start = current_gdi_object_count();
-        for _ in 0..ticks {
-            std::thread::sleep(tick_rate);
-            let _ = win.poll_events();
-            let _ = app.refresh();
-            // Snap springs cleanly during deterministic headless/screenshot ticks.
-            app.motion.step(2.0);
-            let (w, h) = win.client_size();
-            let (ops, _) = app.build_frame(w, h);
-            win.render_ops(&ops)?;
-        }
-        if let Some(path) = &opts.screenshot {
-            let (w, h) = win.client_size();
-            let (ops, _) = app.build_frame(w, h);
-            win.render_ops_to_bmp(&ops, path)?;
-        }
-        let gdi_end = current_gdi_object_count();
-        println!(
-            "GUI_HEADLESS_OK mode={} theme={} lang={} ticks={} procs={} ui_rss_mib={:.2} ui_handles={} gdi_start={} gdi_end={}",
-            if app.is_service_client() {
-                "service_ipc"
-            } else {
-                "standalone"
-            },
-            app.prefs.theme.as_str(),
-            app.prefs.locale.code(),
-            ticks,
-            app.snapshot.processes.len(),
-            app.ui_rss_bytes as f64 / (1024.0 * 1024.0),
-            app.ui_handles,
-            gdi_start,
-            gdi_end
-        );
-        return Ok(());
-    }
-
-    let mut last_tick = Instant::now();
-    let mut last_frame = Instant::now();
-    loop {
-        let mut should_redraw = false;
-        for ev in win.poll_events() {
-            match ev {
-                GuiEvent::CloseRequested | GuiEvent::KeyChar('q') => return Ok(()),
-                GuiEvent::Escape => match app.overlay {
-                    GuiOverlay::Welcome(_) => {
-                        mark_onboarding_complete();
-                        app.overlay = GuiOverlay::None;
-                        should_redraw = true;
-                    }
-                    GuiOverlay::Inspector(_) => {
-                        app.overlay = GuiOverlay::None;
-                        should_redraw = true;
-                    }
-                    GuiOverlay::None => return Ok(()),
-                },
-                GuiEvent::KeyChar('t') => {
-                    app.toggle_theme();
-                    should_redraw = true;
-                }
-                GuiEvent::KeyChar('l') => {
-                    app.toggle_locale();
-                    should_redraw = true;
-                }
-                GuiEvent::KeyChar('1') if !app.overlay.is_welcome() => {
-                    app.select_view(GuiView::Processes);
-                    should_redraw = true;
-                }
-                GuiEvent::KeyChar('2') if !app.overlay.is_welcome() => {
-                    app.select_view(GuiView::Performance);
-                    should_redraw = true;
-                }
-                GuiEvent::KeyChar('3') if !app.overlay.is_welcome() => {
-                    app.select_view(GuiView::Activity);
-                    should_redraw = true;
-                }
-                GuiEvent::KeyChar('4') if !app.overlay.is_welcome() => {
-                    app.select_view(GuiView::Diagnostics);
-                    should_redraw = true;
-                }
-                GuiEvent::KeyChar('e') if !app.overlay.is_welcome() => {
-                    app.toggle_mode();
-                    should_redraw = true;
-                }
-                GuiEvent::KeyChar('x') if !app.overlay.is_welcome() => {
-                    app.restore_all();
-                    should_redraw = true;
-                }
-                GuiEvent::KeyChar(' ') if !app.overlay.is_welcome() => {
-                    app.paused = !app.paused;
-                    should_redraw = true;
-                }
-                GuiEvent::Up if !app.overlay.is_welcome() => {
-                    app.scroll_rows(-1);
-                    should_redraw = true;
-                }
-                GuiEvent::Down if !app.overlay.is_welcome() => {
-                    app.scroll_rows(1);
-                    should_redraw = true;
-                }
-                GuiEvent::Wheel { delta } if delta != 0 && !app.overlay.is_welcome() => {
-                    app.scroll_rows(if delta > 0 { -2 } else { 2 });
-                    should_redraw = true;
-                }
-                GuiEvent::Up | GuiEvent::Down | GuiEvent::Wheel { .. } => {}
-                GuiEvent::KeyChar('\n') => match app.overlay {
-                    GuiOverlay::Welcome(WelcomeStage::Intro) => {
-                        app.overlay = GuiOverlay::Welcome(WelcomeStage::Setup);
-                        app.motion.welcome_slide.set_target(1.0);
-                        should_redraw = true;
-                    }
-                    GuiOverlay::Welcome(WelcomeStage::Setup) => {
-                        mark_onboarding_complete();
-                        app.overlay = GuiOverlay::None;
-                        should_redraw = true;
-                    }
-                    GuiOverlay::None if app.active_view == GuiView::Processes => {
-                        if let Some(p) = app.sorted_processes().get(app.proc_scroll) {
-                            app.overlay = GuiOverlay::Inspector(p.identity.pid);
-                            should_redraw = true;
-                        }
-                    }
-                    GuiOverlay::Inspector(_) => {
-                        app.overlay = GuiOverlay::None;
-                        should_redraw = true;
-                    }
-                    _ => {}
-                },
-                GuiEvent::Hover { x, y } => {
-                    if app.handle_hover(x, y, &hits) {
-                        should_redraw = true;
-                    }
-                    win.set_hand_cursor(app.hovered_target.is_some());
-                }
-                GuiEvent::HoverLeave => {
-                    if app.cursor_pos.take().is_some() || app.hovered_target.take().is_some() {
-                        app.motion.hover_blend.snap(0.0);
-                        should_redraw = true;
-                    }
-                    win.set_hand_cursor(false);
-                }
-                GuiEvent::Click { x, y } => {
-                    if app.handle_click(x, y, &hits) {
-                        should_redraw = true;
-                    }
-                }
-                GuiEvent::KeyChar('r') | GuiEvent::Repaint => {
-                    if ev == GuiEvent::KeyChar('r') {
-                        let _ = app.refresh();
-                    }
-                    should_redraw = true;
-                }
-                GuiEvent::KeyChar(_) => {}
-            }
-        }
-
-        if app.theme_dirty {
-            let pal = app.palette();
-            win.set_theme_chrome(pal.is_dark, pal.bg_canvas);
-            app.theme_dirty = false;
-            should_redraw = true;
-        }
-
-        if !app.paused && last_tick.elapsed() >= tick_rate {
-            if app.refresh() {
-                should_redraw = true;
-            }
-            last_tick = Instant::now();
-        }
-
-        let dt = last_frame.elapsed().as_secs_f64().clamp(0.001, 0.1);
-        last_frame = Instant::now();
-        if app.motion.is_active() {
-            app.motion.step(dt);
-            should_redraw = true;
-        }
-
-        if should_redraw {
-            let (w, h) = win.client_size();
-            let (ops, next_hits) = app.build_frame(w, h);
-            hits = next_hits;
-            if let Some((mx, my)) = app.cursor_pos {
-                let live_hover = hits
-                    .iter()
-                    .rev()
-                    .find(|r| r.contains(mx, my))
-                    .map(|r| r.target);
-                app.hovered_target = live_hover;
-                win.set_hand_cursor(live_hover.is_some());
-            }
-            win.render_ops(&ops)?;
-        }
-
-        // Event-driven sleep: 60 Hz strictly while springs are moving, quiet 33ms idle otherwise.
-        let sleep_ms = if app.motion.is_active() { 16 } else { 33 };
-        std::thread::sleep(Duration::from_millis(sleep_ms));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn ui_prefs_ini_roundtrip() {
-        let p = UiPrefs {
-            theme: ThemeMode::Light,
-            locale: Locale::Vi,
-        };
-        let encoded = p.encode_ini();
-        let (t, l) = UiPrefs::parse_ini(&format!("\u{feff}{encoded}"));
-        assert_eq!(t, Some(ThemeMode::Light));
-        assert_eq!(l, Some(Locale::Vi));
     }
 }

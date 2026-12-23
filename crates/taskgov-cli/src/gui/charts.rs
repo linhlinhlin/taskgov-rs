@@ -8,7 +8,8 @@ use taskgov_sys::{DrawOp, FontTier, Rgb};
 
 use super::palette::ThemePalette;
 
-/// Draws the canonical Wiii Lab × TaskGov Neko Peek Bézier brand mark at `(x, y)` with size `sz`.
+/// Draws the canonical living Wiii Lab × TaskGov Neko Peek Bézier brand mark at `(x, y)` with size `sz`.
+#[allow(clippy::too_many_arguments)]
 pub(super) fn draw_brand_mark(
     ops: &mut Vec<DrawOp>,
     pal: &ThemePalette,
@@ -16,6 +17,8 @@ pub(super) fn draw_brand_mark(
     y: i32,
     sz: i32,
     armed: bool,
+    load_norm: f32,
+    paused: bool,
 ) {
     ops.push(DrawOp::BrandMark {
         x,
@@ -23,6 +26,8 @@ pub(super) fn draw_brand_mark(
         size: sz,
         is_dark: pal.is_dark,
         armed,
+        load_norm,
+        paused,
     });
 }
 
@@ -349,6 +354,87 @@ pub(super) fn draw_budget_ruler(
         h: 16,
         color: pal.ink_secondary,
     });
+}
+
+/// Draws a compact anti-aliased live CPU sparkline inside the Process Inspector drawer.
+#[allow(clippy::too_many_arguments)]
+pub(super) fn draw_mini_sparkline(
+    ops: &mut Vec<DrawOp>,
+    pal: &ThemePalette,
+    x: i32,
+    y: i32,
+    w: i32,
+    h: i32,
+    values: &[f64],
+    alert_threshold: f64,
+) {
+    ops.push(DrawOp::RoundRect {
+        x,
+        y,
+        w,
+        h,
+        radius: 6,
+        fill: Some(pal.bg_canvas),
+        stroke: Some(pal.border_hair),
+    });
+    if values.is_empty() {
+        return;
+    }
+    let max_v = values.iter().copied().fold(15.0f64, f64::max).min(100.0);
+    let last_v = values.last().copied().unwrap_or(0.0);
+    let hot = last_v >= alert_threshold;
+    let stroke_col = if hot {
+        pal.signal_red
+    } else {
+        pal.accent_focus
+    };
+    let px0 = x + 6;
+    let pw = (w - 12).max(16);
+    let py0 = y + 5;
+    let ph = (h - 10).max(12);
+    let n = values.len();
+    let pts_i: Vec<(i32, i32)> = values
+        .iter()
+        .enumerate()
+        .map(|(i, &v)| {
+            let fx = if n <= 1 {
+                1.0
+            } else {
+                i as f64 / (n - 1) as f64
+            };
+            let fy = (v / max_v).clamp(0.0, 1.0);
+            let px = px0 + (fx * pw as f64).round() as i32;
+            let py = py0 + ph - (fy * ph as f64).round() as i32;
+            (px, py)
+        })
+        .collect();
+    if pts_i.len() >= 2 {
+        ops.push(DrawOp::AreaFill {
+            points: pts_i.clone(),
+            baseline_y: py0 + ph,
+            color: stroke_col,
+            top_alpha: if pal.is_dark { 42 } else { 28 },
+        });
+        let pts_f: Vec<(f32, f32)> = pts_i
+            .iter()
+            .map(|&(px, py)| (px as f32 + 0.5, py as f32 + 0.5))
+            .collect();
+        ops.push(DrawOp::PolylineAa {
+            points: pts_f,
+            color: stroke_col,
+            width: 1.5,
+        });
+    }
+    if let Some(&(lx, ly)) = pts_i.last() {
+        ops.push(DrawOp::CircleAa {
+            cx: lx as f32 + 0.5,
+            cy: ly as f32 + 0.5,
+            r: 2.6,
+            fill: Some(stroke_col),
+            stroke: None,
+            stroke_w: 1.0,
+        });
+    }
 }
 
 #[allow(clippy::too_many_arguments)]

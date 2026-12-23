@@ -121,11 +121,13 @@ impl SysError {
 }
 
 pub use actuator::{
-    apply_verified_controls, get_process_default_cpu_sets, get_process_priority,
-    query_process_creation_time, restore_verified_controls, set_current_thread_above_normal,
+    apply_verified_controls, apply_verified_controls_non_realtime, get_process_default_cpu_sets,
+    get_process_priority, query_process_creation_time, restore_verified_controls,
+    restore_verified_controls_preserving_realtime, set_current_thread_above_normal,
     set_process_affinity_mask, set_process_default_cpu_sets, set_process_eco_qos,
-    set_process_priority, trim_process_working_set, trim_verified_working_set, EcoQosState,
-    PriorityClass, ProcessControlPatch, SavedProcessState, VerifiedProcessHandle,
+    set_process_priority, trim_process_working_set, trim_verified_working_set,
+    trim_verified_working_set_measured, EcoQosState, PriorityClass, ProcessControlPatch,
+    SavedProcessState, VerifiedProcessHandle,
 };
 pub use power_plan::{get_active_power_scheme, set_active_power_scheme, PowerSchemeGuid};
 pub use process_qos::{IoPriorityHint, MemoryPriorityLevel, PowerThrottlingRaw};

@@ -197,23 +197,21 @@ html:has(dialog:modal) { overflow: hidden; }
   transform-box: fill-box;
   transform-origin: center;
 }
+.wiii-mark .neko-nap { display: none; }
+.app-shell[data-paused="true"] .wiii-mark .neko-eye,
+dialog[data-paused="true"] .wiii-mark .neko-eye { display: none; }
+.app-shell[data-paused="true"] .wiii-mark .neko-nap,
+dialog[data-paused="true"] .wiii-mark .neko-nap { display: inline; }
 
 @media (prefers-reduced-motion: no-preference) {
   .wiii-mark .neko-eye {
     animation: neko-arrive-blink 2.2s cubic-bezier(0.22, 1, 0.36, 1) 1 both;
   }
-  .wiii-mark .neko-node {
-    transition: transform 320ms cubic-bezier(0.19, 1, 0.22, 1);
-  }
 }
 
 .wiii-mark .neko-node {
   transform-origin: 110px 148px;
-}
-
-.app-shell[data-enforcing="true"] .wiii-mark .neko-node,
-dialog[data-enforcing="true"] .wiii-mark .neko-node {
-  transform: rotate(10deg);
+  will-change: transform;
 }
 
 .welcome-brand-stack {
@@ -462,6 +460,25 @@ dialog[data-enforcing="true"] .wiii-mark .neko-node {
   letter-spacing: -0.02em;
 }
 .summary-value[data-alert="true"] { color: var(--signal); }
+.summary-track {
+  height: 3px;
+  width: 100%;
+  max-width: 180px;
+  border-radius: 2px;
+  background: var(--hair);
+  overflow: hidden;
+  margin-top: 2px;
+}
+.summary-fill {
+  height: 100%;
+  width: 100%;
+  border-radius: 2px;
+  background: var(--ink-2);
+  transform-origin: left center;
+  transform: scaleX(0);
+  will-change: transform;
+}
+.summary-fill[data-alert="true"] { background: var(--signal); }
 
 /* Processes view & container-query table */
 .proc-section {
@@ -595,8 +612,29 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
 }
 .cell-pid { color: var(--ink-muted); }
 .cell-cpu[data-hot="true"] { color: var(--signal); font-weight: 500; }
+.cpu-cell-wrap {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-end;
+  gap: 3px;
+}
+.cpu-hairline {
+  width: 56px;
+  height: 2px;
+  border-radius: 1px;
+  background: var(--hair-soft);
+  overflow: hidden;
+}
+.cpu-hairline-fill {
+  height: 100%;
+  width: 100%;
+  transform-origin: right center;
+  background: var(--hair-strong);
+}
+.cell-cpu[data-hot="true"] .cpu-hairline-fill { background: var(--signal); }
 .cell-status { text-align: right; white-space: nowrap; }
-.exc-badge {
+.exc-badge,
+.restrained-badge {
   display: inline-block;
   padding: 2px 8px;
   border-radius: 5px;
@@ -605,6 +643,7 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
   background: var(--signal-bg);
   color: var(--signal);
 }
+.restrained-badge { font-weight: 600; }
 .fg-label { font-size: 12px; color: var(--ink-2); }
 .cell-chev { text-align: right; color: var(--ink-muted); line-height: 0; }
 .cell-chev svg {
@@ -700,9 +739,14 @@ th[aria-sort="ascending"] .sort-btn::after { content: "↑"; font-size: 11px; }
   align-items: baseline;
   justify-content: space-between;
   gap: 16px;
-  padding: 12px 2px;
+  padding: 12px 8px;
   border-bottom: 1px solid var(--hair);
+  border-radius: 6px;
+  transition: background-color 110ms ease;
 }
+.activity-item[data-clickable="true"] { cursor: pointer; }
+.activity-item[data-clickable="true"]:hover { background: var(--hover); }
+.activity-item[data-clickable="true"]:focus-visible { outline: 2px solid var(--focus); outline-offset: -2px; }
 .activity-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .activity-desc { color: var(--ink); font-size: 14px; }
 .activity-pid { font-family: var(--font-mono); font-size: 12px; color: var(--ink-muted); }
@@ -920,7 +964,37 @@ dialog[open]:where(:not([data-closing])) {
   color: var(--ink-muted);
   word-break: break-all;
 }
-.inspect-body { padding: 18px 24px 22px; display: flex; flex-direction: column; gap: 18px; }
+.inspect-body { padding: 18px 24px 22px; display: flex; flex-direction: column; gap: 16px; }
+.inspect-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+}
+.inspect-actions .btn[disabled] { opacity: 0.55; cursor: wait; }
+.inspect-feedback {
+  font-size: 12px;
+  padding: 8px 11px;
+  border-radius: 8px;
+  border: 1px solid var(--hair);
+  background: var(--bg);
+  color: var(--ink-2);
+}
+.inspect-feedback[data-ok="true"] { border-color: var(--ok); background: var(--ok-bg); color: var(--ok); }
+.inspect-feedback[data-ok="false"] { border-color: var(--signal); background: var(--signal-bg); color: var(--signal); }
+.inspect-spark-wrap { display: flex; flex-direction: column; gap: 6px; }
+.inspect-spark-head { display: flex; justify-content: space-between; align-items: baseline; font-size: 12px; color: var(--ink-muted); }
+.inspect-spark-val { font-family: var(--font-mono); color: var(--ink); font-weight: 600; }
+.inspect-spark {
+  width: 100%;
+  height: 54px;
+  display: block;
+  border: 1px solid var(--hair);
+  border-radius: 8px;
+  background: var(--bg);
+}
+.view-sub[data-tone="ok"] { color: var(--ok); font-weight: 500; }
+.view-sub[data-tone="err"] { color: var(--signal); font-weight: 500; }
 .inspect-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
 .inspect-stat-lbl { font-size: 11px; color: var(--ink-muted); }
 .inspect-stat-val { font-family: var(--font-mono); font-size: 14px; font-weight: 600; margin-top: 2px; }
@@ -928,12 +1002,17 @@ dialog[open]:where(:not([data-closing])) {
 .handles-list { display: flex; flex-direction: column; gap: 7px; }
 .handle-row {
   display: grid;
-  grid-template-columns: 128px minmax(0, 1fr) 52px;
+  grid-template-columns: 152px minmax(0, 1fr) 52px;
   align-items: center;
   gap: 10px;
   font-family: var(--font-mono);
   font-size: 12px;
   color: var(--ink-2);
+}
+.handle-row > span:first-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 .handle-track { height: 6px; background: var(--surface-2); border-radius: 3px; overflow: hidden; }
 .handle-fill { height: 100%; background: var(--ink-2); border-radius: 3px; }
@@ -963,7 +1042,7 @@ dialog[open]:where(:not([data-closing])) {
 </style>
 </head>
 <body>
-<div class="app-shell" id="app-shell" data-enforcing="false">
+<div class="app-shell" id="app-shell" data-enforcing="false" data-paused="false">
   <aside class="sidebar" aria-label="Primary navigation">
     <div class="brand">
       <svg class="wiii-mark" width="32" height="32" viewBox="0 0 256 256" aria-hidden="true">
@@ -973,6 +1052,8 @@ dialog[open]:where(:not([data-closing])) {
           <path fill="var(--neko-tail-front)" d="M31 136c31 23 72 38 117 41 33 2 61-7 84-29 3 24-7 47-29 62-23 16-59 22-100 16-43-6-71-31-77-63-2-10 0-19 5-27Z"/>
           <ellipse class="neko-eye" cx="111" cy="103" rx="10" ry="15" fill="var(--neko-eye)"/>
           <ellipse class="neko-eye" cx="157" cy="100" rx="10" ry="15" fill="var(--neko-eye)"/>
+          <path class="neko-nap" d="M100 103 Q111 113 122 103" fill="none" stroke="var(--neko-eye)" stroke-width="6" stroke-linecap="round"/>
+          <path class="neko-nap" d="M146 100 Q157 110 168 100" fill="none" stroke="var(--neko-eye)" stroke-width="6" stroke-linecap="round"/>
         </g>
         <path d="M137.1 39.3 A112 112 0 0 1 221.9 151.9" fill="none" stroke="var(--neko-arc)" stroke-width="10" stroke-linecap="round"/>
         <circle class="neko-node" cx="198.3" cy="79.0" r="14.5" fill="var(--neko-arc)"/>
@@ -1064,18 +1145,22 @@ dialog[open]:where(:not([data-closing])) {
         <div class="summary-cell">
           <span class="summary-label" data-i18n="metric_cpu">CPU</span>
           <span class="summary-value" id="sum-cpu">—</span>
+          <div class="summary-track" aria-hidden="true"><div class="summary-fill" id="bar-cpu"></div></div>
         </div>
         <div class="summary-cell">
           <span class="summary-label" data-i18n="metric_memory">Memory</span>
           <span class="summary-value" id="sum-mem">—</span>
+          <div class="summary-track" aria-hidden="true"><div class="summary-fill" id="bar-mem"></div></div>
         </div>
         <div class="summary-cell">
           <span class="summary-label" data-i18n="metric_gpu">GPU</span>
           <span class="summary-value" id="sum-gpu">—</span>
+          <div class="summary-track" aria-hidden="true"><div class="summary-fill" id="bar-gpu"></div></div>
         </div>
         <div class="summary-cell" id="cell-resp">
           <span class="summary-label" data-i18n="metric_response">Response time</span>
           <span class="summary-value" id="sum-resp">—</span>
+          <div class="summary-track" aria-hidden="true"><div class="summary-fill" id="bar-resp"></div></div>
         </div>
       </div>
 
@@ -1248,7 +1333,7 @@ dialog[open]:where(:not([data-closing])) {
   </main>
 </div>
 
-<dialog id="welcome-dialog" class="welcome-modal" closedby="any" data-enforcing="false" aria-labelledby="welcome-heading">
+<dialog id="welcome-dialog" class="welcome-modal" closedby="any" data-enforcing="false" data-paused="false" aria-labelledby="welcome-heading">
   <div class="welcome-banner">
     <div class="welcome-quick-prefs">
       <button type="button" class="btn btn-chip" id="btn-welcome-theme" aria-label="Toggle color theme">
@@ -1267,6 +1352,8 @@ dialog[open]:where(:not([data-closing])) {
           <path fill="var(--neko-tail-front)" d="M31 136c31 23 72 38 117 41 33 2 61-7 84-29 3 24-7 47-29 62-23 16-59 22-100 16-43-6-71-31-77-63-2-10 0-19 5-27Z"/>
           <ellipse class="neko-eye" cx="111" cy="103" rx="10" ry="15" fill="var(--neko-eye)"/>
           <ellipse class="neko-eye" cx="157" cy="100" rx="10" ry="15" fill="var(--neko-eye)"/>
+          <path class="neko-nap" d="M100 103 Q111 113 122 103" fill="none" stroke="var(--neko-eye)" stroke-width="6" stroke-linecap="round"/>
+          <path class="neko-nap" d="M146 100 Q157 110 168 100" fill="none" stroke="var(--neko-eye)" stroke-width="6" stroke-linecap="round"/>
         </g>
         <path d="M137.1 39.3 A112 112 0 0 1 221.9 151.9" fill="none" stroke="var(--neko-arc)" stroke-width="10" stroke-linecap="round"/>
         <circle class="neko-node" cx="198.3" cy="79.0" r="14.5" fill="var(--neko-arc)"/>
@@ -1345,7 +1432,23 @@ dialog[open]:where(:not([data-closing])) {
     </button>
   </div>
   <div class="inspect-body">
+    <div class="inspect-actions" id="inspect-actions">
+      <button type="button" class="btn btn-primary" id="btn-inspect-restrain" data-enforcing="false">
+        <span id="lbl-inspect-restrain" data-i18n="act_restrain">Lower priority</span>
+      </button>
+      <button type="button" class="btn" id="btn-inspect-trim">
+        <span data-i18n="act_trim">Trim memory</span>
+      </button>
+    </div>
+    <div class="inspect-feedback" id="inspect-feedback" role="status" aria-live="polite" hidden></div>
     <div class="inspect-stats" id="inspect-stats"></div>
+    <div class="inspect-spark-wrap">
+      <div class="inspect-spark-head">
+        <span data-i18n="inspect_cpu_trend">Live CPU trend</span>
+        <span class="inspect-spark-val" id="inspect-spark-val">—</span>
+      </div>
+      <svg class="inspect-spark" id="inspect-spark" viewBox="0 0 420 54" preserveAspectRatio="none" role="img" aria-label="Live process CPU history"></svg>
+    </div>
     <div>
       <div class="handles-heading" data-i18n="kernel_handles">Kernel handle types</div>
       <div class="handles-list" id="inspect-handles"></div>
@@ -1376,7 +1479,15 @@ dialog[open]:where(:not([data-closing])) {
       filter_placeholder: 'Lọc theo tên tiến trình hoặc PID', clear: 'Xóa', sort_lbl: 'Sắp xếp',
       col_process: 'Tiến trình', col_pid: 'PID', col_cpu: 'CPU', col_memory: 'Bộ nhớ',
       col_disk: 'Ổ đĩa', col_status: 'Trạng thái', inspect: 'Chi tiết',
-      badge_high_load: 'Tải cao', badge_active: 'Đang dùng',
+      badge_high_load: 'Tải cao', badge_active: 'Đang dùng', badge_restrained: 'Đang kìm hãm',
+      act_restrain: 'Hạ ưu tiên', act_restore: 'Khôi phục', act_trim: 'Thu gọn RAM',
+      inspect_cpu_trend: 'Xu hướng CPU trực tiếp',
+      action_protected: 'Đã từ chối an toàn: tiến trình hệ thống/Realtime được bảo vệ',
+      action_denied: 'Từ chối truy cập — tiến trình yêu cầu quyền Quản trị hoặc được Windows bảo vệ',
+      action_not_found: 'Tiến trình đã thoát khỏi danh sách trực tiếp',
+      action_restrained: (n, p) => `Đã hạ ưu tiên & bật EcoQoS cho ${n} (PID ${p})`,
+      action_restored: (n, p) => `Đã khôi phục ưu tiên ban đầu cho ${n} (PID ${p})`,
+      action_trimmed: (n, p, saved, after) => `Đã thu gọn ${n} (PID ${p}): giải phóng ${saved} -> ${after}`,
       show_fewer: 'Thu gọn', show_more: (n) => `Xem thêm (${n} tiến trình)`,
       reconcile_match: (a, b) => `${a} khớp / ${b} tiến trình`,
       reconcile_shown: (a, b) => `Hiển thị ${a} / ${b} tiến trình`,
@@ -1444,7 +1555,15 @@ dialog[open]:where(:not([data-closing])) {
       filter_placeholder: 'Filter by process name or PID', clear: 'Clear', sort_lbl: 'Sort',
       col_process: 'Process', col_pid: 'PID', col_cpu: 'CPU', col_memory: 'Memory',
       col_disk: 'Disk', col_status: 'Status', inspect: 'Inspect',
-      badge_high_load: 'High load', badge_active: 'Active',
+      badge_high_load: 'High load', badge_active: 'Active', badge_restrained: 'Restrained',
+      act_restrain: 'Lower priority', act_restore: 'Restore', act_trim: 'Trim memory',
+      inspect_cpu_trend: 'Live CPU trend',
+      action_protected: 'Safely refused: kernel, self, or Realtime process is protected',
+      action_denied: 'Access denied — process is elevated or protected by Windows',
+      action_not_found: 'Process is no longer present in the live snapshot',
+      action_restrained: (n, p) => `Lowered priority + EcoQoS on ${n} (PID ${p})`,
+      action_restored: (n, p) => `Restored original priority on ${n} (PID ${p})`,
+      action_trimmed: (n, p, saved, after) => `Trimmed ${n} (PID ${p}): reclaimed ${saved} -> ${after}`,
       show_fewer: 'Show fewer', show_more: (n) => `Show more (${n} remaining)`,
       reconcile_match: (a, b) => `${a} matching of ${b} processes`,
       reconcile_shown: (a, b) => `${a} of ${b} processes`,
@@ -1506,10 +1625,11 @@ dialog[open]:where(:not([data-closing])) {
     const posEps = (opts && opts.posEps) || 0.15;
     const velEps = (opts && opts.velEps) || 0.8;
     const w0 = (Math.PI * 2) / Math.max(response, 0.01);
+    const init = Number.isFinite(initial) ? initial : 0;
     return {
-      pos: initial, vel: 0, target: initial,
-      snap(v) { this.pos = v; this.target = v; this.vel = 0; },
-      setTarget(v) { this.target = v; },
+      pos: init, vel: 0, target: init,
+      snap(v) { const safe = Number.isFinite(v) ? v : 0; this.pos = safe; this.target = safe; this.vel = 0; },
+      setTarget(v) { if (Number.isFinite(v)) this.target = v; },
       isSettled() { return Math.abs(this.pos - this.target) <= posEps && Math.abs(this.vel) <= velEps; },
       step(dt) {
         if (this.isSettled()) { this.pos = this.target; this.vel = 0; return false; }
@@ -1573,10 +1693,13 @@ dialog[open]:where(:not([data-closing])) {
     dryRun: true,
     activeRestraints: 0,
     enforcedRestraints: 0,
+    manualRestrainedPids: new Set(),
+    inspectHistory: [],
     modal: { kind: 'none', step: 0, pid: null },
     lastData: null,
     latestProcs: [],
     toast: '',
+    toastTone: '',
     toastUntil: 0,
   };
   if (params.get('q')) filterInput.value = params.get('q');
@@ -1584,6 +1707,7 @@ dialog[open]:where(:not([data-closing])) {
   let stateInFlight = false;
   let forceRefreshQueued = false;
   let inspectSeq = 0;
+  let manualActionSeq = 0;
   let tabHidden = document.visibilityState === 'hidden';
   const rowCache = new Map();
   const chartDataMap = new Map();
@@ -1596,6 +1720,11 @@ dialog[open]:where(:not([data-closing])) {
     navH: createSpring(0, { response: 0.24, dampingRatio: 0.94 }),
     rulerQ: createSpring(0, { response: 0.32, dampingRatio: 1.0, posEps: 0.005, velEps: 0.02 }),
     rulerBudget: 2,
+    cpuBar: createSpring(0, { response: 0.34, dampingRatio: 0.96, posEps: 0.004, velEps: 0.02 }),
+    memBar: createSpring(0, { response: 0.34, dampingRatio: 0.96, posEps: 0.004, velEps: 0.02 }),
+    gpuBar: createSpring(0, { response: 0.34, dampingRatio: 0.96, posEps: 0.004, velEps: 0.02 }),
+    respBar: createSpring(0, { response: 0.34, dampingRatio: 0.96, posEps: 0.004, velEps: 0.02 }),
+    nekoAngle: createSpring(-14, { response: 0.38, dampingRatio: 0.95, posEps: 0.15, velEps: 0.6 }),
     rafId: 0,
     lastTs: 0,
     navInitialized: false,
@@ -1711,10 +1840,25 @@ dialog[open]:where(:not([data-closing])) {
     try { history.replaceState(null, '', next); } catch (_) {}
   }
 
-  function setToast(msg) {
+  function setToast(msg, tone = '') {
     store.toast = msg;
-    store.toastUntil = Date.now() + 4500;
-    $('view-sub').textContent = msg;
+    store.toastTone = tone;
+    store.toastUntil = Date.now() + 5000;
+    const el = $('view-sub');
+    el.textContent = msg;
+    if (tone) el.dataset.tone = tone;
+    else delete el.dataset.tone;
+  }
+
+  function paintLivingTelemetry() {
+    $('bar-cpu').style.transform = `scaleX(${Math.max(0, Math.min(1, springs.cpuBar.pos)).toFixed(4)})`;
+    $('bar-mem').style.transform = `scaleX(${Math.max(0, Math.min(1, springs.memBar.pos)).toFixed(4)})`;
+    $('bar-gpu').style.transform = `scaleX(${Math.max(0, Math.min(1, springs.gpuBar.pos)).toFixed(4)})`;
+    $('bar-resp').style.transform = `scaleX(${Math.max(0, Math.min(1, springs.respBar.pos)).toFixed(4)})`;
+    const deg = springs.nekoAngle.pos.toFixed(2);
+    for (const node of document.querySelectorAll('.wiii-mark .neko-node')) {
+      node.style.transform = `rotate(${deg}deg)`;
+    }
   }
 
   // Event-driven closed-form spring animation loop (0% idle CPU once settled!)
@@ -1729,11 +1873,13 @@ dialog[open]:where(:not([data-closing])) {
     springs.lastTs = ts;
     const movingNav = springs.navX.step(dt) | springs.navY.step(dt) | springs.navW.step(dt) | springs.navH.step(dt);
     paintNavIndicator();
+    const movingLive = springs.cpuBar.step(dt) | springs.memBar.step(dt) | springs.gpuBar.step(dt) | springs.respBar.step(dt) | springs.nekoAngle.step(dt);
+    paintLivingTelemetry();
     const movingRuler = springs.rulerQ.step(dt);
     if (movingRuler || store.view === 'diagnostics') {
       drawBudgetRuler($('diag-ruler'), springs.rulerQ.pos, springs.rulerBudget);
     }
-    if (movingNav || movingRuler) {
+    if (movingNav || movingLive || movingRuler) {
       springs.rafId = requestAnimationFrame(tickSprings);
     } else {
       springs.rafId = 0;
@@ -2158,16 +2304,40 @@ dialog[open]:where(:not([data-closing])) {
       const trEl = getOrCreateRow(pid);
       const cells = trEl.children;
       const isExc = (p.cpu_percent || 0) >= 25 || (p.lavd && p.lavd.class === 'batch_hog');
+      const isRestrained = store.manualRestrainedPids.has(pid);
+      const cpuVal = p.cpu_percent || 0;
 
       cells[0].textContent = p.name;
       cells[1].textContent = String(pid);
-      cells[2].textContent = `${(p.cpu_percent || 0).toFixed(1)}%`;
       cells[2].dataset.hot = isExc ? 'true' : 'false';
+      let cpuWrap = cells[2].firstElementChild;
+      if (!cpuWrap) {
+        cpuWrap = document.createElement('div');
+        cpuWrap.className = 'cpu-cell-wrap';
+        const txtSpan = document.createElement('span');
+        const track = document.createElement('div');
+        track.className = 'cpu-hairline';
+        const fill = document.createElement('div');
+        fill.className = 'cpu-hairline-fill';
+        track.appendChild(fill);
+        cpuWrap.append(txtSpan, track);
+        cells[2].replaceChildren(cpuWrap);
+      }
+      cpuWrap.children[0].textContent = `${cpuVal.toFixed(1)}%`;
+      const fillEl = cpuWrap.children[1].firstElementChild;
+      cpuWrap.children[1].style.visibility = cpuVal >= 0.4 ? 'visible' : 'hidden';
+      fillEl.style.transform = `scaleX(${Math.min(1, Math.max(0.06, cpuVal / 100)).toFixed(3)})`;
+
       cells[3].textContent = fmtMib(p.working_set_bytes || 0);
       cells[4].textContent = fmtRate((p.io_read_bytes_per_sec || 0) + (p.io_write_bytes_per_sec || 0));
 
       cells[5].replaceChildren();
-      if (isExc) {
+      if (isRestrained) {
+        const b = document.createElement('span');
+        b.className = 'restrained-badge';
+        b.textContent = d.badge_restrained;
+        cells[5].appendChild(b);
+      } else if (isExc) {
         const b = document.createElement('span');
         b.className = 'exc-badge';
         b.textContent = d.badge_high_load;
@@ -2199,6 +2369,14 @@ dialog[open]:where(:not([data-closing])) {
     list.replaceChildren();
     for (const item of decisions.slice(0, 60)) {
       const li = document.createElement('li'); li.className = 'activity-item';
+      if (item.pid) {
+        li.dataset.clickable = 'true';
+        li.tabIndex = 0;
+        li.addEventListener('click', () => openInspector(item.pid));
+        li.addEventListener('keydown', (e) => {
+          if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openInspector(item.pid); }
+        });
+      }
       const main = document.createElement('div'); main.className = 'activity-main';
       const desc = document.createElement('div'); desc.className = 'activity-desc';
       desc.textContent = `${item.process_name} — ${formatAction(item.action)}`;
@@ -2285,26 +2463,131 @@ dialog[open]:where(:not([data-closing])) {
     closeDialogSmooth(welcomeDialog);
   }
 
-  async function openInspector(pid) {
+  function drawInspectSparkline(values) {
+    const svg = $('inspect-spark');
+    svg.replaceChildren();
+    if (!values || !values.length) return;
+    const W = 420, H = 54, padX = 6, padY = 6;
+    const plotW = W - padX * 2, plotH = H - padY * 2;
+    const maxV = Math.min(100, Math.max(15, ...values));
+    const lastV = values[values.length - 1] || 0;
+    const hot = lastV >= 25;
+    const stroke = hot ? 'var(--signal)' : 'var(--focus)';
+    const pts = values.map((v, i) => {
+      const fx = values.length === 1 ? 1 : i / (values.length - 1);
+      const fy = Math.min(1, Math.max(0, v / maxV));
+      return [padX + fx * plotW, padY + plotH - fy * plotH];
+    });
+    if (pts.length >= 2) {
+      const poly = pts.map(([x, y]) => `${x.toFixed(1)},${y.toFixed(1)}`).join(' ');
+      const base = (padY + plotH).toFixed(1);
+      svg.appendChild(svgEl('polygon', {
+        points: `${pts[0][0].toFixed(1)},${base} ${poly} ${pts[pts.length - 1][0].toFixed(1)},${base}`,
+        fill: stroke, 'fill-opacity': '0.12',
+      }));
+      svg.appendChild(svgEl('polyline', {
+        points: poly, fill: 'none', stroke, 'stroke-width': 1.8, 'stroke-linecap': 'round', 'stroke-linejoin': 'round',
+      }));
+    }
+    const [lx, ly] = pts[pts.length - 1];
+    svg.appendChild(svgEl('circle', { cx: lx.toFixed(1), cy: ly.toFixed(1), r: 3, fill: stroke }));
+  }
+
+  function syncInspectActionButtons(pid, isRestrained) {
     const d = tr();
-    if (welcomeDialog.open) welcomeDialog.close();
-    inspectDialog.removeAttribute('data-closing');
-    store.modal = { kind: 'inspect', step: 0, pid };
+    const btn = $('btn-inspect-restrain');
+    btn.dataset.enforcing = isRestrained ? 'true' : 'false';
+    btn.dataset.pid = String(pid);
+    btn.dataset.action = isRestrained ? 'restore' : 'restrain';
+    $('lbl-inspect-restrain').textContent = isRestrained ? d.act_restore : d.act_restrain;
+    $('btn-inspect-trim').dataset.pid = String(pid);
+  }
+
+  function formatManualActionMsg(out) {
+    const d = tr();
+    if (!out.ok) {
+      if (out.code === 'protected_system' || out.code === 'protected_self' || out.code === 'protected_realtime') {
+        return d.action_protected;
+      }
+      if (out.code === 'access_denied') return d.action_denied;
+      if (out.code === 'not_found') return d.action_not_found;
+      return out.detail || out.error || 'Action failed';
+    }
+    if (out.action === 'restrain') return d.action_restrained(out.process_name, out.pid);
+    if (out.action === 'restore') return d.action_restored(out.process_name, out.pid);
+    if (out.action === 'trim') {
+      const before = out.rss_before_bytes || 0;
+      const after = out.rss_after_bytes || 0;
+      const saved = fmtMib(Math.max(0, before - after));
+      return d.action_trimmed(out.process_name, out.pid, saved, fmtMib(after));
+    }
+    return out.detail || 'OK';
+  }
+
+  async function runManualAction(pid, action) {
+    const actSeq = ++manualActionSeq;
+    const btnR = $('btn-inspect-restrain');
+    const btnT = $('btn-inspect-trim');
+    const fb = $('inspect-feedback');
+    const stillViewing = () => actSeq === manualActionSeq && store.modal.kind === 'inspect' && store.modal.pid === pid;
+    btnR.disabled = true;
+    btnT.disabled = true;
+    try {
+      const res = await fetch('/api/process-action', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ pid, action }),
+      });
+      const out = await res.json();
+      const msg = formatManualActionMsg(out);
+      setToast(msg, out.ok ? 'ok' : 'err');
+      if (out.manually_restrained) store.manualRestrainedPids.add(pid);
+      else if (out.ok || out.code === 'not_restrained') store.manualRestrainedPids.delete(pid);
+      if (stillViewing()) {
+        fb.textContent = msg;
+        fb.dataset.ok = out.ok ? 'true' : 'false';
+        fb.hidden = false;
+        syncInspectActionButtons(pid, store.manualRestrainedPids.has(pid));
+      }
+      await refreshState(true);
+      if (stillViewing()) {
+        await refreshInspectorDetails(pid);
+      }
+    } catch (err) {
+      setToast(`${err}`, 'err');
+      if (stillViewing()) {
+        fb.textContent = `${err}`;
+        fb.dataset.ok = 'false';
+        fb.hidden = false;
+      }
+    } finally {
+      if (stillViewing()) {
+        btnR.disabled = false;
+        btnT.disabled = false;
+      }
+    }
+  }
+
+  async function refreshInspectorDetails(pid) {
     const seq = ++inspectSeq;
-    $('inspect-title').textContent = `PID ${pid}`;
-    $('inspect-path').textContent = d.inspect_loading;
-    $('inspect-stats').replaceChildren();
-    $('inspect-handles').replaceChildren();
-    if (!inspectDialog.open) inspectDialog.showModal();
     try {
       const res = await fetch(`/api/inspect?pid=${encodeURIComponent(pid)}`);
       const data = await res.json();
-      if (seq !== inspectSeq) return;
+      if (seq !== inspectSeq || store.modal.kind !== 'inspect' || store.modal.pid !== pid) return;
       const curD = tr();
+      const isRestrained = Boolean(data.is_manually_restrained);
+      if (isRestrained) store.manualRestrainedPids.add(pid);
+      else store.manualRestrainedPids.delete(pid);
+      syncInspectActionButtons(pid, isRestrained);
       const p = data.process;
+      const grid = $('inspect-stats');
+      grid.replaceChildren();
       if (p) {
         $('inspect-title').textContent = `${p.name} (PID ${pid})`;
         $('inspect-path').textContent = p.image_path || curD.inspect_protected;
+        $('inspect-spark-val').textContent = `${(p.cpu_percent || 0).toFixed(1)}%`;
+        if (!store.inspectHistory.length) store.inspectHistory.push(p.cpu_percent || 0);
+        drawInspectSparkline(store.inspectHistory);
         const stats = [
           [curD.metric_cpu, `${(p.cpu_percent || 0).toFixed(1)}%`],
           [curD.metric_memory, fmtMib(p.working_set_bytes || 0)],
@@ -2313,7 +2596,6 @@ dialog[open]:where(:not([data-closing])) {
           [curD.stat_handles, String(p.handle_count || 0)],
           [curD.stat_pf, `${Math.round(p.page_fault_rate_per_sec || 0)}/s`],
         ];
-        const grid = $('inspect-stats');
         for (const [k, v] of stats) {
           const box = document.createElement('div');
           const lbl = document.createElement('div'); lbl.className = 'inspect-stat-lbl'; lbl.textContent = k;
@@ -2326,6 +2608,7 @@ dialog[open]:where(:not([data-closing])) {
         $('inspect-path').textContent = curD.inspect_exited;
       }
       const hList = $('inspect-handles');
+      hList.replaceChildren();
       if (data.handles && data.handles.by_type && data.handles.by_type.length) {
         const maxC = Math.max(1, ...data.handles.by_type.map((t) => t.count || 0));
         data.handles.by_type.slice(0, 10).forEach((t, idx) => {
@@ -2351,6 +2634,29 @@ dialog[open]:where(:not([data-closing])) {
     }
   }
 
+  async function openInspector(pid) {
+    const d = tr();
+    if (welcomeDialog.open) welcomeDialog.close();
+    inspectDialog.removeAttribute('data-closing');
+    manualActionSeq++;
+    store.modal = { kind: 'inspect', step: 0, pid };
+    store.inspectHistory = [];
+    $('btn-inspect-restrain').disabled = false;
+    $('btn-inspect-trim').disabled = false;
+    const liveProc = store.latestProcs.find((p) => p.identity.pid === pid);
+    if (liveProc) store.inspectHistory.push(liveProc.cpu_percent || 0);
+    $('inspect-title').textContent = liveProc ? `${liveProc.name} (PID ${pid})` : `PID ${pid}`;
+    $('inspect-path').textContent = d.inspect_loading;
+    $('inspect-feedback').hidden = true;
+    $('inspect-stats').replaceChildren();
+    $('inspect-handles').replaceChildren();
+    $('inspect-spark-val').textContent = liveProc ? `${(liveProc.cpu_percent || 0).toFixed(1)}%` : '—';
+    drawInspectSparkline(store.inspectHistory);
+    syncInspectActionButtons(pid, store.manualRestrainedPids.has(pid));
+    if (!inspectDialog.open) inspectDialog.showModal();
+    await refreshInspectorDetails(pid);
+  }
+
   function syncModeButtons(dryRun, activeRestraints, enforcedRestraints) {
     const d = tr();
     store.dryRun = Boolean(dryRun);
@@ -2365,7 +2671,7 @@ dialog[open]:where(:not([data-closing])) {
     const wModeBtn = $('btn-welcome-mode');
     wModeBtn.textContent = isEnforcing ? d.mode_protect : d.mode_observe;
     wModeBtn.classList.toggle('btn-active', isEnforcing);
-    $('btn-restore').hidden = !(isEnforcing || store.activeRestraints > 0 || store.enforcedRestraints > 0);
+    $('btn-restore').hidden = !(isEnforcing || store.activeRestraints > 0 || store.enforcedRestraints > 0 || store.manualRestrainedPids.size > 0);
   }
 
   async function toggleProtectionMode() {
@@ -2394,6 +2700,7 @@ dialog[open]:where(:not([data-closing])) {
     const isSvc = data.mode === 'service_ipc';
     $('conn-status').dataset.state = isSvc ? 'online' : 'standalone';
     $('conn-status-text').textContent = isSvc ? d.conn_service : d.conn_standalone;
+    store.manualRestrainedPids = new Set(data.manual_restrained_pids || []);
     syncModeButtons(data.dry_run, data.active_restraints || 0, data.enforced_restraints || 0);
 
     const s = data.snapshot.sample;
@@ -2411,7 +2718,52 @@ dialog[open]:where(:not([data-closing])) {
 
     if (Date.now() > store.toastUntil) {
       const fg = (data.snapshot.processes || []).find((p) => p.identity.pid === s.foreground_pid);
-      $('view-sub').textContent = fg ? `${d.active_window}: ${fg.name}` : '';
+      const subEl = $('view-sub');
+      subEl.textContent = fg ? `${d.active_window}: ${fg.name}` : '';
+      delete subEl.dataset.tone;
+    }
+
+    const cpuNorm = Math.min(1, Math.max(0, (s.total_cpu_percent || 0) / 100));
+    const memNorm = Math.min(1, Math.max(0, (s.memory_load_percent || 0) / 100));
+    const gpuNorm = Math.min(1, Math.max(0, (s.gpu_percent || 0) / 100));
+    const conf0 = s.conformal_latency;
+    const respNorm = conf0 ? Math.min(1, Math.max(0, conf0.conformal_upper_ms / (Math.max(conf0.budget_ms, 0.5) * 1.5))) : 0;
+    const liveLoad = Math.max(respNorm, cpuNorm * 0.85);
+    const targetDeg = store.paused
+      ? -24
+      : Math.max(-30, Math.min(34, -30 + liveLoad * 60 + (store.dryRun ? 0 : 4)));
+
+    $('bar-cpu').dataset.alert = (s.total_cpu_percent || 0) >= 80 ? 'true' : 'false';
+    $('bar-mem').dataset.alert = (s.memory_load_percent || 0) >= 85 ? 'true' : 'false';
+    $('bar-gpu').dataset.alert = (s.gpu_percent || 0) >= 80 ? 'true' : 'false';
+    $('bar-resp').dataset.alert = conf0 && conf0.conformal_upper_ms > conf0.budget_ms ? 'true' : 'false';
+
+    if (reducedMotionQuery.matches) {
+      springs.cpuBar.snap(cpuNorm);
+      springs.memBar.snap(memNorm);
+      springs.gpuBar.snap(gpuNorm);
+      springs.respBar.snap(respNorm);
+      springs.nekoAngle.snap(targetDeg);
+      paintLivingTelemetry();
+    } else {
+      let wake = false;
+      if (store.view === 'processes') {
+        if (Math.abs(springs.cpuBar.pos - cpuNorm) >= 0.01) { springs.cpuBar.setTarget(cpuNorm); wake = true; }
+        if (Math.abs(springs.memBar.pos - memNorm) >= 0.01) { springs.memBar.setTarget(memNorm); wake = true; }
+        if (Math.abs(springs.gpuBar.pos - gpuNorm) >= 0.01) { springs.gpuBar.setTarget(gpuNorm); wake = true; }
+        if (Math.abs(springs.respBar.pos - respNorm) >= 0.01) { springs.respBar.setTarget(respNorm); wake = true; }
+      } else {
+        springs.cpuBar.snap(cpuNorm);
+        springs.memBar.snap(memNorm);
+        springs.gpuBar.snap(gpuNorm);
+        springs.respBar.snap(respNorm);
+      }
+      if (Math.abs(springs.nekoAngle.pos - targetDeg) >= 0.6) {
+        springs.nekoAngle.setTarget(targetDeg);
+        wake = true;
+      }
+      if (wake) ensureSpringLoop();
+      else paintLivingTelemetry();
     }
 
     $('sum-cpu').textContent = `${(s.total_cpu_percent || 0).toFixed(1)}%`;
@@ -2469,6 +2821,16 @@ dialog[open]:where(:not([data-closing])) {
     drawLineChart($('chart-net'), 'hover-net', netSeries, Math.max(32, ...netSeries), null, (v) => fmtRate(v * 1024));
 
     store.latestProcs = data.snapshot.processes || [];
+    if (store.modal.kind === 'inspect' && store.modal.pid !== null) {
+      const liveP = store.latestProcs.find((p) => p.identity.pid === store.modal.pid);
+      if (liveP) {
+        store.inspectHistory.push(liveP.cpu_percent || 0);
+        if (store.inspectHistory.length > 32) store.inspectHistory.shift();
+        $('inspect-spark-val').textContent = `${(liveP.cpu_percent || 0).toFixed(1)}%`;
+        drawInspectSparkline(store.inspectHistory);
+      }
+      syncInspectActionButtons(store.modal.pid, store.manualRestrainedPids.has(store.modal.pid));
+    }
     renderProcessTable();
     renderActivity(data.decisions || []);
     renderDiagnostics(data);
@@ -2519,6 +2881,13 @@ dialog[open]:where(:not([data-closing])) {
       tbody.replaceChildren();
       for (const p of shown.slice(0, 120)) {
         const trEl = document.createElement('tr');
+        if (p.pid > 0) {
+          trEl.tabIndex = 0;
+          trEl.addEventListener('click', () => openInspector(p.pid));
+          trEl.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' || e.key === ' ') { e.preventDefault(); openInspector(p.pid); }
+          });
+        }
         const cols = [
           [p.protocol, ''],
           [`${p.local_addr}:${p.local_port}`, ''],
@@ -2562,11 +2931,49 @@ dialog[open]:where(:not([data-closing])) {
 
   $('btn-pause').addEventListener('click', () => {
     store.paused = !store.paused;
+    $('app-shell').dataset.paused = store.paused ? 'true' : 'false';
+    $('welcome-dialog').dataset.paused = store.paused ? 'true' : 'false';
     $('btn-pause').classList.toggle('btn-active', store.paused);
     $('lbl-pause').textContent = store.paused ? tr().resume : tr().pause;
     renderPauseIcon($('ico-pause'), store.paused);
+    if (store.paused) {
+      if (reducedMotionQuery.matches) { springs.nekoAngle.snap(-24); paintLivingTelemetry(); }
+      else { springs.nekoAngle.setTarget(-24); ensureSpringLoop(); }
+    }
     setToast(store.paused ? tr().toast_sampling_paused : tr().toast_sampling_resumed);
     if (!store.paused) refreshState();
+  });
+
+  $('btn-inspect-restrain').addEventListener('click', () => {
+    const pid = Number($('btn-inspect-restrain').dataset.pid);
+    const action = $('btn-inspect-restrain').dataset.action || 'restrain';
+    if (Number.isFinite(pid)) runManualAction(pid, action);
+  });
+  $('btn-inspect-trim').addEventListener('click', () => {
+    const pid = Number($('btn-inspect-trim').dataset.pid);
+    if (Number.isFinite(pid)) runManualAction(pid, 'trim');
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.ctrlKey || e.metaKey || e.altKey) return;
+    if (store.modal.kind !== 'none') return;
+    const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+    if (tag === 'input' || tag === 'textarea' || tag === 'select') return;
+    if (e.key === '/') {
+      e.preventDefault();
+      if (store.view !== 'processes') setView('processes', false, true);
+      filterInput.focus();
+      filterInput.select();
+    } else if (e.key >= '1' && e.key <= '5') {
+      const views = ['processes', 'performance', 'activity', 'ports', 'diagnostics'];
+      setView(views[Number(e.key) - 1], false, true);
+    } else if (e.key === 'p' || e.key === 'P') {
+      $('btn-pause').click();
+    } else if (e.key === 't' || e.key === 'T') {
+      toggleTheme();
+    } else if (e.key === 'l' || e.key === 'L') {
+      toggleLang();
+    }
   });
 
   $('btn-show-more').addEventListener('click', () => {
@@ -2611,6 +3018,8 @@ dialog[open]:where(:not([data-closing])) {
     syncUrl(true);
   });
   inspectDialog.addEventListener('close', () => {
+    inspectSeq++;
+    manualActionSeq++;
     if (store.modal.kind === 'inspect') store.modal = { kind: 'none', step: 0, pid: null };
   });
 

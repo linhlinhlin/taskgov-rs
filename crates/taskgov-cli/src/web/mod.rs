@@ -6,14 +6,16 @@
 
 mod http;
 
+use std::io::ErrorKind;
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use serde_json::{json, Value};
 use taskgov_core::{SampleOptions, SystemCollector, SystemSnapshot};
-use taskgov_policy::{GovernorConfig, GovernorRuntime};
-use taskgov_sys::query_self_metrics;
+use taskgov_policy::{GovernorConfig, GovernorRuntime, ManualActionKind};
+use taskgov_sys::{install_ctrl_c_flag, query_self_metrics};
 
 use self::http::{
     parse_loopback_bind, read_http_request, verify_loopback_request, write_http_response,
@@ -21,8 +23,8 @@ use self::http::{
 };
 use crate::format::unix_now_ms;
 use crate::service_ipc::{
-    fetch_inspect_handles, fetch_ports, fetch_tui_state, probe_service_pipe, request_restore_all,
-    request_set_dry_run,
+    fetch_inspect_handles, fetch_ports, fetch_tui_state, probe_service_pipe,
+    request_process_action, request_restore_all, request_set_dry_run,
 };
 
 const DASHBOARD_HTML: &str = include_str!("dashboard.html");
@@ -120,6 +122,7 @@ impl WebBackend {
                     "dry_run": st.dry_run,
                     "active_restraints": st.active_restraints,
                     "enforced_restraints": st.enforced_restraints,
+                    "manual_restrained_pids": st.manual_restrained_pids,
                     "topology": st.topology,
                     "snapshot": st.snapshot,
                     "history": st.history,
@@ -171,6 +174,7 @@ impl WebBackend {
                     "dry_run": runtime.config().dry_run,
                     "active_restraints": *active_restraints,
                     "enforced_restraints": *enforced_restraints,
+                    "manual_restrained_pids": runtime.manual_restrained_pids(),
                     "topology": collector.cpu_topology(),
                     "snapshot": last_snap,
                     "history": hist,
@@ -203,7 +207,11 @@ impl WebBackend {
     fn inspect_json(&mut self, pid: u32) -> Value {
         match self {
             Self::ServiceClient { pipe } => {
-                let proc_info = fetch_tui_state(pipe).ok().and_then(|st| {
+                let state = fetch_tui_state(pipe).ok();
+                let is_manually_restrained = state
+                    .as_ref()
+                    .is_some_and(|st| st.manual_restrained_pids.contains(&pid));
+                let proc_info = state.and_then(|st| {
                     st.snapshot
                         .processes
                         .into_iter()
@@ -213,12 +221,14 @@ impl WebBackend {
                 json!({
                     "ok": proc_info.is_some() || handles.is_some(),
                     "pid": pid,
+                    "is_manually_restrained": is_manually_restrained,
                     "process": proc_info,
                     "handles": handles,
                 })
             }
             Self::Standalone {
                 collector,
+                runtime,
                 last_snap,
                 ..
             } => {
@@ -231,6 +241,7 @@ impl WebBackend {
                 json!({
                     "ok": proc_info.is_some() || handles.is_some(),
                     "pid": pid,
+                    "is_manually_restrained": runtime.is_manually_restrained_pid(pid),
                     "process": proc_info,
                     "handles": handles,
                 })
@@ -270,6 +281,30 @@ impl WebBackend {
             }
         }
     }
+
+    fn process_action(&mut self, pid: u32, action: ManualActionKind) -> Value {
+        match self {
+            Self::ServiceClient { pipe } => match request_process_action(pipe, pid, action) {
+                Ok(res) => serde_json::to_value(res)
+                    .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()})),
+                Err(err) => json!({"ok": false, "error": err}),
+            },
+            Self::Standalone {
+                runtime,
+                last_snap,
+                active_restraints,
+                enforced_restraints,
+                ..
+            } => {
+                let res =
+                    runtime.execute_manual_action(pid, action, Some(last_snap), unix_now_ms());
+                *active_restraints = runtime.active_restraint_count();
+                *enforced_restraints = runtime.enforced_restraint_count();
+                serde_json::to_value(res)
+                    .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()}))
+            }
+        }
+    }
 }
 
 impl Drop for WebBackend {
@@ -282,11 +317,14 @@ impl Drop for WebBackend {
     }
 }
 
-/// Runs the local loopback web dashboard (`wtm web`).
+/// Runs the local loopback web dashboard (`wtm web`), honoring Ctrl-C cleanly so
+/// `Drop for WebBackend` deterministically restores every enforced OS restraint on exit.
 pub fn run_web(opts: WebOptions) -> Result<(), Box<dyn std::error::Error>> {
     let bind_addr = parse_loopback_bind(&opts.bind)?;
     let listener = TcpListener::bind(bind_addr)?;
     let local_addr = listener.local_addr()?;
+    listener.set_nonblocking(true)?;
+    let ctrl_c = install_ctrl_c_flag();
 
     let mut backend = WebBackend::new(&opts)?;
     let mode = backend.mode_label();
@@ -297,14 +335,22 @@ pub fn run_web(opts: WebOptions) -> Result<(), Box<dyn std::error::Error>> {
     );
     let mut handled: usize = 0;
 
-    for incoming in listener.incoming() {
-        let Ok(mut stream) = incoming else {
-            continue;
-        };
-        handle_connection(&mut stream, local_addr, &mut backend);
-        handled += 1;
-        if opts.max_requests > 0 && handled >= opts.max_requests {
-            break;
+    while !ctrl_c.load(Ordering::Acquire) {
+        match listener.accept() {
+            Ok((mut stream, _)) => {
+                let _ = stream.set_nonblocking(false);
+                handle_connection(&mut stream, local_addr, &mut backend);
+                handled += 1;
+                if opts.max_requests > 0 && handled >= opts.max_requests {
+                    break;
+                }
+            }
+            Err(err) if err.kind() == ErrorKind::WouldBlock => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => {
+                std::thread::sleep(Duration::from_millis(25));
+            }
         }
     }
     Ok(())
@@ -382,6 +428,28 @@ fn route_request(stream: &mut TcpStream, req: &HttpRequest, backend: &mut WebBac
         }
         ("POST", "/api/restore-all") => {
             let val = backend.restore_all();
+            let bytes = serde_json::to_vec(&val).unwrap_or_default();
+            write_http_response(stream, 200, "OK", "application/json", &bytes);
+        }
+        ("POST", "/api/process-action") => {
+            let parsed = serde_json::from_slice::<Value>(&req.body).ok();
+            let pid = parsed
+                .as_ref()
+                .and_then(|v| v.get("pid").and_then(|p| p.as_u64()))
+                .and_then(|p| u32::try_from(p).ok());
+            let action = parsed
+                .as_ref()
+                .and_then(|v| v.get("action"))
+                .and_then(|a| serde_json::from_value::<ManualActionKind>(a.clone()).ok());
+            let (Some(pid), Some(action)) = (pid, action) else {
+                let bytes = serde_json::to_vec(
+                    &json!({"ok": false, "error": "missing valid pid and action (`restrain`|`restore`|`trim`)"}),
+                )
+                .unwrap_or_default();
+                write_http_response(stream, 400, "Bad Request", "application/json", &bytes);
+                return;
+            };
+            let val = backend.process_action(pid, action);
             let bytes = serde_json::to_vec(&val).unwrap_or_default();
             write_http_response(stream, 200, "OK", "application/json", &bytes);
         }

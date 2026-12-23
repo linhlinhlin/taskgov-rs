@@ -5,20 +5,24 @@
 //! Welcome onboarding and Process Inspector into a single [`GuiOverlay`] union so overlapping
 //! modals are impossible at compile time.
 
+use taskgov_policy::ManualActionKind;
+
 /// Primary desktop navigation section shown in `wtm gui`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuiView {
     Processes,
     Performance,
     Activity,
+    Ports,
     Diagnostics,
 }
 
 impl GuiView {
-    pub(super) const ALL: [Self; 4] = [
+    pub(super) const ALL: [Self; 5] = [
         Self::Processes,
         Self::Performance,
         Self::Activity,
+        Self::Ports,
         Self::Diagnostics,
     ];
 
@@ -28,7 +32,8 @@ impl GuiView {
             Self::Processes => 0,
             Self::Performance => 1,
             Self::Activity => 2,
-            Self::Diagnostics => 3,
+            Self::Ports => 3,
+            Self::Diagnostics => 4,
         }
     }
 
@@ -96,9 +101,15 @@ pub(super) enum HitTarget {
     ToggleLocale,
     OpenWelcome,
     SortBy(GuiSort),
+    FocusSearch,
+    ClearSearch,
     SelectProcessRow(usize),
+    InspectRow { row: usize, pid: u32 },
+    ManualAction(u32, ManualActionKind),
     CloseInspector,
     ToggleShowMore,
+    TogglePortsListen,
+    RefreshPorts,
     WelcomeNext,
     WelcomeBack,
     WelcomeSkip,

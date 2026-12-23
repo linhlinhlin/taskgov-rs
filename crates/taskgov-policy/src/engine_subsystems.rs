@@ -87,6 +87,14 @@ pub(crate) fn build_restore_action(
 }
 
 impl GovernorEngine {
+    /// Returns `true` iff the engine currently holds an enforced OS mutation (or pending restore)
+    /// for `id`, preventing manual operator actions from clobbering the engine's canonical snapshot.
+    pub(crate) fn has_enforced_state_for(&self, id: taskgov_core::ProcessIdentity) -> bool {
+        self.tracked.get(&id).is_some_and(|e| {
+            e.fsm.is_enforced_on_os() || e.static_rule_enforced_on_os || e.static_pending_restore
+        })
+    }
+
     /// Evaluates a matched declarative static rule for one process (after ProBalance FSM
     /// confirmed no real OS restoration occurred on this tick).
     #[allow(clippy::too_many_arguments)]

@@ -4,7 +4,7 @@
 //! Uses natural, idiomatic Vietnamese alongside crisp sentence-case English and verifies full
 //! dictionary completeness in unit tests.
 
-use taskgov_policy::{DecisionOutcome, GovernorAction};
+use taskgov_policy::{DecisionOutcome, GovernorAction, ManualActionKind, ManualActionResult};
 
 use super::theme::GuiView;
 use crate::format::fmt_mib;
@@ -53,6 +53,7 @@ pub struct UiStrings {
     pub nav_processes: &'static str,
     pub nav_performance: &'static str,
     pub nav_activity: &'static str,
+    pub nav_ports: &'static str,
     pub nav_diagnostics: &'static str,
     pub conn_service: &'static str,
     pub conn_disconnected: &'static str,
@@ -85,6 +86,28 @@ pub struct UiStrings {
     pub col_status: &'static str,
     pub badge_high_load: &'static str,
     pub badge_active: &'static str,
+    pub badge_restrained: &'static str,
+    pub search_placeholder: &'static str,
+    pub search_no_match: &'static str,
+    pub act_restrain: &'static str,
+    pub act_restore: &'static str,
+    pub act_trim: &'static str,
+    pub inspector_cpu_trend: &'static str,
+    pub inspector_handles_title: &'static str,
+    pub inspector_handles_loading: &'static str,
+    pub inspector_handles_unavailable: &'static str,
+    pub ports_listen_only: &'static str,
+    pub ports_all: &'static str,
+    pub ports_refresh: &'static str,
+    pub ports_col_proto: &'static str,
+    pub ports_col_local: &'static str,
+    pub ports_col_remote: &'static str,
+    pub ports_col_state: &'static str,
+    pub ports_empty: &'static str,
+    pub activity_click_hint: &'static str,
+    pub toast_action_protected: &'static str,
+    pub toast_action_access_denied: &'static str,
+    pub toast_action_not_found: &'static str,
     pub show_all_prefix: &'static str,
     pub protected_process: &'static str,
     pub close: &'static str,
@@ -137,6 +160,7 @@ const VI: UiStrings = UiStrings {
     nav_processes: "Tiến trình",
     nav_performance: "Hiệu năng",
     nav_activity: "Hoạt động",
+    nav_ports: "Cổng mạng",
     nav_diagnostics: "Chẩn đoán",
     conn_service: "Dịch vụ nền đang chạy",
     conn_disconnected: "Mất kết nối dịch vụ",
@@ -169,6 +193,29 @@ const VI: UiStrings = UiStrings {
     col_status: "Trạng thái",
     badge_high_load: "Tải cao",
     badge_active: "Đang dùng",
+    badge_restrained: "Đang kìm hãm",
+    search_placeholder: "Lọc tên tiến trình hoặc PID... (nhấn /)",
+    search_no_match: "Không tìm thấy tiến trình khớp bộ lọc",
+    act_restrain: "Hạ ưu tiên",
+    act_restore: "Khôi phục",
+    act_trim: "Thu gọn RAM",
+    inspector_cpu_trend: "Xu hướng CPU trực tiếp",
+    inspector_handles_title: "Handle nhân hàng đầu",
+    inspector_handles_loading: "Đang đọc handle nhân...",
+    inspector_handles_unavailable: "Không có quyền đọc chi tiết handle cho tiến trình này",
+    ports_listen_only: "Chỉ cổng lắng nghe",
+    ports_all: "Tất cả cổng",
+    ports_refresh: "Làm mới",
+    ports_col_proto: "Giao thức",
+    ports_col_local: "Địa chỉ nội bộ",
+    ports_col_remote: "Địa chỉ đích",
+    ports_col_state: "Trạng thái",
+    ports_empty: "Không có cổng mạng nào khớp bộ lọc",
+    activity_click_hint: "Nhấp vào sự kiện để mở kiểm tra trực tiếp tiến trình đó",
+    toast_action_protected: "Đã từ chối an toàn: tiến trình hệ thống/Realtime được bảo vệ",
+    toast_action_access_denied:
+        "Từ chối truy cập — tiến trình yêu cầu quyền Quản trị hoặc được Windows bảo vệ",
+    toast_action_not_found: "Tiến trình đã thoát khỏi danh sách trực tiếp",
     show_all_prefix: "Xem tất cả",
     protected_process: "Tiến trình hệ thống hoặc được bảo vệ",
     close: "Đóng",
@@ -221,6 +268,7 @@ const EN: UiStrings = UiStrings {
     nav_processes: "Processes",
     nav_performance: "Performance",
     nav_activity: "Activity",
+    nav_ports: "Ports",
     nav_diagnostics: "Diagnostics",
     conn_service: "Background service",
     conn_disconnected: "Service disconnected",
@@ -253,6 +301,28 @@ const EN: UiStrings = UiStrings {
     col_status: "Status",
     badge_high_load: "High load",
     badge_active: "Active",
+    badge_restrained: "Restrained",
+    search_placeholder: "Filter by process name or PID... (press /)",
+    search_no_match: "No processes match the current filter",
+    act_restrain: "Lower priority",
+    act_restore: "Restore",
+    act_trim: "Trim memory",
+    inspector_cpu_trend: "Live CPU trend",
+    inspector_handles_title: "Top kernel handles",
+    inspector_handles_loading: "Querying kernel handles...",
+    inspector_handles_unavailable: "Kernel handle breakdown unavailable for this process",
+    ports_listen_only: "Listening only",
+    ports_all: "All endpoints",
+    ports_refresh: "Refresh",
+    ports_col_proto: "Proto",
+    ports_col_local: "Local endpoint",
+    ports_col_remote: "Remote endpoint",
+    ports_col_state: "State",
+    ports_empty: "No matching network endpoints",
+    activity_click_hint: "Click any event row to inspect its live process",
+    toast_action_protected: "Safely refused: kernel, self, or Realtime process is protected",
+    toast_action_access_denied: "Access denied — process is elevated or protected by Windows",
+    toast_action_not_found: "Process is no longer present in the live snapshot",
     show_all_prefix: "Show all",
     protected_process: "Protected or kernel process",
     close: "Close",
@@ -314,6 +384,7 @@ pub const fn view_label(view: GuiView, locale: Locale) -> &'static str {
         GuiView::Processes => s.nav_processes,
         GuiView::Performance => s.nav_performance,
         GuiView::Activity => s.nav_activity,
+        GuiView::Ports => s.nav_ports,
         GuiView::Diagnostics => s.nav_diagnostics,
     }
 }
@@ -433,6 +504,60 @@ pub fn plain_action(action: &GovernorAction, locale: Locale) -> String {
     }
 }
 
+pub fn format_manual_action_toast(res: &ManualActionResult, locale: Locale) -> String {
+    let t = strings(locale);
+    if !res.ok {
+        return match res.code.as_str() {
+            "protected_system" | "protected_self" | "protected_realtime" => {
+                t.toast_action_protected.to_string()
+            }
+            "access_denied" => t.toast_action_access_denied.to_string(),
+            "not_found" => t.toast_action_not_found.to_string(),
+            _ => res.detail.clone(),
+        };
+    }
+    match (locale, res.action) {
+        (Locale::Vi, ManualActionKind::Restrain) => format!(
+            "Đã hạ ưu tiên & bật EcoQoS cho {} (PID {})",
+            res.process_name, res.pid
+        ),
+        (Locale::En, ManualActionKind::Restrain) => format!(
+            "Lowered priority + EcoQoS on {} (PID {})",
+            res.process_name, res.pid
+        ),
+        (Locale::Vi, ManualActionKind::Restore) => format!(
+            "Đã khôi phục ưu tiên ban đầu cho {} (PID {})",
+            res.process_name, res.pid
+        ),
+        (Locale::En, ManualActionKind::Restore) => format!(
+            "Restored original priority on {} (PID {})",
+            res.process_name, res.pid
+        ),
+        (Locale::Vi, ManualActionKind::Trim) => {
+            let reclaimed = match (res.rss_before_bytes, res.rss_after_bytes) {
+                (Some(b), Some(a)) => fmt_mib(b.saturating_sub(a)),
+                _ => "0 B".into(),
+            };
+            let after = res.rss_after_bytes.map(fmt_mib).unwrap_or_default();
+            format!(
+                "Đã thu gọn {} (PID {}): giải phóng {} -> {}",
+                res.process_name, res.pid, reclaimed, after
+            )
+        }
+        (Locale::En, ManualActionKind::Trim) => {
+            let reclaimed = match (res.rss_before_bytes, res.rss_after_bytes) {
+                (Some(b), Some(a)) => fmt_mib(b.saturating_sub(a)),
+                _ => "0 B".into(),
+            };
+            let after = res.rss_after_bytes.map(fmt_mib).unwrap_or_default();
+            format!(
+                "Trimmed {} (PID {}): reclaimed {} -> {}",
+                res.process_name, res.pid, reclaimed, after
+            )
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -445,7 +570,13 @@ mod tests {
                 s.nav_processes,
                 s.nav_performance,
                 s.nav_activity,
+                s.nav_ports,
                 s.nav_diagnostics,
+                s.act_restrain,
+                s.act_restore,
+                s.act_trim,
+                s.search_placeholder,
+                s.ports_listen_only,
                 s.conn_service,
                 s.conn_disconnected,
                 s.conn_standalone,

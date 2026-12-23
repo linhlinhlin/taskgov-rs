@@ -30,7 +30,7 @@ use windows_sys::Win32::UI::HiDpi::{
     GetDpiForWindow, SetProcessDpiAwarenessContext, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
+    GetKeyState, TrackMouseEvent, TME_LEAVE, TRACKMOUSEEVENT,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect,
@@ -43,6 +43,8 @@ use windows_sys::Win32::UI::WindowsAndMessaging::{
     WS_VISIBLE,
 };
 
+/// Win32 `WM_CHAR` (`0x0102`) for Unicode text input into live search controls.
+const WM_CHAR: u32 = 0x0102;
 /// Win32 `WM_MOUSELEAVE` (`0x02A3`, defined in `winuser.h` alongside `TrackMouseEvent`).
 const WM_MOUSELEAVE: u32 = 0x02A3;
 
@@ -82,6 +84,8 @@ pub enum FontTier {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GuiEvent {
     KeyChar(char),
+    TextChar(char),
+    Backspace,
     Escape,
     Up,
     Down,
@@ -163,6 +167,8 @@ pub enum DrawOp {
         size: i32,
         is_dark: bool,
         armed: bool,
+        load_norm: f32,
+        paused: bool,
     },
     Text {
         x: i32,
@@ -336,21 +342,38 @@ unsafe extern "system" fn native_gui_wndproc(
             }
             0
         }
+        WM_CHAR => {
+            if !state_ptr.is_null() {
+                let code = (wparam & 0xFFFF) as u32;
+                let mut evs = (*state_ptr).events.borrow_mut();
+                if code == 0x08 {
+                    evs.push(GuiEvent::Backspace);
+                } else if code >= 0x20 && code != 0x7F {
+                    if let Some(ch) = char::from_u32(code) {
+                        evs.push(GuiEvent::TextChar(ch));
+                    }
+                }
+            }
+            0
+        }
         WM_KEYDOWN => {
             if !state_ptr.is_null() {
+                const VK_CONTROL: i32 = 0x11;
+                const VK_MENU: i32 = 0x12;
+                let ctrl_or_alt = (GetKeyState(VK_CONTROL) < 0) || (GetKeyState(VK_MENU) < 0);
                 let mut evs = (*state_ptr).events.borrow_mut();
                 let vk = (wparam & 0xFFFF) as u32;
                 match vk {
-                    0x0D => evs.push(GuiEvent::KeyChar('\n')),
+                    0x0D if !ctrl_or_alt => evs.push(GuiEvent::KeyChar('\n')),
                     0x1B => evs.push(GuiEvent::Escape),
-                    0x20 => evs.push(GuiEvent::KeyChar(' ')),
+                    0x20 if !ctrl_or_alt => evs.push(GuiEvent::KeyChar(' ')),
                     0x26 => evs.push(GuiEvent::Up),
                     0x28 => evs.push(GuiEvent::Down),
-                    0x41..=0x5A => {
+                    0x41..=0x5A if !ctrl_or_alt => {
                         let ch = (vk as u8 as char).to_ascii_lowercase();
                         evs.push(GuiEvent::KeyChar(ch));
                     }
-                    0x30..=0x39 => {
+                    0x30..=0x39 if !ctrl_or_alt => {
                         evs.push(GuiEvent::KeyChar(vk as u8 as char));
                     }
                     _ => {}
@@ -796,6 +819,8 @@ mod tests {
                 size: 32,
                 is_dark: true,
                 armed: true,
+                load_norm: 0.42,
+                paused: false,
             },
             DrawOp::CircleAa {
                 cx: 60.0,

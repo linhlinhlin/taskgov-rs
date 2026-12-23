@@ -9,7 +9,9 @@ use core::mem::size_of;
 use core::ptr;
 
 use windows_sys::Win32::Foundation::{GetLastError, FILETIME};
-use windows_sys::Win32::System::ProcessStatus::K32EmptyWorkingSet;
+use windows_sys::Win32::System::ProcessStatus::{
+    GetProcessMemoryInfo, K32EmptyWorkingSet, PROCESS_MEMORY_COUNTERS,
+};
 use windows_sys::Win32::System::Threading::{
     GetCurrentProcess, GetCurrentThread, GetPriorityClass, GetProcessAffinityMask,
     GetProcessDefaultCpuSets, GetProcessTimes, ProcessPowerThrottling, SetPriorityClass,
@@ -626,6 +628,26 @@ impl VerifiedProcessHandle {
         Ok(saved)
     }
 
+    /// Reads live working-set RAM (in bytes) directly on this verified process handle.
+    pub fn working_set_bytes(&self) -> SysResult<u64> {
+        let mut pmc: PROCESS_MEMORY_COUNTERS = unsafe { core::mem::zeroed() };
+        pmc.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
+        let ok = unsafe {
+            GetProcessMemoryInfo(
+                self.raw,
+                &mut pmc,
+                size_of::<PROCESS_MEMORY_COUNTERS>() as u32,
+            )
+        };
+        if ok == 0 {
+            return Err(SysError::Win32 {
+                api: "GetProcessMemoryInfo",
+                code: unsafe { GetLastError() },
+            });
+        }
+        Ok(pmc.WorkingSetSize as u64)
+    }
+
     /// Trims working-set RAM on this verified process handle via `K32EmptyWorkingSet`.
     pub fn trim_working_set(&self) -> SysResult<()> {
         let ok = unsafe { K32EmptyWorkingSet(self.raw) };
@@ -706,11 +728,94 @@ pub fn restore_verified_controls(
     Ok(())
 }
 
+/// Opens `(pid, expected_creation_time_100ns)` with Zero-TOCTOU verification, refuses live
+/// `PriorityClass::Realtime` processes directly on the verified kernel handle (closing stale-snapshot
+/// TOCTOU), and otherwise applies `patch` transactionally with automatic rollback.
+/// Returns `Ok(None)` iff the process's live kernel priority is `Realtime`.
+pub fn apply_verified_controls_non_realtime(
+    pid: u32,
+    expected_creation_time_100ns: i64,
+    patch: &ProcessControlPatch<'_>,
+) -> SysResult<Option<SavedProcessState>> {
+    let handle = VerifiedProcessHandle::open_verified(
+        pid,
+        expected_creation_time_100ns,
+        PROCESS_SET_INFORMATION,
+    )?;
+    if read_priority_raw(handle.raw)? == PriorityClass::Realtime {
+        return Ok(None);
+    }
+    handle.apply_transactional(patch).map(Some)
+}
+
+/// Faithfully restores ONLY the exact OS resources indicated by `mask` on a verified process
+/// identity, preserving any external administrator promotion to `Realtime` (`B02`).
+pub fn restore_verified_controls_preserving_realtime(
+    pid: u32,
+    expected_creation_time_100ns: i64,
+    saved: &SavedProcessState,
+    mut mask: ResourceRestoreMask,
+) -> SysResult<()> {
+    let handle = VerifiedProcessHandle::open_verified(
+        pid,
+        expected_creation_time_100ns,
+        PROCESS_SET_INFORMATION,
+    )?;
+    if mask.priority
+        && saved.priority != PriorityClass::Realtime
+        && read_priority_raw(handle.raw).ok() == Some(PriorityClass::Realtime)
+    {
+        mask.priority = false;
+    }
+    if mask.priority {
+        set_priority_raw(handle.raw, saved.priority)?;
+    }
+    if mask.cores {
+        set_cpu_sets_raw(handle.raw, &saved.default_cpu_sets)?;
+    }
+    if let Some(aff) = saved.affinity_mask {
+        set_affinity_raw(handle.raw, aff)?;
+    }
+    if mask.power_throttling {
+        if let Some(orig_pt) = saved.power_throttling {
+            write_power_throttling_raw(handle.raw, orig_pt)?;
+        } else {
+            set_eco_qos_raw(handle.raw, EcoQosState::Default)?;
+        }
+    }
+    if mask.memory_priority {
+        if let Some(orig_mp) = saved.memory_priority {
+            set_memory_priority_raw(handle.raw, orig_mp)?;
+        }
+    }
+    if mask.io_priority {
+        if let Some(orig_io) = saved.io_priority {
+            set_io_priority_raw(handle.raw, orig_io)?;
+        }
+    }
+    let _ = &handle.owned;
+    Ok(())
+}
+
 /// Trims working-set RAM only after proving `(pid, expected_creation_time_100ns)` identity.
 pub fn trim_verified_working_set(pid: u32, expected_creation_time_100ns: i64) -> SysResult<()> {
     let handle =
         VerifiedProcessHandle::open_verified(pid, expected_creation_time_100ns, PROCESS_SET_QUOTA)?;
     handle.trim_working_set()
+}
+
+/// Trims working-set RAM on a single Zero-TOCTOU verified handle and returns
+/// `(rss_before_bytes, rss_after_bytes)` measured directly on that same handle.
+pub fn trim_verified_working_set_measured(
+    pid: u32,
+    expected_creation_time_100ns: i64,
+) -> SysResult<(u64, u64)> {
+    let handle =
+        VerifiedProcessHandle::open_verified(pid, expected_creation_time_100ns, PROCESS_SET_QUOTA)?;
+    let before = handle.working_set_bytes()?;
+    handle.trim_working_set()?;
+    let after = handle.working_set_bytes().unwrap_or(before);
+    Ok((before, after))
 }
 
 #[cfg(test)]
@@ -729,6 +834,12 @@ mod tests {
             .expect("self qos test lock");
         let my_pid = std::process::id();
         let real_ct = query_process_creation_time(my_pid).expect("creation time");
+        let self_handle = super::VerifiedProcessHandle::open_verified(my_pid, real_ct, 0)
+            .expect("open verified self handle");
+        assert!(
+            self_handle.working_set_bytes().expect("self working set") > 0,
+            "verified handle must report non-zero working set"
+        );
         let bogus_patch = ProcessControlPatch {
             priority: Some(PriorityClass::BelowNormal),
             ..Default::default()

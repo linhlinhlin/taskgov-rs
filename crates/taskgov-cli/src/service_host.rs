@@ -13,7 +13,9 @@ use serde_json::{json, Value};
 use taskgov_core::{
     CpuTopologySnapshot, SampleOptions, SystemCollector, SystemSnapshot, SystemTelemetrySample,
 };
-use taskgov_policy::{GovernorConfig, GovernorDecision, GovernorRuntime};
+use taskgov_policy::{
+    GovernorConfig, GovernorDecision, GovernorRuntime, ManualActionKind, ManualActionResult,
+};
 use taskgov_sys::{
     foreground_relay_pipe_for, install_ctrl_c_flag, install_service, pipe_request,
     query_process_creation_time, query_service_status, run_service_dispatcher,
@@ -32,9 +34,17 @@ const SERVICE_DECISION_CAP: usize = 256;
 pub(crate) struct DaemonSharedState {
     pub(crate) started_at: Instant,
     pub(crate) tick_count: u64,
+    pub(crate) state_rev: u64,
     pub(crate) dry_run: bool,
     pub(crate) pending_dry_run_change: Option<bool>,
     pub(crate) pending_restore_all: bool,
+    pub(crate) next_manual_req_id: u64,
+    pub(crate) pending_manual_action: Option<(
+        u64,
+        u32,
+        ManualActionKind,
+        std::sync::mpsc::SyncSender<ManualActionResult>,
+    )>,
     /// Timestamp of the last thin-client (`tui_state`) poll so diagnostic NIC counters can be
     /// collected only when a UI is attached AND CPU is below saturation (shedding NSI stalls).
     pub(crate) last_ui_poll_at: Option<Instant>,
@@ -42,15 +52,17 @@ pub(crate) struct DaemonSharedState {
     pub(crate) relayed_foreground: Option<(u32, Option<i64>, Instant)>,
     pub(crate) active_restraints: usize,
     pub(crate) enforced_restraints: usize,
+    pub(crate) manual_restrained_pids: Vec<u32>,
     pub(crate) topology: CpuTopologySnapshot,
     pub(crate) config: GovernorConfig,
     pub(crate) latest_snapshot: Option<SystemSnapshot>,
     pub(crate) history: Vec<SystemTelemetrySample>,
     pub(crate) recent_decisions: Vec<GovernorDecision>,
     pub(crate) decision_capacity: usize,
-    /// Cached serialized `"tui_state"` JSON frame keyed by `(tick_count, dry_run)` so overlapping
-    /// thin-client polls (`wtm gui`, `wtm tui`, `wtm web`) incur zero cloning and zero re-encoding.
-    pub(crate) cached_tui_frame: Option<(u64, bool, Vec<u8>)>,
+    /// Cached serialized `"tui_state"` JSON frame keyed by `(state_rev, tick_count, dry_run)` so
+    /// overlapping thin-client polls (`wtm gui`, `wtm tui`, `wtm web`) incur zero re-encoding while
+    /// manual actions and `restore_all` invalidate deterministically with zero stale-cache races.
+    pub(crate) cached_tui_frame: Option<(u64, u64, bool, Vec<u8>)>,
 }
 
 /// Dispatches `wtm service <run|status|query|relay|install|uninstall>`.
@@ -229,13 +241,17 @@ pub fn run_daemon_loop(
     let shared = Arc::new(Mutex::new(DaemonSharedState {
         started_at: Instant::now(),
         tick_count: 0,
+        state_rev: 0,
         dry_run: initial_dry,
         pending_dry_run_change: None,
         pending_restore_all: false,
+        next_manual_req_id: 0,
+        pending_manual_action: None,
         last_ui_poll_at: None,
         relayed_foreground: None,
         active_restraints: 0,
         enforced_restraints: 0,
+        manual_restrained_pids: Vec::new(),
         topology: topo.clone(),
         config: cfg.clone(),
         latest_snapshot: None,
@@ -281,6 +297,16 @@ pub fn run_daemon_loop(
             }
         }
 
+        struct ClearPendingManualGuard(Arc<Mutex<DaemonSharedState>>);
+        impl Drop for ClearPendingManualGuard {
+            fn drop(&mut self) {
+                if let Ok(mut guard) = self.0.lock() {
+                    guard.pending_manual_action = None;
+                }
+            }
+        }
+        let _clear_pending_guard = ClearPendingManualGuard(Arc::clone(&gov_shared));
+
         let _ = set_current_thread_above_normal();
         let mut collector = match SystemCollector::new(300) {
             Ok(c) => c,
@@ -301,6 +327,7 @@ pub fn run_daemon_loop(
         if let Ok(mut guard) = gov_shared.lock() {
             guard.latest_snapshot = Some(warmup);
             guard.history = initial_history;
+            guard.state_rev = guard.state_rev.wrapping_add(1);
             guard.cached_tui_frame = None;
         }
         // Construct RAII-guarded GovernorRuntime BEFORE signaling readiness (`M14`, `B7`).
@@ -346,16 +373,23 @@ pub fn run_daemon_loop(
             let mut relayed_fg = None;
             let mut ui_attached = false;
             let mut do_restore_all = false;
+            let mut manual_req = None;
+            let mut snap_for_manual = None;
             if let Ok(mut guard) = gov_shared.lock() {
                 if let Some(next_dry) = guard.pending_dry_run_change.take() {
                     runtime.set_dry_run(next_dry);
                     guard.dry_run = next_dry;
                     guard.config.dry_run = next_dry;
+                    guard.state_rev = guard.state_rev.wrapping_add(1);
                     guard.cached_tui_frame = None;
                 }
                 if guard.pending_restore_all {
                     guard.pending_restore_all = false;
                     do_restore_all = true;
+                }
+                if let Some(req) = guard.pending_manual_action.take() {
+                    manual_req = Some(req);
+                    snap_for_manual = guard.latest_snapshot.clone();
                 }
                 if let Some(ts) = guard.last_ui_poll_at {
                     ui_attached = ts.elapsed() <= Duration::from_secs(5);
@@ -383,6 +417,39 @@ pub fn run_daemon_loop(
 
             if do_restore_all {
                 let _ = runtime.restore_all(unix_now_ms());
+                let mut recent: Vec<GovernorDecision> =
+                    runtime.decision_log().iter().cloned().collect();
+                recent.reverse();
+                recent.truncate(64);
+                if let Ok(mut guard) = gov_shared.lock() {
+                    guard.active_restraints = runtime.active_restraint_count();
+                    guard.enforced_restraints = runtime.enforced_restraint_count();
+                    guard.manual_restrained_pids = runtime.manual_restrained_pids();
+                    guard.recent_decisions = recent;
+                    guard.state_rev = guard.state_rev.wrapping_add(1);
+                    guard.cached_tui_frame = None;
+                }
+            }
+            if let Some((_req_id, pid, kind, reply_tx)) = manual_req {
+                let result = runtime.execute_manual_action(
+                    pid,
+                    kind,
+                    snap_for_manual.as_ref(),
+                    unix_now_ms(),
+                );
+                let mut recent: Vec<GovernorDecision> =
+                    runtime.decision_log().iter().cloned().collect();
+                recent.reverse();
+                recent.truncate(64);
+                if let Ok(mut guard) = gov_shared.lock() {
+                    guard.active_restraints = runtime.active_restraint_count();
+                    guard.enforced_restraints = runtime.enforced_restraint_count();
+                    guard.manual_restrained_pids = runtime.manual_restrained_pids();
+                    guard.recent_decisions = recent;
+                    guard.state_rev = guard.state_rev.wrapping_add(1);
+                    guard.cached_tui_frame = None;
+                }
+                let _ = reply_tx.send(result);
             }
 
             let mut tick_opts = SampleOptions::governor_with_restraints(
@@ -404,10 +471,12 @@ pub fn run_daemon_loop(
                 let hist = tail_history(collector.history(), SERVICE_HISTORY_CAP);
                 if let Ok(mut guard) = gov_shared.lock() {
                     guard.tick_count = guard.tick_count.saturating_add(1);
+                    guard.state_rev = guard.state_rev.wrapping_add(1);
                     guard.dry_run = summary.dry_run;
                     guard.config.dry_run = summary.dry_run;
                     guard.active_restraints = summary.active_restraints;
                     guard.enforced_restraints = summary.enforced_restraints;
+                    guard.manual_restrained_pids = runtime.manual_restrained_pids();
                     guard.latest_snapshot = Some(snap);
                     guard.history = hist;
                     guard.recent_decisions = recent;

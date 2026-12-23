@@ -1,0 +1,290 @@
+//! Event-driven Win32 window loop and headless/screenshot driver for `wtm gui`
+//! (`#![forbid(unsafe_code)]`).
+
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use taskgov_sys::{current_gdi_object_count, install_ctrl_c_flag, GuiEvent, NativeWindow};
+
+use super::state::mark_onboarding_complete;
+use super::theme::{GuiOverlay, GuiView, WelcomeStage};
+use super::{GuiApp, GuiOptions};
+
+/// Runs the lightweight native Win32 desktop console (`wtm gui`).
+pub fn run_gui(opts: GuiOptions) -> Result<(), Box<dyn std::error::Error>> {
+    let mut app = GuiApp::new(&opts)?;
+    let visible = opts.headless_ticks == 0 && opts.screenshot.is_none();
+    let mut win = NativeWindow::create("TaskGov", 1240, 790, false)?;
+    let pal0 = app.palette();
+    win.set_theme_chrome(pal0.is_dark, pal0.bg_canvas);
+    app.theme_dirty = false;
+    let tick_rate = Duration::from_millis(opts.interval_ms.max(100));
+
+    if visible {
+        win.show();
+    }
+    let _ = win.poll_events();
+    let (w0, h0) = win.client_size();
+    let (ops0, mut hits) = app.build_frame(w0, h0);
+    win.render_ops(&ops0)?;
+
+    if opts.headless_ticks > 0 || opts.screenshot.is_some() {
+        let ticks = opts
+            .headless_ticks
+            .max(if opts.screenshot.is_some() { 3 } else { 0 });
+        let gdi_start = current_gdi_object_count();
+        for _ in 0..ticks {
+            std::thread::sleep(tick_rate);
+            let _ = win.poll_events();
+            let _ = app.refresh();
+            app.motion.step(2.0);
+            let (w, h) = win.client_size();
+            let (ops, _) = app.build_frame(w, h);
+            win.render_ops(&ops)?;
+        }
+        if let Some(path) = &opts.screenshot {
+            let (w, h) = win.client_size();
+            let (ops, _) = app.build_frame(w, h);
+            win.render_ops_to_bmp(&ops, path)?;
+        }
+        let gdi_end = current_gdi_object_count();
+        println!(
+            "GUI_HEADLESS_OK mode={} theme={} lang={} ticks={} procs={} ui_rss_mib={:.2} ui_handles={} gdi_start={} gdi_end={}",
+            if app.is_service_client() {
+                "service_ipc"
+            } else {
+                "standalone"
+            },
+            app.prefs.theme.as_str(),
+            app.prefs.locale.code(),
+            ticks,
+            app.snapshot.processes.len(),
+            app.ui_rss_bytes as f64 / (1024.0 * 1024.0),
+            app.ui_handles,
+            gdi_start,
+            gdi_end
+        );
+        return Ok(());
+    }
+
+    let ctrl_c = install_ctrl_c_flag();
+    let mut last_tick = Instant::now();
+    let mut last_frame = Instant::now();
+    loop {
+        if ctrl_c.load(Ordering::Acquire) {
+            return Ok(());
+        }
+        let mut should_redraw = false;
+        for ev in win.poll_events() {
+            match ev {
+                GuiEvent::CloseRequested => return Ok(()),
+                GuiEvent::TextChar(ch) => {
+                    if app.search_focused && !app.overlay.is_welcome() {
+                        if app.search_query.chars().count() < 48 {
+                            app.search_query.push(ch);
+                            app.proc_scroll = 0;
+                            should_redraw = true;
+                        }
+                    } else if ch == '/'
+                        && !app.overlay.is_welcome()
+                        && app.active_view == GuiView::Processes
+                    {
+                        app.search_focused = true;
+                        should_redraw = true;
+                    }
+                }
+                GuiEvent::Backspace if app.search_focused => {
+                    if app.search_query.pop().is_some() {
+                        app.proc_scroll = 0;
+                        should_redraw = true;
+                    }
+                }
+                GuiEvent::Backspace => {}
+                GuiEvent::Escape => {
+                    if app.search_focused || !app.search_query.is_empty() {
+                        app.search_query.clear();
+                        app.search_focused = false;
+                        app.proc_scroll = 0;
+                        should_redraw = true;
+                    } else {
+                        match app.overlay {
+                            GuiOverlay::Welcome(_) => {
+                                mark_onboarding_complete();
+                                app.overlay = GuiOverlay::None;
+                                should_redraw = true;
+                            }
+                            GuiOverlay::Inspector(_) => {
+                                app.overlay = GuiOverlay::None;
+                                should_redraw = true;
+                            }
+                            GuiOverlay::None => return Ok(()),
+                        }
+                    }
+                }
+                GuiEvent::KeyChar('\n') => {
+                    if app.search_focused {
+                        app.search_focused = false;
+                        should_redraw = true;
+                    } else {
+                        match app.overlay {
+                            GuiOverlay::Welcome(WelcomeStage::Intro) => {
+                                app.overlay = GuiOverlay::Welcome(WelcomeStage::Setup);
+                                app.motion.welcome_slide.set_target(1.0);
+                                should_redraw = true;
+                            }
+                            GuiOverlay::Welcome(WelcomeStage::Setup) => {
+                                mark_onboarding_complete();
+                                app.overlay = GuiOverlay::None;
+                                should_redraw = true;
+                            }
+                            GuiOverlay::None if app.active_view == GuiView::Processes => {
+                                if let Some(pid) = app
+                                    .sorted_processes()
+                                    .get(app.proc_scroll)
+                                    .map(|p| p.identity.pid)
+                                {
+                                    app.open_inspector_for_pid(pid);
+                                    should_redraw = true;
+                                }
+                            }
+                            GuiOverlay::Inspector(_) => {
+                                app.overlay = GuiOverlay::None;
+                                should_redraw = true;
+                            }
+                            _ => {}
+                        }
+                    }
+                }
+                GuiEvent::KeyChar(_) if app.search_focused => {}
+                GuiEvent::KeyChar('q') => return Ok(()),
+                GuiEvent::KeyChar('t') => {
+                    app.toggle_theme();
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('l') => {
+                    app.toggle_locale();
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('1') if !app.overlay.is_welcome() => {
+                    app.select_view(GuiView::Processes);
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('2') if !app.overlay.is_welcome() => {
+                    app.select_view(GuiView::Performance);
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('3') if !app.overlay.is_welcome() => {
+                    app.select_view(GuiView::Activity);
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('4') if !app.overlay.is_welcome() => {
+                    app.select_view(GuiView::Ports);
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('5') if !app.overlay.is_welcome() => {
+                    app.select_view(GuiView::Diagnostics);
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('e') if !app.overlay.is_welcome() => {
+                    app.toggle_mode();
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar('x') if !app.overlay.is_welcome() => {
+                    app.restore_all();
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar(' ') if !app.overlay.is_welcome() => {
+                    app.paused = !app.paused;
+                    should_redraw = true;
+                }
+                GuiEvent::Up if !app.overlay.is_welcome() => {
+                    app.scroll_active_list(-1);
+                    should_redraw = true;
+                }
+                GuiEvent::Down if !app.overlay.is_welcome() => {
+                    app.scroll_active_list(1);
+                    should_redraw = true;
+                }
+                GuiEvent::Wheel { delta } if delta != 0 && !app.overlay.is_welcome() => {
+                    app.scroll_active_list(if delta > 0 { -2 } else { 2 });
+                    should_redraw = true;
+                }
+                GuiEvent::Up | GuiEvent::Down | GuiEvent::Wheel { .. } => {}
+                GuiEvent::Hover { x, y } => {
+                    if app.handle_hover(x, y, &hits) {
+                        should_redraw = true;
+                    }
+                    win.set_hand_cursor(app.hovered_target.is_some());
+                }
+                GuiEvent::HoverLeave => {
+                    if app.cursor_pos.take().is_some() || app.hovered_target.take().is_some() {
+                        app.motion.hover_blend.snap(0.0);
+                        should_redraw = true;
+                    }
+                    win.set_hand_cursor(false);
+                }
+                GuiEvent::Click { x, y } => {
+                    if app.handle_click(x, y, &hits) {
+                        should_redraw = true;
+                    }
+                }
+                GuiEvent::KeyChar('r') | GuiEvent::Repaint => {
+                    if ev == GuiEvent::KeyChar('r') {
+                        let _ = app.refresh();
+                    }
+                    should_redraw = true;
+                }
+                GuiEvent::KeyChar(_) => {}
+            }
+        }
+
+        if let Some(exp) = app.toast_expires_at {
+            if Instant::now() >= exp {
+                app.toast.clear();
+                app.toast_expires_at = None;
+                should_redraw = true;
+            }
+        }
+
+        if app.theme_dirty {
+            let pal = app.palette();
+            win.set_theme_chrome(pal.is_dark, pal.bg_canvas);
+            app.theme_dirty = false;
+            should_redraw = true;
+        }
+
+        if !app.paused && last_tick.elapsed() >= tick_rate {
+            if app.refresh() {
+                should_redraw = true;
+            }
+            last_tick = Instant::now();
+        }
+
+        let dt = last_frame.elapsed().as_secs_f64().clamp(0.001, 0.1);
+        last_frame = Instant::now();
+        if app.motion.is_active() {
+            app.motion.step(dt);
+            should_redraw = true;
+        }
+
+        if should_redraw {
+            let (w, h) = win.client_size();
+            let (ops, next_hits) = app.build_frame(w, h);
+            hits = next_hits;
+            if let Some((mx, my)) = app.cursor_pos {
+                let live_hover = hits
+                    .iter()
+                    .rev()
+                    .find(|r| r.contains(mx, my))
+                    .map(|r| r.target);
+                app.hovered_target = live_hover;
+                win.set_hand_cursor(live_hover.is_some());
+            }
+            win.render_ops(&ops)?;
+        }
+
+        // Event-driven sleep: 60 Hz strictly while springs are moving, quiet 33ms idle otherwise.
+        let sleep_ms = if app.motion.is_active() { 16 } else { 33 };
+        std::thread::sleep(Duration::from_millis(sleep_ms));
+    }
+}

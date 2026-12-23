@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -16,7 +16,7 @@ use taskgov_core::{
     CpuTopologySnapshot, HandleEntry, HandleSummary, HandleTypeCount, PortEntry, ProcessSnapshot,
     SystemSnapshot, SystemTelemetrySample,
 };
-use taskgov_policy::{GovernorConfig, GovernorDecision};
+use taskgov_policy::{GovernorConfig, GovernorDecision, ManualActionKind, ManualActionResult};
 use taskgov_sys::{
     enumerate_handles, enumerate_network_ports, pipe_request, query_object_type_names,
     query_process_creation_time, MAX_IPC_FRAME_BYTES,
@@ -33,6 +33,8 @@ pub struct ServiceTuiState {
     pub dry_run: bool,
     pub active_restraints: usize,
     pub enforced_restraints: usize,
+    #[serde(default)]
+    pub manual_restrained_pids: Vec<u32>,
     pub topology: CpuTopologySnapshot,
     pub config: GovernorConfig,
     pub snapshot: SystemSnapshot,
@@ -263,6 +265,7 @@ pub(crate) fn handle_ipc_payload(
             }
             Err(_) => json!({"ok": false, "error": "daemon state poisoned"}),
         },
+        "process_action" => handle_process_action_request(&req, shared, stop, wake_signal),
         other => json!({"ok": false, "error": format!("unknown daemon command `{other}`")}),
     };
 
@@ -278,6 +281,7 @@ struct ServiceTuiStateRef<'a> {
     dry_run: bool,
     active_restraints: usize,
     enforced_restraints: usize,
+    manual_restrained_pids: &'a [u32],
     topology: &'a CpuTopologySnapshot,
     config: &'a GovernorConfig,
     snapshot: &'a SystemSnapshot,
@@ -288,11 +292,14 @@ struct ServiceTuiStateRef<'a> {
 
 fn build_bounded_tui_state_frame(shared: &Arc<Mutex<DaemonSharedState>>) -> Vec<u8> {
     let budget = MAX_IPC_FRAME_BYTES.saturating_sub(4_096);
-    let mut fallback_state = match shared.lock() {
+    let (snap_rev, mut fallback_state) = match shared.lock() {
         Ok(mut st) => {
             st.last_ui_poll_at = Some(Instant::now());
-            if let Some((cached_tick, cached_dry, ref bytes)) = st.cached_tui_frame {
-                if cached_tick == st.tick_count && cached_dry == st.dry_run {
+            if let Some((cached_rev, cached_tick, cached_dry, ref bytes)) = st.cached_tui_frame {
+                if cached_rev == st.state_rev
+                    && cached_tick == st.tick_count
+                    && cached_dry == st.dry_run
+                {
                     return bytes.clone();
                 }
             }
@@ -308,7 +315,7 @@ fn build_bounded_tui_state_frame(shared: &Arc<Mutex<DaemonSharedState>>) -> Vec<
                 "DaemonSharedState invariant: config.dry_run must mirror dry_run"
             );
             // Fast zero-clone serialization path: borrow directly under lock (typically < 0.2 ms)
-            // and cache the resulting bytes for all thin clients polling this tick.
+            // and cache the resulting bytes for all thin clients polling this state revision.
             let borrowed = ServiceTuiStateRef {
                 ok: true,
                 uptime_secs: st.started_at.elapsed().as_secs(),
@@ -316,6 +323,7 @@ fn build_bounded_tui_state_frame(shared: &Arc<Mutex<DaemonSharedState>>) -> Vec<
                 dry_run: st.dry_run,
                 active_restraints: st.active_restraints,
                 enforced_restraints: st.enforced_restraints,
+                manual_restrained_pids: &st.manual_restrained_pids,
                 topology: &st.topology,
                 config: &st.config,
                 snapshot: snap,
@@ -325,7 +333,8 @@ fn build_bounded_tui_state_frame(shared: &Arc<Mutex<DaemonSharedState>>) -> Vec<
             };
             if let Ok(bytes) = serde_json::to_vec(&borrowed) {
                 if bytes.len() <= budget {
-                    st.cached_tui_frame = Some((st.tick_count, st.dry_run, bytes.clone()));
+                    st.cached_tui_frame =
+                        Some((st.state_rev, st.tick_count, st.dry_run, bytes.clone()));
                     return bytes;
                 }
             }
@@ -334,20 +343,24 @@ fn build_bounded_tui_state_frame(shared: &Arc<Mutex<DaemonSharedState>>) -> Vec<
             // can sort & trim outside the lock without mutating daemon state.
             let mut cfg = st.config.clone();
             cfg.dry_run = st.dry_run;
-            ServiceTuiState {
-                ok: true,
-                uptime_secs: st.started_at.elapsed().as_secs(),
-                tick_count: st.tick_count,
-                dry_run: st.dry_run,
-                active_restraints: st.active_restraints,
-                enforced_restraints: st.enforced_restraints,
-                topology: st.topology.clone(),
-                config: cfg,
-                snapshot: snap.clone(),
-                history: st.history.clone(),
-                decisions: st.recent_decisions.clone(),
-                decision_capacity: st.decision_capacity,
-            }
+            (
+                st.state_rev,
+                ServiceTuiState {
+                    ok: true,
+                    uptime_secs: st.started_at.elapsed().as_secs(),
+                    tick_count: st.tick_count,
+                    dry_run: st.dry_run,
+                    active_restraints: st.active_restraints,
+                    enforced_restraints: st.enforced_restraints,
+                    manual_restrained_pids: st.manual_restrained_pids.clone(),
+                    topology: st.topology.clone(),
+                    config: cfg,
+                    snapshot: snap.clone(),
+                    history: st.history.clone(),
+                    decisions: st.recent_decisions.clone(),
+                    decision_capacity: st.decision_capacity,
+                },
+            )
         }
         Err(_) => {
             return serde_json::to_vec(&json!({"ok": false, "error": "daemon state poisoned"}))
@@ -386,10 +399,12 @@ fn build_bounded_tui_state_frame(shared: &Arc<Mutex<DaemonSharedState>>) -> Vec<
     match trimmed {
         Ok(bytes) => {
             if let Ok(mut st) = shared.lock() {
-                if st.tick_count == fallback_state.tick_count
+                if st.state_rev == snap_rev
+                    && st.tick_count == fallback_state.tick_count
                     && st.dry_run == fallback_state.dry_run
                 {
-                    st.cached_tui_frame = Some((st.tick_count, st.dry_run, bytes.clone()));
+                    st.cached_tui_frame =
+                        Some((st.state_rev, st.tick_count, st.dry_run, bytes.clone()));
                 }
             }
             bytes
@@ -507,6 +522,63 @@ fn handle_inspect_handles_query(req: &Value) -> Value {
     json!({"ok": true, "handles": summary})
 }
 
+fn handle_process_action_request(
+    req: &Value,
+    shared: &Arc<Mutex<DaemonSharedState>>,
+    stop: &Arc<AtomicBool>,
+    wake_signal: &Arc<(Mutex<u64>, Condvar)>,
+) -> Value {
+    if stop.load(Ordering::Acquire) {
+        return json!({"ok": false, "error": "daemon is shutting down"});
+    }
+    let Some(pid) = req
+        .get("pid")
+        .and_then(|v| v.as_u64())
+        .and_then(|p| u32::try_from(p).ok())
+    else {
+        return json!({"ok": false, "error": "missing valid u32 `pid`"});
+    };
+    let Some(action) = req
+        .get("action")
+        .and_then(|v| serde_json::from_value::<ManualActionKind>(v.clone()).ok())
+    else {
+        return json!({"ok": false, "error": "missing valid `action` (`restrain`|`restore`|`trim`)"});
+    };
+    let (tx, rx) = std::sync::mpsc::sync_channel::<ManualActionResult>(1);
+    let req_id = {
+        let Ok(mut st) = shared.lock() else {
+            return json!({"ok": false, "error": "daemon state poisoned"});
+        };
+        if stop.load(Ordering::Acquire) {
+            return json!({"ok": false, "error": "daemon is shutting down"});
+        }
+        if st.pending_manual_action.is_some() {
+            return json!({"ok": false, "error": "another manual process action is already running"});
+        }
+        st.next_manual_req_id = st.next_manual_req_id.wrapping_add(1);
+        let id = st.next_manual_req_id;
+        st.pending_manual_action = Some((id, pid, action, tx));
+        id
+    };
+    notify_wake(wake_signal);
+    match rx.recv_timeout(Duration::from_millis(1_800)) {
+        Ok(res) => serde_json::to_value(res)
+            .unwrap_or_else(|e| json!({"ok": false, "error": e.to_string()})),
+        Err(_) => {
+            if let Ok(mut st) = shared.lock() {
+                if st
+                    .pending_manual_action
+                    .as_ref()
+                    .is_some_and(|(id, ..)| *id == req_id)
+                {
+                    st.pending_manual_action = None;
+                }
+            }
+            json!({"ok": false, "error": "daemon timed out executing manual process action"})
+        }
+    }
+}
+
 /// Fast non-blocking check whether a TaskGov-RS Service pipe is reachable.
 pub fn probe_service_pipe(pipe_name: &str) -> bool {
     let Ok(resp) = pipe_request(pipe_name, br#"{"cmd":"ping"}"#, 250) else {
@@ -595,6 +667,27 @@ pub fn request_restore_all(pipe_name: &str) -> Result<(), String> {
     }
 }
 
+/// Requests an explicit Zero-TOCTOU manual process action (`restrain`, `restore`, `trim`) on the Service.
+pub fn request_process_action(
+    pipe_name: &str,
+    pid: u32,
+    action: ManualActionKind,
+) -> Result<ManualActionResult, String> {
+    let val = query_daemon_pipe(
+        pipe_name,
+        json!({"cmd": "process_action", "pid": pid, "action": action}),
+    )
+    .map_err(|e| e.to_string())?;
+    if let Ok(parsed) = serde_json::from_value::<ManualActionResult>(val.clone()) {
+        return Ok(parsed);
+    }
+    Err(val
+        .get("error")
+        .and_then(|v| v.as_str())
+        .unwrap_or("process_action rejected")
+        .to_string())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -609,13 +702,17 @@ mod tests {
         let shared = Arc::new(Mutex::new(DaemonSharedState {
             started_at: Instant::now(),
             tick_count: 7,
+            state_rev: 1,
             dry_run: true,
             pending_dry_run_change: None,
             pending_restore_all: false,
+            next_manual_req_id: 0,
+            pending_manual_action: None,
             last_ui_poll_at: None,
             relayed_foreground: None,
             active_restraints: 0,
             enforced_restraints: 0,
+            manual_restrained_pids: Vec::new(),
             topology: collector.cpu_topology().clone(),
             config: GovernorConfig::default_recommended(),
             latest_snapshot: Some(snap),
@@ -657,5 +754,16 @@ mod tests {
         assert_eq!(parsed4.tick_count, 8);
         assert!(!parsed4.dry_run);
         assert_ne!(f3, f4);
+
+        // Mutate `state_rev` + `manual_restrained_pids` WITHOUT changing tick_count or dry_run -> must invalidate!
+        {
+            let mut st = shared.lock().expect("lock");
+            st.manual_restrained_pids.push(4242);
+            st.state_rev = st.state_rev.wrapping_add(1);
+        }
+        let f5 = build_bounded_tui_state_frame(&shared);
+        let parsed5: ServiceTuiState = serde_json::from_slice(&f5).expect("parse rev invalidated");
+        assert_eq!(parsed5.manual_restrained_pids, vec![4242]);
+        assert_ne!(f4, f5);
     }
 }

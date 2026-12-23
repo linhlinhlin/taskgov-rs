@@ -33,6 +33,7 @@ pub enum RuleSource {
     StaticRule(String),
     MemoryGuard,
     PowerProfile(String),
+    ManualUser,
     ShutdownRestore,
 }
 

@@ -64,6 +64,7 @@ pub fn source_label(source: &RuleSource) -> String {
         RuleSource::StaticRule(name) => format!("Rule:{name}"),
         RuleSource::MemoryGuard => "SmartTrim".to_string(),
         RuleSource::PowerProfile(name) => format!("Power:{name}"),
+        RuleSource::ManualUser => "Manual".to_string(),
         RuleSource::ShutdownRestore => "Shutdown".to_string(),
     }
 }

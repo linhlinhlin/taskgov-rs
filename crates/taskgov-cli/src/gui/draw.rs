@@ -55,9 +55,12 @@ impl GuiApp {
             GuiView::Performance => {
                 self.draw_performance_view(&mut ops, content_x, content_y, content_w, content_h)
             }
-            GuiView::Activity => {
-                self.draw_activity_view(&mut ops, content_x, content_y, content_w, content_h)
-            }
+            GuiView::Activity => self.draw_activity_view(
+                &mut ops, &mut hits, content_x, content_y, content_w, content_h,
+            ),
+            GuiView::Ports => self.draw_ports_view(
+                &mut ops, &mut hits, content_x, content_y, content_w, content_h,
+            ),
             GuiView::Diagnostics => {
                 self.draw_diagnostics_view(&mut ops, content_x, content_y, content_w, content_h)
             }
@@ -85,7 +88,16 @@ impl GuiApp {
             color: pal.border_hair,
         });
 
-        draw_brand_mark(ops, &pal, 16, 15, 32, !self.is_dry_run());
+        draw_brand_mark(
+            ops,
+            &pal,
+            16,
+            15,
+            32,
+            !self.is_dry_run(),
+            self.motion.neko_load.value() as f32,
+            self.paused,
+        );
         push_text(
             ops,
             54,
@@ -187,6 +199,20 @@ impl GuiApp {
                     34,
                     18,
                     &decisions_len.to_string(),
+                    pal.ink_muted,
+                    false,
+                    true,
+                    FontTier::Small,
+                    true,
+                );
+            } else if view == GuiView::Ports && !self.ports_cache.is_empty() {
+                push_text(
+                    ops,
+                    sw - 54,
+                    ny + 8,
+                    34,
+                    18,
+                    &self.filtered_ports().len().to_string(),
                     pal.ink_muted,
                     false,
                     true,
@@ -349,8 +375,10 @@ impl GuiApp {
         let left_x = x + 28;
         let right_edge = x + w - 28;
         let is_enforcing = !self.is_dry_run();
-        let show_restore =
-            is_enforcing || self.active_restraints > 0 || self.enforced_restraints > 0;
+        let show_restore = is_enforcing
+            || self.active_restraints > 0
+            || self.enforced_restraints > 0
+            || !self.manual_restrained_pids.is_empty();
         let prim_w = if is_enforcing { 156 } else { 152 };
         let prim_x = right_edge - prim_w;
         let pause_w = 96;
@@ -390,6 +418,15 @@ impl GuiApp {
             String::new()
         };
         if !sub.is_empty() {
+            let sub_col = if !self.toast.is_empty() {
+                if self.toast_ok {
+                    pal.signal_ok
+                } else {
+                    pal.signal_red
+                }
+            } else {
+                pal.ink_muted
+            };
             push_text(
                 ops,
                 left_x,
@@ -397,8 +434,8 @@ impl GuiApp {
                 avail_left_w,
                 18,
                 &sub,
-                pal.ink_muted,
-                false,
+                sub_col,
+                !self.toast.is_empty(),
                 false,
                 FontTier::Small,
                 false,

@@ -405,13 +405,29 @@ fn service_console_daemon_serves_live_named_pipe_ipc_and_stops_cleanly() {
     let fg_deny_stop = send_fg_ipc(json!({"cmd": "stop"})).expect("fg deny stop");
     assert_eq!(fg_deny_stop["ok"], false, "B05: -fg pipe MUST reject stop");
 
-    for forbidden_cmd in ["tui_state", "ports", "inspect_handles", "restore_all"] {
+    for forbidden_cmd in [
+        "tui_state",
+        "ports",
+        "inspect_handles",
+        "restore_all",
+        "process_action",
+    ] {
         let resp = send_fg_ipc(json!({"cmd": forbidden_cmd})).expect("fg deny admin cmd");
         assert_eq!(
             resp["ok"], false,
             "B05: -fg pipe MUST reject `{forbidden_cmd}`"
         );
     }
+
+    // Admin pipe `process_action` MUST safely refuse kernel PID 4 without mutating OS state.
+    let deny_pid4 = send_ipc(json!({
+        "cmd": "process_action",
+        "pid": 4,
+        "action": "restrain",
+    }))
+    .expect("admin process_action pid 4");
+    assert_eq!(deny_pid4["ok"], false);
+    assert_eq!(deny_pid4["code"], "protected_system");
 
     // Exercise set_dry_run toggle round-trip on the admin pipe (keep safe: true) (`m13`).
     let toggle_req = send_ipc(json!({"cmd": "set_dry_run", "dry_run": true})).expect("set_dry_run");
@@ -613,7 +629,7 @@ fn web_console_enforces_loopback_csrf_and_serves_modern_dashboard_contract() {
             "--bind",
             &bind_arg,
             "--max-requests",
-            "8",
+            "10",
         ])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
@@ -696,6 +712,25 @@ fn web_console_enforces_loopback_csrf_and_serves_modern_dashboard_contract() {
         body.len()
     ));
     assert!(cross_post.starts_with("HTTP/1.1 403 Forbidden"));
+
+    // Req 9: Cross-origin POST to /api/process-action rejected with 403
+    let act_body = r#"{"pid":4,"action":"restrain"}"#;
+    let cross_act = send_raw(&format!(
+        "POST /api/process-action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: https://evil.example\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{act_body}",
+        act_body.len()
+    ));
+    assert!(cross_act.starts_with("HTTP/1.1 403 Forbidden"));
+
+    // Req 10: Same-origin POST to /api/process-action safely refuses kernel PID 4
+    let safe_act = send_raw(&format!(
+        "POST /api/process-action HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nOrigin: http://127.0.0.1:{port}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{act_body}",
+        act_body.len()
+    ));
+    assert!(safe_act.starts_with("HTTP/1.1 200 OK"));
+    assert!(
+        safe_act.contains(r#""ok":false"#) && safe_act.contains(r#""code":"protected_system""#),
+        "same-origin /api/process-action must refuse PID 4 cleanly, got: {safe_act}"
+    );
 
     let exit = srv_guard
         .0

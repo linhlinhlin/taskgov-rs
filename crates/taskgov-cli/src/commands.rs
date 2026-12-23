@@ -86,6 +86,7 @@ pub fn dispatch(command: Commands) -> Result<(), Box<dyn std::error::Error>> {
                 CliGuiView::Processes => gui::GuiView::Processes,
                 CliGuiView::Performance => gui::GuiView::Performance,
                 CliGuiView::Activity => gui::GuiView::Activity,
+                CliGuiView::Ports => gui::GuiView::Ports,
                 CliGuiView::Diagnostics => gui::GuiView::Diagnostics,
             };
             let theme_override = args.theme.map(|t| match t {

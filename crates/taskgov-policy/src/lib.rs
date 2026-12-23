@@ -8,6 +8,7 @@ pub mod engine;
 mod engine_subsystems;
 pub mod executor;
 pub mod fsm;
+pub mod manual;
 
 pub use config::{
     wildcard_match_ci, ConfigFormat, CoreTierTarget, EcoQosTarget, GovernorConfig,
@@ -23,3 +24,4 @@ pub use fsm::{
     step_probalance_fsm, FsmCommand, FsmTickInput, ProcessGovState, ProtectionReason,
     ResourceOwnership, RestraintLevel, SavedProcessSnapshot,
 };
+pub use manual::{check_manual_target_safety, ManualActionKind, ManualActionResult};

@@ -72,6 +72,38 @@ pub(super) fn draw_nav_icon(ops: &mut Vec<DrawOp>, view: GuiView, x: i32, y: i32
                 width: 1.35,
             });
         }
+        GuiView::Ports => {
+            // Two calibrated linked network endpoint nodes
+            ops.push(DrawOp::CircleAa {
+                cx: fx + 3.4,
+                cy: fy + 4.0,
+                r: 2.3,
+                fill: None,
+                stroke: Some(color),
+                stroke_w: 1.35,
+            });
+            ops.push(DrawOp::CircleAa {
+                cx: fx + 10.6,
+                cy: fy + 10.0,
+                r: 2.3,
+                fill: None,
+                stroke: Some(color),
+                stroke_w: 1.35,
+            });
+            ops.push(DrawOp::PolylineAa {
+                points: vec![(fx + 5.2, fy + 5.5), (fx + 8.8, fy + 8.5)],
+                color,
+                width: 1.35,
+            });
+            ops.push(DrawOp::CircleAa {
+                cx: fx + 11.2,
+                cy: fy + 3.4,
+                r: 1.1,
+                fill: Some(color),
+                stroke: None,
+                stroke_w: 1.0,
+            });
+        }
         GuiView::Diagnostics => {
             // Calibrated concentric precision telemetry gauge
             ops.push(DrawOp::CircleAa {
@@ -200,5 +232,24 @@ pub(super) fn draw_sort_arrow(ops: &mut Vec<DrawOp>, cx: i32, cy: i32, color: Rg
         points: vec![(fx - 3.2, fy - 1.2), (fx, fy + 2.2), (fx + 3.2, fy - 1.2)],
         color,
         width: 1.35,
+    });
+}
+
+/// Draws a crisp 12×12 anti-aliased magnifying glass inside the live process filter bar.
+pub(super) fn draw_search_icon(ops: &mut Vec<DrawOp>, x: i32, y: i32, color: Rgb) {
+    let fx = x as f32;
+    let fy = y as f32;
+    ops.push(DrawOp::CircleAa {
+        cx: fx + 4.8,
+        cy: fy + 4.8,
+        r: 3.7,
+        fill: None,
+        stroke: Some(color),
+        stroke_w: 1.35,
+    });
+    ops.push(DrawOp::PolylineAa {
+        points: vec![(fx + 7.6, fy + 7.6), (fx + 11.0, fy + 11.0)],
+        color,
+        width: 1.4,
     });
 }

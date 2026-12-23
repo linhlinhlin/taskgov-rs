@@ -66,6 +66,8 @@ impl GuiApp {
             cy + 26,
             62,
             !self.is_dry_run(),
+            self.motion.neko_load.value() as f32,
+            self.paused,
         );
         push_text_centered(
             ops,
